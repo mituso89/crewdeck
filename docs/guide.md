@@ -64,6 +64,8 @@ It shows `Signed in` or `Not signed in` when those checks give a clear answer.
 If they do not, the row shows `Unknown` or `Couldn't check` instead of guessing.
 When the row reports `Not signed in`, it shows the `devin auth login` command with a copy button.
 When `devin` is missing, the row says it was not found and shows the install command with a copy button.
+A check that gets no answer ends by itself after about 90 seconds, also when you have closed Settings.
+Quitting crewdeck does not wait for a check: it ends every check that is still running, together with the agent it started.
 
 On the first start of a new data folder, crewdeck chooses the assistant's agent once.
 It takes Devin when the `devin` program is found and does not say that it is signed out, and otherwise Claude when it is found.
@@ -83,11 +85,13 @@ After fixing that cause, send the task again or restart crewdeck.
 
 crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
 On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
+A shell that has not answered after two seconds is ended together with the programs its startup files started, and a quit in that time does the same.
+A startup program that detaches itself can keep running; so can one that the shell puts in a process group of its own, as zsh does when crewdeck was started from a terminal.
 A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin` and the `npx` and `node` programs used by the Claude and Codex adapters.
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -142,6 +146,26 @@ Claude builder commands are guarded like Devin builder commands, by permission c
 Claude workers load your own and the project's Claude settings, and those settings can approve tools without asking crewdeck.
 One risk remains: a command could read the Claude login token from the running Claude process.
 Use Claude crews only on projects you trust.
+
+Claude Code saves its sessions in the `projects` folder of its config folder, which is `~/.claude` unless `CLAUDE_CONFIG_DIR` names another one.
+The assistant and Claude builders need their saved sessions to continue after a restart, so crewdeck leaves those alone.
+A review and a check of Claude or its models are never continued, so crewdeck asks Claude not to save them.
+Claude can still save a very large tool result during a review.
+crewdeck removes that review's folder when the review is over, or at the next start after a crash.
+It does so only when the folder did not exist before the review and is empty or holds nothing but saved tool results, and it never follows a link.
+Otherwise it leaves the folder in place.
+A folder can also stay when the computer restarts right after a crash.
+
+Earlier versions left a small folder for each review and model check, and crewdeck does not delete those.
+On Linux their names start with `-tmp-crewdeck-review-` or `-tmp-crewdeck-model-check-`; on macOS and Windows the first part of the name differs.
+The check in Settings > Agents left names that end with `-agent-check-claude-cwd` or `-agent-check-claude-pictures-cwd`.
+They are not needed any more.
+To remove them on Linux, quit crewdeck, look at the list, and then delete the folders you recognize:
+
+```sh
+ls -d ~/.claude/projects/-tmp-crewdeck-*
+rm -r ~/.claude/projects/-tmp-crewdeck-review-<id>
+```
 
 Codex builders run in a sandbox on Linux and macOS, but not on Windows by default; its limits are described in [What workers can read](#what-workers-can-read).
 
@@ -201,6 +225,10 @@ Rules in your Codex configuration (`~/.codex/rules`) can still run commands with
 The row also shows the sign-in or install status for the chosen agent.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 
+The `Finish` choice on the row is `Land here` or `Pull request`.
+`Land here` is the default and pushes nothing.
+With `Pull request`, crewdeck pushes each finished task branch to GitHub and opens a pull request; read [Pull request](#pull-request) before you choose it.
+
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
 crewdeck refuses to remove a project that still has open tasks.
@@ -235,7 +263,8 @@ From there review, the merge card, and Land work as with a local worker.
 When the assistant settles the task as done, crewdeck first fetches the branch again, so work that did not come back earlier is not lost.
 If the fetch keeps failing, or the branch on `origin` was rewritten in a way crewdeck did not ask for, the task stays open, its worktree is kept, and the assistant gets the reason.
 Land merges exactly the commit shown on the merge card and does not fetch again.
-Land, Discard, and Stop leave the pushed task branch on `origin`; delete it there yourself when you no longer need it.
+Land, Merge, Discard, and Stop leave the pushed task branch on `origin`; delete it there yourself when you no longer need it.
+When the project finishes with a pull request, crewdeck opens it from the branch the cloud worker already pushed.
 
 If the task already has earlier work, a new cloud worker continues it, so those commits must be on `origin` too.
 crewdeck fetches the task branch before it starts the new worker, and it also takes over a rebase that it asked the earlier worker for.
@@ -292,6 +321,8 @@ You can send attachments without any text.
 crewdeck looks at the content of a file, not at its name.
 It accepts PNG, JPEG, GIF and WebP pictures and plain text files in UTF-8, such as logs, code and Markdown.
 SVG and HTML files count as text; crewdeck never draws them.
+A damaged picture, for example one whose download stopped partway, is refused, because an agent could reject the whole message for it.
+crewdeck does not follow symbolic links: when you drop one, it is refused, so drop the file itself.
 The limits are:
 
 | What | Limit |
@@ -300,8 +331,11 @@ The limits are:
 | One text file | 200 KB |
 | Files in one message | 8 |
 | All files in one message | 10 MB, of which at most 400 KB text |
+| All files kept for one task | 50 MB |
 
 When a file is refused, the pill says why, and the other files stay.
+The limit for one task counts the files of all your messages that the assistant gave to that task, as long as their content is stored.
+When a file would pass it, crewdeck gives the task none of the new files and tells the assistant, which can leave files out or create a new task for them.
 crewdeck never sends your message without a file you attached to it: if one cannot go, nothing is sent and your text and files stay in the pill.
 Like unsent text, unsent attachments are gone when you close crewdeck.
 
@@ -327,6 +361,7 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 
 Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
+If that clean-up fails, crewdeck still starts and still takes your messages, and tries again with your next message or the next start.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
 When you start such a task again, crewdeck does not quietly start a crewmate without the file: the assistant tells you and asks you to attach it again.
 Removed does not mean erased: crewdeck no longer uses the content, but parts of it can stay readable in the database file on your disk until crewdeck writes over that space.
@@ -528,6 +563,20 @@ Be especially careful with shell commands.
 crewdeck shows the command on the card, but it does not check every path inside a shell command.
 See [What workers can read](#what-workers-can-read) before approving access outside the project.
 
+A crewmate is not allowed to answer your cards or change your settings with `crewdeck-cli`.
+`crewdeck-cli` refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
+This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
+A crewmate can still ask to run such a command, and you see a card for it like for any other command.
+Choose Reject: a crewmate has no reason to run it.
+
+**A command that you allow, now or by remembering it, still runs as you.**
+It can use everything your account can use on this computer: your files, the programs you are signed in to, and crewdeck's own data.
+`crewdeck-cli` refuses the crew, but it is not a wall.
+It knows a crewmate by a marker that crewdeck gives to everything a crewmate starts.
+If you allow a command, or have remembered one, and that command also removes the marker, `crewdeck-cli` does not refuse it, and it can answer a card or change your settings.
+So read a card that names `crewdeck-cli` with special care.
+Read every command before you allow it, and remember only commands whose scripts you trust.
+
 ### Remembered commands
 
 A remembered command runs without a card, for one project, every time a crewmate asks for exactly that command.
@@ -591,6 +640,7 @@ These always get a card, also inside an accepted form:
 - Subcommands, targets, package scripts and project scripts named with a word that publishes, installs or fetches, such as `npm ci`, `make deploy-prod`, `npm run release-all` and `./scripts/deploy.sh`. The arguments of package scripts and project scripts are checked too. Test filters and the values of known flags are not, so `cargo test login` and `dotnet build -c Release` are accepted.
 - A target, package script or project script named after a shell, an interpreter, `git`, or a program that starts other commands or uses the network, such as `cross-env`.
 - A request that reports a folder other than the task worktree, a changed environment, or a command crewdeck cannot read clearly.
+- A Claude command when crewdeck does not know that it runs in the top folder of the task worktree.
 
 The same check runs each time, so a saved command that no longer passes also gets a card.
 It reads the command text and the paths in it, not what the command does.
@@ -603,6 +653,18 @@ crewdeck passes a one-time allow to the agent each time and never changes the ag
 Remembered commands work for local Devin and Claude crewmates.
 Codex crewmates still ask every time, because Codex asks when it wants to run a command outside its own sandbox.
 Reviewers and Devin cloud workers never use them.
+
+A remembered command belongs to the top folder of the task worktree.
+Claude's shell stays in a folder after `cd ui`, and its request does not name the folder.
+So Claude also reports the folder of each shell command to crewdeck, through a hook that crewdeck adds to the session.
+crewdeck skips the card only when the report for that same command names the top folder.
+A command in another folder, such as `ui`, or in a separate worktree of a Claude subagent gets a card, and so does a command without a clear report.
+After `cd ui` the cards come back until Claude returns to the top folder.
+
+Your own Claude hooks and those of the project keep working.
+When Claude settings turn hooks off or limit the addresses they may call, no report arrives and every remembered command gets a card with Claude.
+The report names the folder in which Claude starts the command.
+It does not show a `cd` inside your own shell aliases or functions, or in a script that your Claude hooks load before each command.
 
 Removing a project deletes its remembered commands, also when you add the same folder again later.
 A project belongs to its folder path: if you rename or move the folder and add it again, it is a new project with no remembered commands.
@@ -627,7 +689,7 @@ Click a file, or move to it with Tab and press Enter, to open its diff beside th
 Escape or `Close diff` closes the diff, and Escape again returns the card to its usual size.
 `Land`, `Discard` and their keys work the same at both sizes.
 
-The files and the diff are read from the commits on the card, not from the files on disk, so they show what `Land` would add to the target branch.
+The files and the diff are read from the commits on the card, not from the files on disk, so they show what `Land` or `Merge` would add to the target branch.
 They compare the start and the end of the work: a file that one commit adds and a later commit removes again is not listed, although both commits land.
 crewdeck ignores settings in the repository that would hide a file from a diff or run a program to show it.
 Control characters and characters that reverse the reading direction are shown by name, such as `U+202E`, so text cannot pretend to be something else.
@@ -641,6 +703,7 @@ git diff <target-branch>...<task-branch>
 ```
 
 The usual choices are `Land` and `Discard`.
+In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
 `Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
 Press `Discard work` to go on, or `Go back` or Escape to return to the card with nothing changed.
 The question starts on `Go back`, and number keys do nothing while it is open, so pressing or holding a key by accident does not discard.
@@ -659,6 +722,7 @@ The notification shows the kind of card, the task key, and the card's title cut 
 It never shows the command, file contents, or the text of the card, because it can appear on a lock screen.
 The title of a decision card is written by an agent.
 
+A pull request card notifies when it starts to need you, for example when Merge is offered, a check failed or there is a conflict; it stays quiet while it only waits for checks or for GitHub.
 Each card notifies at most once, also after a restart and after you put it aside and bring it back.
 A card that arrives while the window is in front, or while notifications are off, is not notified later.
 Cards that are already waiting when crewdeck starts are not notified either: the window that opens shows them.
@@ -694,7 +758,7 @@ Cards still show in the crewdeck window in each of these cases.
 ### Keyboard shortcuts
 
 Rest the pointer on a button, or move keyboard focus to it, to see its name and its key.
-Hold Ctrl to see the keys of everything on the screen at once.
+Hold Ctrl to see the keys of everything on the screen at once; while you type in a text field, only the keys that work there appear.
 Answer buttons always show their number, so Ctrl and that number answers the card.
 On macOS, Cmd takes the place of Ctrl and Opt the place of Alt.
 These are the default keys:
@@ -719,6 +783,7 @@ These are the default keys:
 Folding the docks, opening schedules and closing Settings have no key by default; run them from command search.
 
 While you type in a text field, only Ctrl+K, Ctrl+L, Ctrl+E and the answer keys Ctrl+1 to Ctrl+9 act as shortcuts, so you can answer a card with the note you just wrote.
+If you change the key of one of these commands, the new key works there instead.
 Other keys reach the field as usual.
 
 The first time you click something with the mouse that has a key, a small tip at the bottom names the key.
@@ -726,7 +791,7 @@ It appears only once per command, even after crewdeck restarts, and never for a 
 
 ### Changing keys
 
-Open Settings, then Keyboard, to see every command with its key.
+Open Settings, then Keyboard, to see every command with its key and which of your keys work while you type in a text field.
 Click a key and press the new combination to record it, or press Escape to keep the old one.
 A key needs Ctrl, Alt or a function key (on macOS, Cmd, Ctrl or Opt); keys that edit text, such as Ctrl+C, cannot be recorded.
 If the key already belongs to another command, crewdeck names that command and moves the key only when you confirm.
@@ -794,12 +859,12 @@ Moving away, moving focus away, or pressing Escape closes the summary.
 Each project has a care level.
 New projects use `Default` care.
 
-Under `Default` care, finished work needs an independent review before crewdeck offers it for landing.
+Under `Default` care, finished work needs an independent review before crewdeck offers it for landing or opens a pull request for it.
 crewdeck starts a review crewmate using a different model from the builder.
 The reviewer runs on Devin or Claude, as chosen under `Reviewer` in Settings > Agents, no matter which agent built the work.
 `Automatic` uses the assistant's agent; see [Choosing the assistant and the reviewer](#choosing-the-assistant-and-the-reviewer).
 The review must match the exact commit being offered.
-crewdeck checks the same requirement again before carrying out Land.
+crewdeck checks the same requirement again before carrying out Land or Merge.
 
 Devin's cloud may not report which model a cloud builder uses.
 crewdeck then records the builder model as unknown and still runs the review with the local reviewer.
@@ -909,9 +974,107 @@ crewdeck asks you to confirm first; see [Merge cards](#merge-cards).
 
 The work is not lost.
 crewdeck keeps it at `refs/crewdeck/kept/<task-id>`.
-For Discard, tracked changes and new non-ignored files are saved there as a snapshot commit.
+For Discard, tracked changes and new non-ignored files are saved there as a snapshot commit, with two exceptions:
+
+- In a project with a sparse checkout, Discard does not save a changed file outside the checked-out folders.
+- An edit that Git was told not to show, for example with `assume-unchanged`, is not saved.
+
 Ignored files are never saved in the kept ref.
 They are deleted with the worktree.
+
+### Pull request
+
+Choose this per project: open Settings, open the Projects section, and set `Finish` to `Pull request`, or run `crewdeck-cli finish-mode --project <dir> pull-request`.
+
+It needs three things:
+
+- an `origin` remote on github.com; GitHub Enterprise servers are not supported
+- the target branch, with every commit your task started from, already on `origin`
+- the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`
+
+**What is sent to GitHub, and when.**
+When a task is finished, and reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
+It does this without asking again, because you chose it in Settings.
+The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
+If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
+crewdeck never pushes another branch, never force pushes, and never changes the repository's settings.
+The push runs in your project folder, so a push hook of the project runs as you have it there, never as a crewmate changed it in the task worktree.
+A push hook that runs tests on the checked-out files therefore checks your project folder, not the task's files.
+
+**The card.**
+It shows the pull request's address, the target branch, each check, and the exact commit.
+The address is plain text: copy it into a browser to open the pull request.
+Below that it shows the review findings and the changed files of exactly that commit, as on every [merge card](#merge-cards), and `See the change` opens them.
+The change is compared with the point where it left the target branch on GitHub, so later work of other people there is not listed.
+If that commit is not on this computer, for example because someone else pushed to the branch, the card says so: look at it on GitHub.
+A card for a pull request that is already closed or merged does not show the change, because it offers no merge.
+A cancelled run is left out when a newer run of the same check has started; every other failed or unfinished run is shown and blocks the merge.
+For about one minute after a push, an empty list of checks counts as not ready, because checks need a moment to start.
+After that, `Merge` is offered and the card says that this repository reported no checks.
+
+- `Merge` squashes exactly that commit into the target branch on GitHub.
+- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, or work on this computer that is not in the pull request.
+  It also appears when crewdeck cannot read the pull request while it makes the card, for example because GitHub is out of reach or `gh` is signed out.
+  It also appears when crewdeck does not use Git for the task, for the reasons in [Git in task folders](#git-in-task-folders); the card shows the message.
+  A card that already offers `Merge` stays as it is when a later read fails; if you press `Merge` while the pull request still cannot be read, crewdeck refuses, sends nothing, and shows a new card with the reason.
+- `Discard` removes the task worktree and branch on this computer, keeps the work at `refs/crewdeck/kept/<task-id>`, and leaves the pull request and its branch on GitHub. Close or delete them there if you do not want them.
+
+`Merge`, `Discard` and `Finish` remove the task worktree, and any ignored files in it, such as local settings or build output, are deleted with it.
+They are never copied to the kept ref.
+
+crewdeck reads the pull request about once a minute while its card is open.
+If the commit, the target branch, or a check changes, the card is replaced.
+If someone merges the task's current reviewed commit on GitHub, crewdeck finishes the task.
+Nobody pressed anything in that case, so if the worktree holds ignored files, crewdeck keeps the worktree and its branch, and the receipt says why and how to remove them.
+The same holds when you press `Merge` or `Discard` but the pull request had already been merged on GitHub, and when the answer to a merge was lost and crewdeck sees the merge later.
+
+**What the card offers in each case.**
+The columns are the pull request on GitHub; the rows compare it with the task's commit on this computer.
+
+| Task on this computer | Open | Closed without merging | Merged |
+| --- | --- | --- | --- |
+| Same commit | `Merge` or `Discard` | `Check again` or `Finish and keep the commits` | Finishes by itself, or `Finish and keep the commits` if a required review is missing |
+| Newer local commits | `Check again` or `Discard` | `Check again` or `Finish and keep the commits` | `Finish and keep the commits` |
+| Different commit on GitHub | `Check again` or `Discard` | `Check again` or `Finish and keep the commits` | `Finish and keep the commits` |
+| Uncommitted changes | `Check again` or `Discard` | Waits for a commit, then as above | Waits for a commit, then as above |
+
+The card names the task's commit on this computer, and `Discard` or `Finish` applies to exactly that commit; if it moves, crewdeck shows a new card.
+`Finish and keep the commits` closes the crewmate, keeps the commits at `refs/crewdeck/kept/<task-id>` without merging them, and removes the task worktree and branch on this computer.
+Until you press it nothing is removed, and the crewmate can go on.
+Finishing never removes uncommitted changes: the card names them and waits until they are committed or removed.
+`Discard` on an open pull request keeps uncommitted changes at the same kept ref.
+The receipt says what happened: merged, merged without the newer commits, merged at another commit, merged without a review, or closed without merging.
+After `Discard` you can [start the task again](#starting-a-discarded-task-again); a task whose pull request was merged or closed cannot be started again.
+crewdeck never opens a second pull request for a task.
+If you reopen a closed pull request on GitHub, crewdeck offers to merge it again.
+
+**When you press Merge.**
+crewdeck reads the pull request once more and merges only if the commit, target branch and checks are still what the card showed.
+GitHub is also told the exact commit and refuses if the branch moved.
+GitHub has no such check for the target branch, so a change of target in the moment between that last read and the merge is not caught.
+New commits need a new review, when the project's care asks for one, and a new card.
+
+**If the answer from GitHub is lost.**
+crewdeck stores that it is about to merge before it sends anything.
+After a timeout, a lost connection or a crash it reads the pull request first, and it does not send that merge again unless GitHub clearly refused it.
+An error that is not a known refusal counts as a lost answer, so crewdeck then does not offer `Merge` for that commit again.
+If the result stays unknown, the card says so and shows the address to copy into a browser.
+If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
+
+Quitting crewdeck is safe at any moment.
+A push or a pull request that was cut off is taken up again when the task is finished the next time, and there is still only one pull request.
+A merge that was already sent is finished before crewdeck closes, or read from GitHub at the next start.
+
+**After the merge.**
+After a press on `Merge`, the task worktree and branch on this computer are removed, and the commits are kept at `refs/crewdeck/kept/<task-id>`.
+Your own checkout is not changed, so pull to get the merged work.
+The branch on GitHub is not deleted by crewdeck.
+
+**Changing the setting.**
+A task that already has a merge card, or a pull request, finishes the way it started.
+Every other task follows the setting at the moment its finished work is offered.
+
+If the pull request conflicts with its target branch, the crewmate merges the target branch into the task branch instead of rebasing, because a rebase would need a force push.
 
 ### Starting a discarded task again
 
@@ -919,6 +1082,8 @@ Open the discarded task's record and press `Start again`.
 crewdeck opens a new task with its own key, the same title, brief and attached files, and a new worktree that starts from the saved work.
 The new task still lands on the branch the old task was meant for, with the same checks and the same review of everything that branch does not have yet.
 The old task and its saved work stay as they are, and each record links to the other task.
+In a project that finishes with a pull request, the new task gets its own branch and its own pull request.
+The old pull request stays open on GitHub: close it there if you do not want both, and look first if somebody has merged it since.
 
 If the old task had edits that were never committed, they are part of the saved work.
 The records of both tasks say so, and the new crewmate is told that nobody reviewed them.
@@ -962,11 +1127,269 @@ Use a branch name you like; the example above is only a suggestion.
 
 ### GitHub pull requests
 
-crewdeck v0.2 does not wire its GitHub pull request merge automation into the running app or CLI.
-The running product does not create or answer its own GitHub merge cards.
+A project can finish its tasks with a GitHub pull request instead of Land; see [Pull request](#pull-request).
 
-A crewmate can still use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
-That kind of pull request is then managed outside crewdeck's built-in merge flow.
+A crewmate can also use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
+A pull request made that way is managed outside crewdeck's own merge cards.
+
+In a project set to `Pull request`, crewdeck does not pass GitHub tokens from its environment, such as `GH_TOKEN`, to the crewmates and reviewers it starts.
+It also refuses a builder command that plainly prints the `gh` sign-in, such as `gh auth token`, and tells the crewmate why.
+This is best effort: it recognizes a few common commands, and a crewmate can still use the stored `gh` sign-in in a command you approve.
+A project set to `Land here` has neither limit; such a command shows the ordinary permission card.
+A crewmate that is already running when you change the setting keeps what it started with until it is started again.
+The assistant belongs to no single project, so it still gets the environment as it is; its built-in tools are off, so it cannot run commands.
+
+## Git in task folders
+
+crewdeck uses Git in the task folders for you, for example to look at the changes, to take over cloud work, to keep the card of a pull request up to date, and to discard.
+Programs that a crewmate puts into a task folder do not run because of that, apart from three limits named at the end of this section: the filling of a new task folder, a program of a crewmate that is still running, and a setting of your project that points into a task folder in a way that crewdeck does not recognize:
+
+- No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
+- Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request).
+  A new task folder is prepared from the branch that the task starts from, with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
+  A task that starts from another task's branch gets no hooks.
+- Git LFS keeps working in its standard form, as `git lfs install` sets it up.
+  A Git LFS extension that your project sets with a relative path is not found in a task folder, nor when a task lands into another checkout; crewdeck then stops with Git's message and removes no work.
+  With a full path it works.
+  crewdeck runs another Git filter only when it fills a new task folder; see [Projects with other Git filters](#projects-with-other-git-filters).
+- From the task folder's own Git settings (`git config --worktree`), crewdeck accepts only harmless ones, such as a name, an email address or a sparse checkout, and those that your project folder has in the same way.
+  Hooks, file monitors, sign-in helpers, password programs and SSH commands from there are never started.
+  For any other setting, such as a remote, crewdeck stops, names the setting and changes nothing.
+  The message also says how to remove the setting.
+  If the setting has a name with unusual characters, the message shows only a part of that name and the file to open in a text editor.
+- File monitors, automatic Git maintenance and signature checks are off for these calls.
+- Git in a task folder never contacts a remote or asks for a password by itself.
+  In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
+  It waits up to 30 minutes for them, and a quit ends the fetch at once.
+  In a partial clone with a sparse checkout, a review needs the network when files outside the checked-out folders are missing.
+  If the project also has a Git filter of its own, the same holds for Start again and for starting from another task's branch.
+  On Windows, programs that Git started for the fetch can keep running after a quit.
+  If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
+  If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit.
+  An SSH key that asks for a passphrase in the terminal gets a message instead of the question, as with crewdeck's other fetches.
+  In a partial clone, a quit ends the making of a new task folder at once and removes the folder; a hook of your project that runs at that moment ends too.
+  After a crash, or if crewdeck closed before it could remove the folder, the folder stays.
+  If crewdeck then says that an earlier worktree creation stopped partway, wait until any fetch has ended, run `git worktree remove --force --force "<task folder>"` in the project folder, and start the task again.
+  The task had not started yet, so no work is lost.
+  If Git data is still missing in the task folder, crewdeck stops and says so; see [If Git data is missing](#if-git-data-is-missing).
+- Git LFS is the exception: it can download its own files in a task folder, from the server that the project or the files of the task name, and your sign-in helper may be asked for it.
+- A Git setting of the project that names something inside a task folder is not used.
+  Hooks and file monitors from there are ignored; for any other setting that could start a program or reach a remote, crewdeck stops and names the setting to correct.
+
+Only the project folder that you added to crewdeck counts as your own checkout here.
+If your target branch is checked out in another folder, crewdeck still lands there, but with stricter rules:
+
+- No hooks and no file monitor run there, not even those of your project folder.
+- Git does not fetch missing files there; crewdeck fetches them in the project folder first.
+- crewdeck stops when that folder has its own Git setting that is not harmless, or when a setting of the project that could start a program names something in that folder.
+  The message names the setting.
+- crewdeck does not land when that folder or its `.git` was replaced, or when another branch is checked out there by then.
+  Your branches are not changed, and the message says how to repair the checkout.
+
+If you use `merge.autoStash`, crewdeck's merges in a task folder or in another checkout ignore it.
+Cloud work that changes a file with an unsaved edit then does not come back: Git refuses, and the edit stays.
+
+There is one known limit: crewdeck cannot land when your project folder is a linked checkout (`git worktree add`) of a Git submodule and the target branch is checked out in the submodule itself.
+crewdeck then says that the checkout was replaced, and the steps in that message do not help.
+Nothing is lost.
+To land, commit or put aside your own changes in the submodule folder, run `git switch --detach` there, and land the task again in crewdeck.
+Then run `git switch <target branch>` in the submodule folder to get the landed files.
+
+If the `.git` file of a task folder no longer points to the Git data that belongs to it, crewdeck stops, says so, and changes nothing.
+Your work stays in the folder; if an earlier removal of the folder stopped partway, some files in it are already gone.
+To repair it, move the `.git` in the task folder somewhere else, run `git worktree repair` in the project folder, and try again.
+
+A new task folder is filled with your project's own filters and hooks.
+If a crewmate changed the branch that the task starts from, these can start files from that branch, as before.
+This does not hold for a task that starts from another task's branch: crewdeck runs no hooks then, and refuses the start if a file uses a filter other than Git LFS.
+
+When a Git setting of your project names a program in a task folder, crewdeck does not let Git start it.
+It looks for the folder in the text of the setting, so it does not recognize every form: a shell command can build the path itself, and a path can be spelled unusually, for example when a folder name has a space directly before a `~`.
+Git then starts that program.
+A crewmate cannot bring this about alone: the setting must be in your project's own Git settings, written by you or by a command that you allowed or remembered.
+Ordinary settings do not point into a task folder.
+
+These limits remain for a program of a crewmate that is still running at that moment:
+
+- crewdeck checks the Git settings of a folder just before it uses Git there.
+  Such a program, if it can write the Git settings of the project or of that folder, could add a filter, or a submodule with one, in between, and Git would then start that filter.
+- When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
+  What is committed on the task's branch when you choose Discard is always kept.
+- On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.
+  Git uses only the checked Git data also then, so no hooks or settings of the other folder are used.
+
+These rules are for the Git commands that crewdeck starts.
+They do not limit what a crewmate's own commands do after you allow or remember them, and your project's own hooks can start any program they name.
+A hook that a task changed becomes part of your project when you land that task, and is used from then on, also for that landing itself.
+
+### Projects with other Git filters
+
+This is a known limit.
+Some projects use a Git filter other than Git LFS, for example to clean notebooks or to encrypt files.
+Once a task has its folder, crewdeck does not run such a filter for it, because a task can change what the filter does.
+
+If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard or start the task again, and to take over its cloud work.
+It also does not push such a task or open a pull request for it, and does not offer `Merge` if the pull request is already open.
+Landing is also refused while the branch you land into still has such a file.
+crewdeck says "this project uses a Git filter crewdeck will not run; finish this task by hand" and changes nothing.
+The message also names the filter, the task, and the place where the work is.
+A filter that is only set up on your computer, but that no file of the task uses, does not matter.
+A new task folder is still filled the way Git does it, with your filter, unless the task starts from another task's branch.
+If a crewmate changed the branch that the task starts from, the filter can start files from that branch, as before.
+
+#### Finish such a task by hand
+
+You need a terminal for this.
+Use the commands as they are written here, and stay in the project folder until step 4.
+Before that, do not enter the task folder in a terminal, and do not open it in a Git tool or in an editor with Git support.
+Even looking at a folder with Git can start programs that belong to the project, and a task can change those programs; many terminals use Git as soon as you enter a folder.
+The commands in steps 1 to 3 start no program that the task changed.
+
+Replace `<task id>`, `<task folder>` and `<filter>` with what the message names, and `<target branch>` with the branch the task was meant for.
+A crewmate can choose the name of a filter, and a name with special characters can start a program when you type it.
+If the name of a filter contains anything other than letters, digits, dots, dashes and underscores, do not type it, and stop there: do not go on with these steps, and copy the files you want to keep to another place.
+
+If Git reports an error in one of the steps, stop there and do not go on to the next step.
+Above all, do not do step 6 then, because it deletes the task folder.
+If the error says that Git cannot read an object, see [If Git data is missing](#if-git-data-is-missing).
+
+**1. Stop the crewmate.**
+Skip this step if the message names saved work, because no crewmate is running then.
+Ask the assistant to stop the crewmate of this task.
+If the task runs in Devin's cloud, stop its Devin session too.
+Then ask the assistant to settle the task once more, so that crewdeck checks the task folder again.
+Go on only if the same message comes back; if you get another message, follow that one instead.
+Now close crewdeck until step 7.
+
+**2. Look at the committed work.**
+Do this in the project folder.
+`<work>` is the name of the work, and it depends on what the message says:
+
+- The work is in the task folder: `<work>` is `crewdeck/task/<task id>`.
+- The new work is only on origin: get it first with the next command, then `<work>` is `by-hand-<task id>`.
+  Do not skip this, because the task folder does not have that work.
+
+  ```sh
+  git fetch origin crewdeck/task/<task id>:by-hand-<task id>
+  ```
+
+- The message names saved work, `refs/crewdeck/kept/<task id>`: that is `<work>`.
+  There is no task folder, so do only steps 2 and 5.
+
+```sh
+git diff --no-ext-diff --no-textconv <target branch>...<work>
+```
+
+Look closely at files that a filter or a Git hook uses.
+
+**3. Look at the work that is not committed.**
+Stay in the project folder; the commands look into the task folder from there.
+The option `--no-lazy-fetch` keeps Git from contacting a remote and needs Git 2.45 or newer; if Git does not know it, update Git first.
+First list the filters:
+
+```sh
+git -C "<task folder>" --no-pager config --get-regexp "^filter[.]"
+```
+
+Every line starts with `filter.` and the name of a filter.
+If a name contains anything other than letters, digits, dots, dashes and underscores, do not type it, and stop here.
+The next two commands switch off one filter.
+If the list has more names, repeat the three `-c filter.<filter>...` parts for each of them.
+
+```sh
+git -C "<task folder>" --no-pager --no-lazy-fetch --no-optional-locks -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false -c status.submoduleSummary=false status --ignore-submodules=dirty
+```
+
+```sh
+git -C "<task folder>" --no-pager --no-lazy-fetch --no-optional-locks -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c filter.<filter>.clean= -c filter.<filter>.process= -c filter.<filter>.required=false diff --no-ext-diff --no-textconv --submodule=short --ignore-submodules=dirty
+```
+
+New files appear only in the first list, so open them in a plain text editor.
+If a folder in the task is its own Git repository, copy it to another place first, because its content is not merged and step 6 deletes it.
+Because the filter is off, a file that uses it can look changed even if nobody changed it.
+
+**4. Commit what you want to keep.**
+Skip this step if there is nothing to commit.
+**This step runs the project's filters and Git hooks, and other programs that the settings of the project or of the task folder name, with the files as they are in the task folder now, including changes by the crewmate.**
+Go on only if you trust what you saw in steps 2 and 3.
+Otherwise, copy the files you want to keep to another place instead, and do not enter the task folder.
+In the task folder, which you enter now for the first time:
+
+```sh
+git add --all
+git commit -m "Finish the task by hand"
+```
+
+If Git reports an error, do not go on to step 6: the work is not committed.
+
+**5. Merge the work.**
+Skip this step if you do not want the work.
+From here on, your project uses the filters and hooks that are part of that work.
+Do this in the project folder, which must be on the target branch:
+
+```sh
+git switch <target branch>
+git merge <work>
+```
+
+If the work came from origin and you also committed something in step 4, merge `crewdeck/task/<task id>` in the same way.
+
+If Git reports an error or a conflict, do not go on to step 6 before you solved it: the work is not merged.
+
+**6. Remove the task folder and its branch.**
+This deletes everything in the task folder that you did not commit and merge, and crewdeck keeps no copy of it.
+Stay in the project folder.
+
+If you merged the work, check first that all of it arrived:
+
+```sh
+git --no-pager log --oneline <target branch>..crewdeck/task/<task id>
+```
+
+This command must print nothing.
+If it prints a commit or an error, stop here, because that work is not in your target branch.
+If you made the branch `by-hand-<task id>`, check it in the same way.
+
+Then remove the folder and the branch:
+
+```sh
+git worktree remove --force "<task folder>"
+git branch -d crewdeck/task/<task id>
+```
+
+With `-d`, Git deletes only a branch that is merged.
+Delete the branch `by-hand-<task id>` in the same way, if you made it.
+If you do not want the work, skip the check and use `-D` instead of `-d`.
+
+**7. Tell the assistant.**
+Start crewdeck again and tell the assistant that the task is done, or that it is cancelled if you did not merge the work.
+
+### If Git data is missing
+
+crewdeck says "some Git data of this task is missing on this computer" when Git cannot read a part of the history or of the files that it saved.
+This is rare; it can happen after a disk error, or in a partial clone.
+crewdeck then changes nothing, and the files in the task folder are still there.
+If the message comes when a discarded task starts again, there is no task folder to copy: leave the saved work alone, do not remove its `refs/crewdeck/kept/<task id>`, and go on in a complete clone of the project.
+Do not use the steps for filters here: with missing data, a commit or a merge can fail, and removing the folder would then delete the only copy of the work.
+
+1. Ask the assistant to stop the crewmate of this task, and close crewdeck.
+2. Copy the whole task folder to another place with your file manager, and do not use Git in it.
+   Then delete the file `.git` in the copy, so that Git does not treat the copy as part of your project.
+3. Look at the files in the copy with a plain text editor.
+   Look closely at files that a filter or a Git hook uses.
+4. Copy the files you want to keep into your project folder, and commit them there.
+5. Check that everything you need is in your project.
+   Only then remove the task folder and its branch in the project folder:
+
+   ```sh
+   git worktree remove --force "<task folder>"
+   git branch -D crewdeck/task/<task id>
+   ```
+
+6. Start crewdeck again and tell the assistant that the task is cancelled, because you finished it by hand.
+
+If Git reports missing data in your project folder too, the project itself is damaged.
+Then keep the copy, and make a new clone of the project.
 
 ## What workers can read
 
@@ -1065,6 +1488,8 @@ If a cloud builder cannot be loaded again, crewdeck never starts a replacement b
 
 Review crewmates are never resumed.
 An interrupted review is marked stopped, and a fresh review is needed.
+A review counts only when the reviewer reported its verdict, so a review that a quit cuts off before that does not count.
+A verdict that was already reported is kept.
 
 A message that was being handled when crewdeck stopped is delivered once more.
 The agent is told that an earlier attempt did not finish, so it can check what already happened before repeating work.
@@ -1095,7 +1520,11 @@ A second `crewdeck-cli run` exits with an already-running error.
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - The model of the assistant and of Devin and Codex builders cannot be chosen.
-- Automatic GitHub pull request merge cards are not wired into the running app or CLI in v0.2.
+- Pull request cards work with github.com only, merge only by squash, and do not add pull requests to a merge queue.
+- Pull request cards have been tested on github.com by hand once, on Linux, with HTTPS and Claude for the assistant, the crew and the reviewer: merge, a moved commit, a conflict, a failed check, a signed-out `gh`, squash merging switched off, a lost answer, Discard, and starting again.
+  Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
+- If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
+  Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
@@ -1104,13 +1533,15 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Card notifications and keeping the computer awake work in the desktop app, not in `crewdeck-cli run`.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
 - Finishing locally does not support task worktrees with git submodules or a non-ignored embedded git repository.
+- A task with files that use a Git filter other than Git LFS must be finished by hand; see [Projects with other Git filters](#projects-with-other-git-filters).
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
-- Ignored files are never copied to kept refs and are removed with the task worktree.
+- Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
+- On Windows, a quit ends the agent program that crewdeck started for a check, but programs that this one started itself can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.
@@ -1123,13 +1554,14 @@ A second `crewdeck-cli run` exits with an already-running error.
 - If crewdeck stops at the exact moment a merge is refused, the refusal note card can be missing.
   The assistant is still told.
 - A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
+- A shell command that you allow runs as you and is not confined by crewdeck; see [Permission cards](#permission-cards).
 - Project agent configuration, hooks, or skills can approve or run some builder tools without a crewdeck permission card.
 - Only one app or CLI core can own a data folder at a time.
 
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, and manage schedules.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

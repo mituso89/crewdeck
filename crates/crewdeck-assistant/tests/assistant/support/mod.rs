@@ -23,6 +23,8 @@ pub struct Fixture {
     pub mcp: Arc<McpServer>,
     pub project: Project,
     pub clock: ManualClock,
+    pub pull_request_poll: Duration,
+    pub gh_search_path: Option<std::ffi::OsString>,
     assistant_script: PathBuf,
     crew_script: PathBuf,
 }
@@ -60,6 +62,8 @@ impl Fixture {
             mcp,
             project,
             clock,
+            pull_request_poll: Duration::from_secs(3600),
+            gh_search_path: None,
             assistant_script,
             crew_script,
         }
@@ -126,6 +130,8 @@ impl Fixture {
             mode: Some("ask".to_owned()),
             crew_mode: None,
             restart_delay: Duration::from_millis(20),
+            pull_request_poll: self.pull_request_poll,
+            gh_search_path: self.gh_search_path.clone(),
         }
     }
 
@@ -287,6 +293,10 @@ fn fake_runtime(
             script.to_string_lossy().into_owned(),
         )
         .env("CREWDECK_FAKE_ACP_LOG", log.to_string_lossy().into_owned())
+        .env(
+            "CLAUDE_CONFIG_DIR",
+            log.with_file_name("claude").to_string_lossy().into_owned(),
+        )
 }
 
 pub fn init_repo(repo: &Path) {
@@ -361,14 +371,14 @@ pub fn immediate_turn() -> Value {
     json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}})
 }
 
-fn build_args(profile_dir: &Path) -> Vec<String> {
+fn build_args(profile_dir: &Path, package: &str, program: &str) -> Vec<String> {
     let mut args = vec![
         "build".to_owned(),
         "--locked".to_owned(),
         "-p".to_owned(),
-        "crewdeck-acp".to_owned(),
+        package.to_owned(),
         "--bin".to_owned(),
-        "crewdeck-fake-acp-agent".to_owned(),
+        program.to_owned(),
     ];
     if let Some(profile) = profile_dir.file_name().and_then(|name| name.to_str())
         && profile != "debug"
@@ -381,40 +391,45 @@ fn build_args(profile_dir: &Path) -> Vec<String> {
 
 pub fn fake_agent_path() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let exe = std::env::current_exe().expect("current test executable");
-        let exe_dir = exe.parent().expect("test executable directory");
-        let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
-            exe_dir.parent().expect("test executable profile directory")
-        } else if exe_dir.file_name().is_some_and(|name| name == "out") {
-            exe_dir
-                .ancestors()
-                .nth(4)
-                .expect("test executable profile directory")
-        } else {
-            exe_dir
-                .parent()
-                .and_then(Path::parent)
-                .expect("test executable profile directory")
-        };
-        let binary = profile_dir.join(format!(
-            "crewdeck-fake-acp-agent{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let workspace = manifest
+    PATH.get_or_init(|| build_fake("crewdeck-acp", "crewdeck-fake-acp-agent"))
+        .clone()
+}
+
+fn fake_gh_path() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| build_fake("crewdeck-forge", "crewdeck-fake-gh"))
+        .clone()
+}
+
+fn build_fake(package: &str, program: &str) -> PathBuf {
+    let exe = std::env::current_exe().expect("current test executable");
+    let exe_dir = exe.parent().expect("test executable directory");
+    let profile_dir = if exe_dir.file_name().is_some_and(|name| name == "deps") {
+        exe_dir.parent().expect("test executable profile directory")
+    } else if exe_dir.file_name().is_some_and(|name| name == "out") {
+        exe_dir
+            .ancestors()
+            .nth(4)
+            .expect("test executable profile directory")
+    } else {
+        exe_dir
             .parent()
             .and_then(Path::parent)
-            .expect("workspace root");
-        let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
-            .current_dir(workspace)
-            .args(build_args(profile_dir))
-            .status()
-            .expect("build fake agent");
-        assert!(status.success(), "fake agent build failed");
-        binary
-    })
-    .clone()
+            .expect("test executable profile directory")
+    };
+    let binary = profile_dir.join(format!("{program}{}", std::env::consts::EXE_SUFFIX));
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()))
+        .current_dir(workspace)
+        .args(build_args(profile_dir, package, program))
+        .status()
+        .expect("build fake agent");
+    assert!(status.success(), "fake agent build failed");
+    binary
 }
 
 pub fn read_log_lines(path: &Path) -> Vec<Value> {
@@ -513,4 +528,73 @@ pub async fn unwrap_arc<T>(mut shared: Arc<T>, message: &'static str) -> T {
     })
     .await
     .unwrap_or_else(|_| panic!("{message}"))
+}
+
+pub struct FakeGh {
+    pub state: PathBuf,
+    pub log: PathBuf,
+    pub search_path: std::ffi::OsString,
+}
+
+impl FakeGh {
+    pub fn install(dir: &Path, repo: &Path) -> Self {
+        const ORIGIN: &str = "https://github.com/acme/demo.git";
+        let remote = dir.join("origin.git");
+        run_git(dir, &["init", "-q", "--bare", "origin.git"]);
+        run_git(repo, &["remote", "add", "origin", ORIGIN]);
+        run_git(
+            repo,
+            &[
+                "config",
+                &format!("url.{}.insteadOf", remote.display()),
+                ORIGIN,
+            ],
+        );
+        run_git(repo, &["push", "-q", "origin", "main"]);
+        let bin = dir.join("gh-bin");
+        std::fs::create_dir_all(&bin).expect("gh dir");
+        let state = dir.join("gh-state.json");
+        let log = dir.join("gh-log.jsonl");
+        std::fs::write(&state, json!({ "remote": remote }).to_string()).expect("gh state");
+        std::fs::write(
+            bin.join("crewdeck-fake-gh-config.json"),
+            json!({ "state": state, "log": log }).to_string(),
+        )
+        .expect("gh config");
+        let program = bin.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(fake_gh_path(), &program).expect("copy fake gh");
+        let mut paths = vec![bin];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        Self {
+            state,
+            log,
+            search_path: std::env::join_paths(paths).expect("search path"),
+        }
+    }
+
+    pub fn state(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(&self.state).expect("gh state"))
+            .expect("gh state json")
+    }
+
+    pub fn commands(&self, name: &str) -> usize {
+        read_log_lines(&self.log)
+            .iter()
+            .filter(|line| line["args"][0] == "pr" && line["args"][1] == name)
+            .count()
+    }
+
+    pub fn set(&self, field: &str, value: Value) {
+        let mut state = self.state();
+        state[field] = value;
+        std::fs::write(&self.state, state.to_string()).expect("gh state");
+    }
+
+    pub fn set_pr(&self, field: &str, value: Value) {
+        let mut state = self.state();
+        state["prs"][0][field] = value;
+        std::fs::write(&self.state, state.to_string()).expect("gh state");
+    }
 }

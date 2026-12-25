@@ -3,10 +3,12 @@ mod directions;
 mod finish;
 mod keyed_task;
 mod prompt;
+mod pull_request;
 mod review;
 mod seat;
 mod unhandled;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -32,6 +34,8 @@ pub struct AssistantConfig {
     pub mode: Option<String>,
     pub crew_mode: Option<String>,
     pub restart_delay: Duration,
+    pub pull_request_poll: Duration,
+    pub gh_search_path: Option<OsString>,
 }
 
 pub struct Assistant {

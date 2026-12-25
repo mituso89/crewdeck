@@ -20,7 +20,7 @@ import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance
 import { toNewAttachments } from "./attachments";
 import { commandForChord } from "./bindings";
 import { cardAcceptsNote, cardAnswerForKey, needsConfirm } from "./cardKeys";
-import { buildCommands, type Command, commandSpec } from "./commands";
+import { buildCommands, type Command, shortcutActs } from "./commands";
 import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
@@ -82,7 +82,7 @@ export function App() {
   const [focusRequest, setFocusRequest] = useState(0);
   const [replyFocusRequest, setReplyFocusRequest] = useState(0);
   const replyRef = useRef<HTMLInputElement>(null);
-  const shortcuts = useShortcutState();
+  const shortcuts = useShortcutState(searchOpen);
   const firstStart = useFirstStart(snap);
 
   const refresher = useMemo(
@@ -578,7 +578,7 @@ export function App() {
     const onKey = (event: KeyboardEvent) => {
       const chord = chordFromEvent(event, platform);
       const id = chord ? commandForChord(bindings, chord) : null;
-      if (id && (commandSpec(id)?.whileTyping || !isTextField(event.target))) {
+      if (id && shortcutActs(id, { typing: isTextField(event.target), searchOpen })) {
         if (id === "search.open") {
           event.preventDefault();
           learn(id);
@@ -587,9 +587,6 @@ export function App() {
           } else {
             openSearch();
           }
-          return;
-        }
-        if (searchOpen) {
           return;
         }
         event.preventDefault();

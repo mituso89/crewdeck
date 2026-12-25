@@ -34,9 +34,11 @@ async fn live_devin_prompt_usage_permission_reject_and_close() {
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            github_tokens: crewdeck_acp::GitHubTokens::Inherited,
             sandbox: crewdeck_acp::SandboxPaths::default(),
         })
         .await

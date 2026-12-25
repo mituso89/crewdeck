@@ -35,7 +35,7 @@ const empty: Snapshot = {
 
 const withProject: Snapshot = {
   ...empty,
-  projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", workerLocation: "local", crewAgent: "devin", createdAtMs: 0 }],
+  projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 0 }],
 };
 
 const settingsView: SettingsView = {

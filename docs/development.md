@@ -23,9 +23,6 @@ For user documentation, start with [the user guide](guide.md).
 | `ui/` | The React/TypeScript UI (Vite) |
 | `contract/` | Generated JSON Schema and TypeScript types for the UI |
 
-`crewdeck-forge` is a library crate in v0.2.
-It is not wired into the running app or CLI core yet.
-
 The headless CLI is documented in [the CLI reference](cli.md).
 It runs the same assistant and crewmates as the app, without a window.
 The app and `crewdeck-cli run` share the same default data folder, and only one of them can own it at a time.
@@ -39,7 +36,7 @@ The toolchain version is pinned in `rust-toolchain.toml` and installs itself on 
 SQLite is bundled, so the store crates need no extra system packages.
 `crewdeck-git`, `crewdeck-crew`, `crewdeck-forge` and their tests need `git` on your `PATH`.
 The `crewdeck-acp` tests need both `git` and `node` on your `PATH`.
-`crewdeck-forge` also needs the GitHub CLI (`gh`), signed in with `gh auth login`; its tests use a fake `gh` instead.
+Projects that finish with a pull request also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
 The UI needs Node 24.
 
 On Linux the Tauri app needs the WebKitGTK development packages:

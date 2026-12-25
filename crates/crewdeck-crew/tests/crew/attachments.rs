@@ -4,10 +4,10 @@ use crewdeck_types::{AgentKind, Attachment, AttachmentId, InboxMessageBody, Sess
 use serde_json::{Value, json};
 
 use crate::support::{
-    Fixture, base_script, immediate_turn, next_event, spawn_and_wait, wait_for_death, wait_for_turn,
+    Fixture, PICTURE, base_script, immediate_turn, next_event, spawn_and_wait, wait_for_death,
+    wait_for_turn,
 };
 
-const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\x00\xffpixels";
 const NOTES: &str = "first line\r\n<script>alert(1)</script>\n# Attachments\n";
 
 fn script(turns: &Value, image: bool) -> Value {
@@ -72,7 +72,7 @@ fn assert_whole(prompt: &[Value]) {
     assert_eq!(prompt[2]["text"], NOTES);
     assert_eq!(
         prompt[4],
-        json!({"type":"image","data":"iVBORw0KGgoA/3BpeGVscw==","mimeType":"image/png"})
+        json!({"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==","mimeType":"image/png"})
     );
     assert_eq!(prompt.len(), 5);
 }

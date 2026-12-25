@@ -32,6 +32,7 @@ pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";
 pub const DB_FILE: &str = "crewdeck.db";
 
 const ASSISTANT_RESTART_DELAY: Duration = Duration::from_secs(1);
+const PULL_REQUEST_POLL: Duration = Duration::from_secs(60);
 const ASSISTANT_CHANGE_WAIT: Duration = Duration::from_secs(60);
 const LOCK_FILE: &str = "core.lock";
 const LOCK_RETRY: Duration = Duration::from_millis(25);
@@ -479,7 +480,7 @@ where
         Arc::clone(&mcp),
         crew_runtimes,
         CrewConfig {
-            worktrees_dir: dir.join("worktrees"),
+            worktrees_dir: worktrees_dir(dir),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
         },
@@ -545,6 +546,8 @@ where
         mode: None,
         crew_mode: None,
         restart_delay: ASSISTANT_RESTART_DELAY,
+        pull_request_poll: PULL_REQUEST_POLL,
+        gh_search_path: None,
     };
     match Assistant::start(Arc::clone(&store), mcp, assistant_runtime, crew, config).await {
         Ok(assistant) => (assistant, None),
@@ -673,6 +676,19 @@ pub async fn set_project_worker_location(
     store
         .writer()
         .set_project_worker_location(project.id, worker_location)
+        .await
+        .map_err(|error| command_error(&error))
+}
+
+pub async fn set_project_finish_mode(
+    store: &Arc<Store>,
+    path: &Path,
+    finish_mode: crewdeck_types::FinishMode,
+) -> Result<crewdeck_types::Project, CommandError> {
+    let project = ensure_project(store, path).await?;
+    store
+        .writer()
+        .set_project_finish_mode(project.id, finish_mode)
         .await
         .map_err(|error| command_error(&error))
 }
@@ -866,8 +882,13 @@ pub async fn task_record(store: &Arc<Store>, task_id: TaskId) -> Result<TaskReco
         })
 }
 
+fn worktrees_dir(dir: &Path) -> PathBuf {
+    dir.join("worktrees")
+}
+
 pub async fn start_task_again(
     store: &Arc<Store>,
+    dir: &Path,
     task_id: TaskId,
 ) -> Result<(TaskStartedAgain, i64), CommandError> {
     let (task, project, events) = read(store, move |reader| {
@@ -905,7 +926,7 @@ pub async fn start_task_again(
     let repo = crewdeck_git::repo_root(Path::new(&project.repo_path))
         .await
         .map_err(|error| cannot(&error))?;
-    let git = crewdeck_git::Git::new(repo, "");
+    let git = crewdeck_git::Git::new(repo, worktrees_dir(dir));
     git.require_base_head(&base)
         .await
         .map_err(|error| cannot(&error))?;

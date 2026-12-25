@@ -4,12 +4,12 @@ use std::path::Path;
 
 use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, ReviewRequest, ReviewVerdict, SessionRole, TaskEventKind, TaskId,
-    TaskState, WorkerLocation, built_with_model,
+    AgentKind, AgentSessionId, FinishMode, ReviewRequest, ReviewVerdict, SessionRole,
+    TaskEventKind, TaskId, TaskState, WorkerLocation, built_with_model,
 };
 use rusqlite::Connection;
 
-const BEFORE_CLAUDE_MODELS: [&str; 27] = [
+const BEFORE_CLAUDE_MODELS: [&str; 28] = [
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_inbox.sql"),
     include_str!("../migrations/0003_ui.sql"),
@@ -37,6 +37,7 @@ const BEFORE_CLAUDE_MODELS: [&str; 27] = [
     include_str!("../migrations/0025_attachments.sql"),
     include_str!("../migrations/0026_remembered_commands.sql"),
     include_str!("../migrations/0027_assistant_agent.sql"),
+    include_str!("../migrations/0028_project_finish_mode.sql"),
 ];
 
 const V0_2_0_MIGRATIONS: usize = 21;
@@ -62,8 +63,11 @@ const REAL_ROWS: &str = r#"
     INSERT INTO inbox_messages (id, recipient_kind, recipient_session_id, body, created_at_ms)
     VALUES ('018f3f3c-7f42-7000-8000-000000000006', 'crew_session', '018f3f3c-7f42-7000-8000-000000000003', '{"type":"userText","text":"hello"}', 1);
 "#;
-const NEWEST_ROWS: &str = "UPDATE projects SET crew_agent = 'claude';
-    UPDATE app_settings SET assistant_agent = 'claude', reviewer_agent = 'devin';";
+const NEWEST_ROWS: &str = r#"UPDATE projects SET crew_agent = 'claude', finish_mode = 'pullRequest';
+    UPDATE app_settings SET assistant_agent = 'claude', reviewer_agent = 'devin';
+    INSERT INTO task_events (task_id, at_ms, body) VALUES
+        ('018f3f3c-7f42-7000-8000-000000000002', 2, '{"type":"pullRequestOpened","url":"https://github.com/acme/demo/pull/1","number":1,"branch":"crewdeck/1","head":"abc"}'),
+        ('018f3f3c-7f42-7000-8000-000000000002', 3, '{"type":"pullRequestMergeCardPosted","cardId":"018f3f3c-7f42-7000-8000-000000000007","url":"https://github.com/acme/demo/pull/1","head":"abc","base":"main","baseHead":"def","checks":["build: passed"],"taskHead":"abc"}');"#;
 
 fn old_database(path: &Path, migrations: usize, rows: &[&str]) {
     let conn = Connection::open(path).unwrap();
@@ -79,12 +83,20 @@ fn old_database(path: &Path, migrations: usize, rows: &[&str]) {
 
 #[tokio::test]
 async fn an_upgrade_leaves_every_project_on_automatic_and_keeps_its_rows() {
-    for (migrations, rows, crew_agent) in [
-        (V0_2_0_MIGRATIONS, &[REAL_ROWS][..], AgentKind::Devin),
+    for (migrations, rows, crew_agent, finish_mode, events) in [
+        (
+            V0_2_0_MIGRATIONS,
+            &[REAL_ROWS][..],
+            AgentKind::Devin,
+            FinishMode::Land,
+            1,
+        ),
         (
             BEFORE_CLAUDE_MODELS.len(),
             &[REAL_ROWS, NEWEST_ROWS][..],
             AgentKind::Claude,
+            FinishMode::PullRequest,
+            3,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -98,6 +110,7 @@ async fn an_upgrade_leaves_every_project_on_automatic_and_keeps_its_rows() {
         assert_eq!(project.claude_builder_model, None);
         assert_eq!(project.reviewer_model.as_deref(), Some("sonnet"));
         assert_eq!(project.crew_agent, crew_agent);
+        assert_eq!(project.finish_mode, finish_mode);
 
         let kept: Vec<(String, Option<String>)> = Connection::open(&path)
             .unwrap()
@@ -121,7 +134,7 @@ async fn an_upgrade_leaves_every_project_on_automatic_and_keeps_its_rows() {
             reader.task(task_id).unwrap().unwrap().state,
             TaskState::Running
         );
-        assert_eq!(reader.events(task_id).unwrap().len(), 1);
+        assert_eq!(reader.events(task_id).unwrap().len(), events);
         let sessions = reader.sessions(task_id).unwrap();
         let seen: Vec<_> = sessions
             .iter()

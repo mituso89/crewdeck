@@ -49,6 +49,7 @@ const project: Project = {
   repoPath: "/repo",
   care: "default",
   workerLocation: "local",
+finishMode: "land",
   crewAgent: "devin",
   createdAtMs: 0,
 };

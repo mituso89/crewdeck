@@ -1,21 +1,25 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
 use crewdeck_store::{
     AttachmentError, AttachmentFile, CONTENT_KEPT_MS, Error, MessageContent, SCHEMA_VERSION, Store,
+    check_attachment,
 };
 use crewdeck_types::{
-    AgentKind, Attachment, AttachmentType, InboxMessage, InboxMessageBody, InboxRecipient,
-    ManualClock, ProjectId, TaskState, WorkerLocation,
+    AgentKind, Attachment, AttachmentId, AttachmentType, InboxMessage, InboxMessageBody,
+    InboxRecipient, ManualClock, ProjectId, TASK_MAX_BYTES, TaskState, WorkerLocation,
 };
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use tempfile::TempDir;
 
 const START_MS: i64 = 1_000;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\xb18\xf6\x14\0\0\0\0IEND\xaeB`\x82";
 
 fn picture(size: usize) -> Vec<u8> {
-    let mut content = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut content = PNG.to_vec();
     content.resize(size, 7);
     content
 }
@@ -412,5 +416,172 @@ async fn a_message_without_files_reads_as_before() {
         .unwrap();
     assert!(!body.contains("attachments"), "{body}");
     assert_eq!(MessageContent::from("plain").attachments, Vec::new());
-    assert_eq!(SCHEMA_VERSION, 28);
+    assert_eq!(SCHEMA_VERSION, 29);
+}
+
+#[tokio::test]
+async fn a_failing_clean_up_stops_neither_the_start_nor_a_message() {
+    let fixture = Fixture::new().await;
+    let message = fixture
+        .post("done", vec![file("old.txt", "old")])
+        .await
+        .unwrap();
+    let old = attached(&message).remove(0);
+    fixture
+        .store
+        .writer()
+        .acknowledge_inbox_message(message.id)
+        .await
+        .unwrap();
+    fixture.store.close().await;
+    let path = fixture.dir.path().join("crewdeck.db");
+    let raw = |sql: &str| {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    };
+    raw("CREATE TRIGGER no_clean_up BEFORE UPDATE ON attachments
+         BEGIN SELECT RAISE(ABORT, 'no space left'); END");
+    fixture.clock.advance_to(START_MS + CONTENT_KEPT_MS);
+
+    let store = open(fixture.dir.path(), &fixture.clock);
+    let fixture = Fixture { store, ..fixture };
+    fixture.post("still sent", Vec::new()).await.unwrap();
+    assert_eq!(fixture.inbox().len(), 1);
+    assert!(fixture.content(&old).is_some());
+
+    raw("DROP TRIGGER no_clean_up");
+    fixture.post("sweep", Vec::new()).await.unwrap();
+    assert_eq!(fixture.content(&old), None);
+}
+
+#[tokio::test]
+async fn a_task_keeps_files_up_to_its_total_limit_and_no_more() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.store.writer();
+    let mut ids: Vec<AttachmentId> = Vec::new();
+    let mut origin = None;
+    for _ in 0..TASK_MAX_BYTES / 10_000_000 {
+        let files = [3_400_000, 3_300_000, 3_300_000].map(|size| file("shot.png", picture(size)));
+        let message = fixture.post("pictures", files.into()).await.unwrap();
+        ids.extend(attached(&message).iter().map(|file| file.id));
+        origin.get_or_insert(message.id);
+    }
+    let last = fixture
+        .post("one more", vec![file("last.txt", "x")])
+        .await
+        .unwrap();
+    let create = |title: &'static str, chosen: Vec<AttachmentId>| {
+        writer.create_task_from_message(
+            fixture.project,
+            title,
+            "brief",
+            origin.unwrap(),
+            Some(chosen),
+        )
+    };
+    let (task, _) = create("full", ids.clone()).await.unwrap();
+    create("full", ids.clone()).await.unwrap();
+
+    let extra = attached(&last)[0].id;
+    let refused = create("full", vec![extra]).await.unwrap_err();
+    assert!(
+        matches!(refused, Error::Attachment(AttachmentError::TaskTooLarge(size)) if size == TASK_MAX_BYTES + 1),
+        "{refused:?}"
+    );
+    assert!(
+        refused.to_string().contains("at most 50.0 MB for one task"),
+        "{refused}"
+    );
+    let reader = fixture.store.reader().unwrap();
+    assert_eq!(reader.task_attachments(task.id).unwrap().len(), ids.len());
+
+    ids.push(extra);
+    assert!(create("too much", ids).await.is_err());
+    assert_eq!(reader.tasks(fixture.project).unwrap().len(), 1);
+}
+
+const MOVING_PICTURES: [(&str, &[u8]); 3] = [
+    ("moving.png", include_bytes!("pictures/moving.png")),
+    ("moving.gif", include_bytes!("pictures/moving.gif")),
+    ("moving.webp", include_bytes!("pictures/moving.webp")),
+];
+
+fn pictures() -> Vec<(ImageFormat, Vec<u8>)> {
+    let mut noise = 1_u32;
+    let drawn = DynamicImage::ImageRgb8(RgbImage::from_fn(64, 64, |_, _| {
+        noise = noise.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let [_, red, green, blue] = noise.to_be_bytes();
+        Rgb([red, green, blue])
+    }));
+    [
+        ImageFormat::Png,
+        ImageFormat::Jpeg,
+        ImageFormat::Gif,
+        ImageFormat::WebP,
+    ]
+    .into_iter()
+    .map(|format| {
+        let mut content = Cursor::new(Vec::new());
+        drawn.write_to(&mut content, format).unwrap();
+        (format, content.into_inner())
+    })
+    .collect()
+}
+
+#[test]
+fn a_whole_picture_is_accepted_and_a_damaged_one_is_refused() {
+    let refused = |content: &[u8]| {
+        matches!(
+            check_attachment("shot.png", content),
+            Err(AttachmentError::Damaged(name)) if name == "shot.png"
+        )
+    };
+    let mut accepted = Vec::new();
+    for (format, content) in pictures() {
+        assert!(check_attachment("shot", &content).is_ok(), "{format:?}");
+        let with_trailer = [&content, b"\xff\xda\xff\xe1trailer".as_slice()].concat();
+        assert!(
+            check_attachment("shot", &with_trailer).is_ok(),
+            "{format:?}"
+        );
+        for part in [20, content.len() / 2, content.len() * 9 / 10] {
+            if !refused(&content[..part]) {
+                accepted.push((format, part, content.len()));
+            }
+        }
+    }
+    assert_eq!(accepted, []);
+    assert!(refused(b"\x89PNG\r\n\x1a\n\0filler bytes"));
+}
+
+#[test]
+fn a_moving_picture_cut_after_its_first_frame_is_refused() {
+    for (name, content) in MOVING_PICTURES {
+        assert!(check_attachment(name, content).is_ok(), "{name}");
+        let with_trailer = [content, b"trailer".as_slice()].concat();
+        assert!(check_attachment(name, &with_trailer).is_ok(), "{name}");
+        let accepted: Vec<usize> = (20..content.len())
+            .filter(|part| {
+                !matches!(
+                    check_attachment(name, &content[..*part]),
+                    Err(AttachmentError::Damaged(_))
+                )
+            })
+            .collect();
+        assert_eq!(accepted, [0; 0], "{name} of {} bytes", content.len());
+    }
+}
+
+#[test]
+fn a_gif_without_a_frame_is_refused() {
+    let empty = b"GIF89a\x01\0\x01\0\0\0\0;";
+    let with_trailer = [empty, b"trailer".as_slice()].concat();
+    for content in [empty.as_slice(), &with_trailer] {
+        assert!(matches!(
+            check_attachment("empty.gif", content),
+            Err(AttachmentError::Damaged(_))
+        ));
+    }
 }

@@ -21,7 +21,7 @@ const project: Project = {
   name: "harbor",
   repoPath: "/repos/harbor",
   care: "default",
-  workerLocation: "local",
+  workerLocation: "local", finishMode: "land",
   reviewerModel: null,
   claudeBuilderModel: null,
   crewAgent: "devin",
@@ -66,6 +66,7 @@ interface ProjectInput {
   care?: Project["care"];
   model?: string | null;
   workerLocation?: Project["workerLocation"];
+  finishMode?: Project["finishMode"];
   switch?: AppSwitch;
   on?: boolean;
   projectId?: string;
@@ -122,6 +123,11 @@ async function backend(command: string, args?: { input: ProjectInput }) {
         throw { message: "project not found" };
       }
       return withProject({ workerLocation: args?.input.workerLocation });
+    case "set_project_finish_mode":
+      if (refuse) {
+        throw { message: "project not found" };
+      }
+      return withProject({ finishMode: args?.input.finishMode });
     case "remember_command":
       if (refuse) {
         throw { message: refusal };
@@ -390,6 +396,27 @@ describe("project review settings", () => {
     refuse = false;
     await choose("harbor reviewer model", "opus");
     expect(container.querySelector(".settings-error")).toBeNull();
+  });
+});
+
+describe("project finish mode", () => {
+  it("starts at Land here and says what Pull request sends to GitHub once chosen", async () => {
+    expect(select("harbor finish mode").value).toBe("land");
+    expect(container.textContent).toContain("Nothing is pushed.");
+
+    refuse = true;
+    await choose("harbor finish mode", "pullRequest");
+    expect(container.querySelector(".settings-error")?.textContent).toBe("project not found");
+    expect(select("harbor finish mode").value).toBe("land");
+
+    refuse = false;
+    await choose("harbor finish mode", "pullRequest");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_project_finish_mode", {
+      input: { projectId: "p1", finishMode: "pullRequest" },
+    });
+    expect(select("harbor finish mode").value).toBe("pullRequest");
+    expect(container.textContent).toContain("crewdeck pushes its branch to origin and opens a GitHub pull request");
+    expect(container.textContent).toContain("It is merged only when you press Merge on its card.");
   });
 });
 

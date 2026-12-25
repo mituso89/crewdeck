@@ -31,6 +31,10 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
+Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
+This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
+
 ## Commands
 
 ### `run`
@@ -50,7 +54,7 @@ crewdeck core running with data folder ./data; press Ctrl-C to stop
 Before the ready line it prints one line for each builder crewmate recovery outcome: `resumed crewmate <session-id> for task <task-id>` when recovery leaves that crewmate running again, or `crewmate <session-id> for task <task-id> was stopped: <reason>` when it could not be recovered.
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
-Ctrl-C also works before the ready line: `run` gives up the assistant start, ends the agent processes it had started, and stops without printing the ready line.
+Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 On Ctrl-C it removes the control file, stops the control server, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 
 ### `say <TEXT>`
@@ -133,6 +137,21 @@ crewdeck-cli --data-dir ./data worker-location --project ~/src/example cloud
 The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output is `project <name> worker location is now <local|cloud>`.
+
+### `finish-mode <land|pull-request>`
+
+```sh
+crewdeck-cli --data-dir ./data finish-mode --project ~/src/example pull-request
+```
+
+`finish-mode` chooses how the project's finished tasks leave their task branch.
+`land` merges on this computer and pushes nothing; it is the default.
+`pull-request` lets crewdeck push each finished and reviewed task branch to `origin` and open a GitHub pull request for it, without asking first.
+The pull request is merged only after `merge` is answered on its card; see [Pull request](guide.md#pull-request).
+A task that already has a merge card or a pull request keeps the way it started with.
+The project is `--project` or the current directory.
+A running `crewdeck-cli run` process is required.
+The success output starts with `project <name> finish mode is now <land|pull-request>;` and then says what is pushed.
 
 ### `reviewer-model <MODEL|auto>`
 
@@ -257,7 +276,8 @@ The review requirement described under `care` is checked again before `land` is 
 `crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.
 To pick up discarded work again, use `Start again` in the desktop app; see [Starting a discarded task again](guide.md#starting-a-discarded-task-again).
 Leaving the card unanswered keeps the task waiting with its worktree and branch intact.
-Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`; for `discard`, tracked changes and new non-ignored files are saved there as a snapshot commit.
+Both `land` and `discard` keep the task's committed work at `refs/crewdeck/kept/<task-id>`.
+For what `discard` saves of the work that is not committed, see [Discard](guide.md#discard).
 Ignored files are not recoverable from the kept ref and are deleted with the worktree on either choice.
 Finishing a task locally does not support worktrees that use git submodules or contain a non-ignored embedded git repository yet.
 Settling such a task refuses before posting a merge card; if the submodule or embedded repository appears after the card is posted, `land` and `discard` refuse before changing anything.
@@ -269,8 +289,12 @@ If such a card cannot be replaced, for example while a rebase is in progress or 
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
-The GitHub pull request merge implementation in `crewdeck-forge` is not wired into the running app or CLI core in v0.2, so crewdeck does not post GitHub merge cards.
-A local merge answer is carried out by the assistant rather than by the answering command itself.
+In a project whose finish mode is `pull-request`, the card is about the GitHub pull request instead.
+While the pull request is open, it offers `discard` with either `merge`, when the pull request can be merged, or `check-again`, when it cannot.
+If the pull request was closed on GitHub, or merged there without all of the task's current work, the card offers `finish`, which keeps the commits on this computer; for a closed pull request it also offers `check-again`.
+See [Pull request](guide.md#pull-request) for what each choice does.
+Ignored files are deleted with the worktree after `merge`, `discard` or `finish`; if the pull request was merged on GitHub without a press that caused it, a worktree with ignored files is kept.
+An answer to either kind of merge card is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.
 A running `crewdeck-cli run` process is required.
 The success output is:
@@ -337,7 +361,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
@@ -369,7 +393,7 @@ Invalid JSON is a one-line startup error.
 
 `CREWDECK_CRASH_POINT` and `CREWDECK_CRASH_MARKER` are test-only crash hooks.
 They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a compiled-in crash point and execution reaches it, the process writes its id to the `CREWDECK_CRASH_MARKER` file and freezes, so a test can kill it at exactly that moment and restart the core on the same data folder.
-The named points are `git.worktree.before-marker`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, and `assistant.answer.before-act`.
+The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, `assistant.answer.before-act`, `assistant.pull-request.after-cleanup`, `forge.open.after-push`, `forge.open.after-create`, `forge.merge.after-intent`, `forge.merge.after-send`, and `forge.merge.after-record`.
 Release builds do not contain the hook.
 
 ## Restart recovery
@@ -392,6 +416,9 @@ For the assistant, a message that never finishes after several attempts is repor
 For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
 A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process, and then stops the crew as in any other quit.
+An agent check that is still running, such as the model check before a review, is ended the same way, together with the programs it started; see [Known limits](guide.md#known-limits) in the user guide for the exception on Windows.
+A quit does not wait for a Git command that hangs while it removes a finished reviewer's checkout: crewdeck ends that command after about one second and removes the checkout at the next start.
+A review turn that ends because the quit closes the reviewer does not count as finished either; the review itself counts only when the reviewer reported its verdict.
 A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.
 A crewmate answer that crewdeck had already received when it stopped that crewmate counts as finished and is not delivered again.
 When a crewmate finishes by itself during the quit and its answer arrives too late, crewdeck cannot tell the two apart and delivers the message again with the note.

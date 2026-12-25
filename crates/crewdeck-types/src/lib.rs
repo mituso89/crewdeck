@@ -20,7 +20,8 @@ mod task;
 pub use attachment::{
     Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
     MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
-    PictureSupport, TEXT_MAX_BYTES, attachment_name, attachment_size, picture_refusal,
+    PictureSupport, TASK_MAX_BYTES, TEXT_MAX_BYTES, attachment_name, attachment_size,
+    picture_refusal,
 };
 pub use card::{Card, CardPurpose, CardShape, DecisionOption};
 pub use change::{
@@ -29,7 +30,10 @@ pub use change::{
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use direction::{AddDirection, Direction, UpdateDirection};
-pub use event::{LocalMergeAction, SavedStart, TaskEvent, TaskEventKind, saved_start};
+pub use event::{
+    LocalMergeAction, PullRequestEnd, PullRequestNeed, SavedStart, TaskEvent, TaskEventKind,
+    saved_start, unsettled_pull_request_merge,
+};
 pub use ids::{
     AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
     TaskId, TimerId,
@@ -40,7 +44,7 @@ pub use ipc::{
     SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
-pub use project::{CareLevel, Project, WorkerLocation};
+pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
     command_path_parts,
@@ -59,11 +63,13 @@ pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credenti
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
-    NotificationProblem, RemoveProject, SetAppSwitch, SetAssistantAgent, SetProjectAgent,
-    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
-    SetWorkerLocation, SettingsView,
+    NotificationProblem, RemoveProject, SetAppSwitch, SetAssistantAgent, SetFinishMode,
+    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetWorkerLocation, SettingsView,
 };
 pub use task::{Task, TaskState, UnknownVariant};
+
+pub const AGENT_SESSION_VAR: &str = "CREWDECK_AGENT_SESSION";
 
 #[cfg(feature = "crash-points")]
 pub fn crash_point(name: &str) {

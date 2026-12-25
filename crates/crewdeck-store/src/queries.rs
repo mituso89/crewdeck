@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard};
 
-const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, created_at_ms, claude_builder_model";
+const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms, claude_builder_model";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
@@ -100,8 +100,9 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         worker_location: parse(row, 4)?,
         reviewer_model: row.get(5)?,
         crew_agent: parse(row, 6)?,
-        created_at_ms: row.get(7)?,
-        claude_builder_model: row.get(8)?,
+        finish_mode: parse(row, 7)?,
+        created_at_ms: row.get(8)?,
+        claude_builder_model: row.get(9)?,
     })
 }
 

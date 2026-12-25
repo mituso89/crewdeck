@@ -80,6 +80,26 @@ async fn check_launch_pins_normal_permission_mode() {
 }
 
 #[tokio::test]
+async fn claude_check_asks_claude_to_save_nothing() {
+    let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
+
+    fixture
+        .runtime_for(AgentProfile::claude())
+        .check(check_request(&fixture))
+        .await
+        .unwrap();
+
+    let options = fixture
+        .log_lines()
+        .iter()
+        .find(|line| line["message"]["method"] == "session/new")
+        .map(|line| line["message"]["params"]["_meta"]["claudeCode"]["options"].clone())
+        .unwrap();
+    assert_eq!(options["persistSession"], json!(false));
+    assert_eq!(options["settings"]["autoMemoryEnabled"], json!(false));
+}
+
+#[tokio::test]
 async fn claude_check_blanks_a_stray_anthropic_key() {
     let fixture = FakeFixture::new(&script_with_models(ungrouped_models()));
 
@@ -425,4 +445,44 @@ async fn a_session_update_notification_during_the_check_is_ignored() {
 
     assert_eq!(report.signed_in, SignInState::Confirmed);
     assert!(!report.models.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_check_leaves_no_agent_process_behind() {
+    for (step, section, hang) in [
+        ("initialize", "initialize", json!({"sleepMs":600_000})),
+        ("session/new", "sessionNew", json!({"hang":true})),
+        ("session/close", "sessionClose", json!({"sleepMs":600_000})),
+    ] {
+        let mut script = base_script(&json!([]));
+        script["initialize"]["close"] = json!(true);
+        for (name, value) in hang.as_object().unwrap() {
+            script[section][name] = value.clone();
+        }
+        let fixture = FakeFixture::new(&script);
+        let dropped = crewdeck_acp::DroppedAgents::default();
+        let runtime = fixture.runtime().dropping_agents_into(dropped.clone());
+        tokio::select! {
+            checked = runtime.check(check_request(&fixture)) => panic!("{step} must hang: {checked:?}"),
+            reached = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                while !std::fs::read_to_string(&fixture.log)
+                    .is_ok_and(|log| log.contains(&format!("\"method\":\"{step}\"")))
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }) => reached.expect("the agent reaches the step"),
+        }
+        drop(runtime);
+
+        dropped.ended().await;
+
+        let pid = fixture.log_lines()[0]["pid"].as_u64().unwrap().to_string();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while support::process_running(&pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the check dropped at {step} left its agent running"));
+    }
 }

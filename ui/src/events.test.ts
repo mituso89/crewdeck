@@ -88,6 +88,9 @@ describe("eventWords", () => {
     expect(
       eventWords(event({ type: "pullRequestMergeCardPosted", cardId: "c", url: "u", head: "h" })),
     ).toBe("Merge question sent");
+    expect(eventWords(event({ type: "pullRequestMergeSent", cardId: "c", url: "u", head: "h" }))).toBe(
+      "Merge sent to GitHub",
+    );
     expect(eventWords(event({ type: "pullRequestMerged", url: "u", head: "h" }))).toBe(
       "Merged",
     );

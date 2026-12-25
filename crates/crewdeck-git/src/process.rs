@@ -1,10 +1,13 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 
+use crate::filters::FilterSettings;
 use crate::{Error, Result};
 
 pub(crate) struct Executed {
@@ -22,6 +25,25 @@ impl Executed {
         } else {
             Err(self.failure())
         }
+    }
+
+    pub(crate) fn missing_data(&self) -> Option<String> {
+        const REPORTS: [&str; 10] = [
+            "bad ref ",
+            "Could not read ",
+            "unable to read tree",
+            "unable to read sha1",
+            "missing blob object",
+            "missing tree object",
+            "bad object",
+            "bad tree object",
+            "lazy fetching disabled",
+            "from promisor remote",
+        ];
+        self.stderr
+            .lines()
+            .find(|line| REPORTS.iter().any(|report| line.contains(report)))
+            .map(str::to_owned)
     }
 
     pub(crate) fn failure(&self) -> Error {
@@ -60,14 +82,143 @@ const REPOSITORY_ENV: [&str; 15] = [
 ];
 
 const STDERR_LIMIT: usize = 64 * 1024;
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const MISSING_FILES_TIMEOUT: Duration = Duration::from_mins(30);
 
-fn command(dir: &Path, args: &[OsString]) -> tokio::process::Command {
-    command_with_env(dir, args, &[])
+pub(crate) struct HeldFolder {
+    pub(crate) path: PathBuf,
+    handle: Option<File>,
+}
+
+impl HeldFolder {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open(folder: &Path) -> std::io::Result<Self> {
+        use std::os::fd::AsRawFd;
+
+        let handle = File::open(folder.join("."))?;
+        let held = PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+        let path = if held.is_dir() {
+            held
+        } else {
+            folder.to_path_buf()
+        };
+        Ok(Self {
+            path,
+            handle: Some(handle),
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn open(folder: &Path) -> std::io::Result<Self> {
+        std::fs::metadata(folder.join("."))?;
+        Ok(Self {
+            path: folder.to_path_buf(),
+            handle: None,
+        })
+    }
+}
+
+pub(crate) struct Place {
+    dir: PathBuf,
+    _handle: Option<File>,
+    environment: Vec<(String, OsString)>,
+    ends_as_a_group: bool,
+    pub(crate) refused_filters: Vec<String>,
+    _lfs_folder: Option<TempDir>,
+}
+
+impl Place {
+    pub(crate) fn trusted(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            _handle: None,
+            environment: Vec::new(),
+            ends_as_a_group: false,
+            refused_filters: Vec::new(),
+            _lfs_folder: None,
+        }
+    }
+
+    pub(crate) fn linked(folder: HeldFolder, git_dir: PathBuf, common: PathBuf) -> Self {
+        let mut environment = vec![("GIT_WORK_TREE".to_owned(), ".".into())];
+        if git_dir != common {
+            environment.push(("GIT_COMMON_DIR".to_owned(), common.into_os_string()));
+        }
+        environment.push(("GIT_DIR".to_owned(), git_dir.into_os_string()));
+        Self {
+            dir: folder.path,
+            _handle: folder.handle,
+            environment,
+            ends_as_a_group: false,
+            refused_filters: Vec::new(),
+            _lfs_folder: None,
+        }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn git_dir(&self) -> PathBuf {
+        self.environment
+            .iter()
+            .find(|(name, _)| name == "GIT_DIR")
+            .map_or_else(|| self.dir.join(".git"), |(_, value)| value.into())
+    }
+
+    pub(crate) fn ended_as_a_group(mut self) -> Self {
+        self.ends_as_a_group = true;
+        self
+    }
+
+    pub(crate) fn offline(mut self) -> Self {
+        self.environment.extend([
+            ("GIT_ALLOW_PROTOCOL".to_owned(), "none".into()),
+            ("GIT_NO_LAZY_FETCH".to_owned(), "1".into()),
+        ]);
+        self
+    }
+
+    pub(crate) fn is_offline(&self) -> bool {
+        self.environment
+            .iter()
+            .any(|(name, _)| name == "GIT_NO_LAZY_FETCH")
+    }
+
+    pub(crate) fn into_environment(self) -> Vec<(String, OsString)> {
+        self.environment
+    }
+
+    pub(crate) fn with_filters(self, filters: FilterSettings) -> Self {
+        Self {
+            refused_filters: filters.refused,
+            _lfs_folder: filters.lfs_folder,
+            ..self.with_settings(filters.settings)
+        }
+    }
+
+    pub(crate) fn with_settings(mut self, settings: Vec<(String, String)>) -> Self {
+        self.environment.push((
+            "GIT_CONFIG_COUNT".to_owned(),
+            settings.len().to_string().into(),
+        ));
+        for (index, (key, value)) in settings.into_iter().enumerate() {
+            self.environment
+                .push((format!("GIT_CONFIG_KEY_{index}"), key.into()));
+            self.environment
+                .push((format!("GIT_CONFIG_VALUE_{index}"), value.into()));
+        }
+        self
+    }
+}
+
+fn command(place: &Place, args: &[OsString]) -> tokio::process::Command {
+    command_with_env(place, args, &[])
 }
 
 fn command_with_env(
-    dir: &Path,
+    place: &Place,
     args: &[OsString],
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> tokio::process::Command {
@@ -75,10 +226,14 @@ fn command_with_env(
     for name in REPOSITORY_ENV {
         git.env_remove(name);
     }
+    if let Some(path) = absolute_search_path(std::env::var_os("PATH")) {
+        git.env("PATH", path);
+    }
+    git.envs(place.environment.iter().map(|(name, value)| (name, value)));
     for (name, value) in environment {
         git.env(name, value);
     }
-    git.current_dir(dir)
+    git.current_dir(&place.dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -87,25 +242,63 @@ fn command_with_env(
     git
 }
 
-pub(crate) async fn execute(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-    execute_with_env(dir, args, &[]).await
+pub(crate) async fn program_folders() -> Result<Vec<PathBuf>> {
+    static FOLDERS: tokio::sync::OnceCell<Vec<PathBuf>> = tokio::sync::OnceCell::const_new();
+    FOLDERS
+        .get_or_try_init(|| async {
+            let place = Place::trusted(&std::env::temp_dir());
+            let output = execute(&place, argv!["--exec-path"], &[])
+                .await?
+                .require_success()?;
+            let own = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end());
+            let beside = own
+                .ancestors()
+                .nth(2)
+                .filter(|_| cfg!(windows))
+                .map(|root| root.join("bin"));
+            Ok(std::iter::once(own).chain(beside).collect())
+        })
+        .await
+        .cloned()
 }
 
-pub(crate) async fn execute_with_env(
-    dir: &Path,
+fn absolute_search_path(path: Option<OsString>) -> Option<OsString> {
+    let path = path?;
+    let entries = std::env::split_paths(&path).collect::<Vec<_>>();
+    if entries.iter().all(|entry| entry.is_absolute()) {
+        return None;
+    }
+    std::env::join_paths(entries.into_iter().filter(|entry| entry.is_absolute())).ok()
+}
+
+pub(crate) async fn execute(
+    place: &Place,
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> Result<Executed> {
+    execute_with_input(place, args, environment, Stdio::null()).await
+}
+
+pub(crate) async fn execute_with_input(
+    place: &Place,
+    args: Vec<OsString>,
+    environment: &[(&str, &std::ffi::OsStr)],
+    input: Stdio,
+) -> Result<Executed> {
     let command_text = display_command(&args);
-    let output = command_with_env(dir, &args, environment)
+    let mut git = command_with_env(place, &args, environment);
+    git.stdin(input)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .await
-        .map_err(|source| Error::Process {
-            command: command_text.clone(),
-            source,
-        })?;
+        .stderr(Stdio::piped());
+    let output = if place.ends_as_a_group {
+        Box::pin(group_output(git)).await
+    } else {
+        git.output().await
+    }
+    .map_err(|source| Error::Process {
+        command: command_text.clone(),
+        source,
+    })?;
     Ok(Executed {
         command: command_text,
         status: output.status,
@@ -115,13 +308,47 @@ pub(crate) async fn execute_with_env(
     })
 }
 
+async fn group_output(mut git: tokio::process::Command) -> std::io::Result<std::process::Output> {
+    #[cfg(unix)]
+    git.process_group(0);
+    let mut leader = GroupLeader(git.spawn()?);
+    let piped = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git output was not piped");
+    let stdout = leader.0.stdout.take().ok_or_else(piped)?;
+    let stderr = leader.0.stderr.take().ok_or_else(piped)?;
+    let (stdout, stderr) = tokio::try_join!(
+        read_capped(stdout, usize::MAX),
+        read_capped(stderr, STDERR_LIMIT)
+    )?;
+    Ok(std::process::Output {
+        status: leader.0.wait().await?,
+        stdout: stdout.0,
+        stderr: stderr.0,
+    })
+}
+
+struct GroupLeader(tokio::process::Child);
+
+#[cfg(unix)]
+impl Drop for GroupLeader {
+    fn drop(&mut self) {
+        let running = self
+            .0
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw);
+        if let Some(leader) = running {
+            let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
+        }
+    }
+}
+
 pub(crate) async fn execute_limited(
-    dir: &Path,
+    place: &Place,
     args: Vec<OsString>,
     stdout_limit: usize,
 ) -> Result<Executed> {
     let command_text = display_command(&args);
-    let mut child = command(dir, &args)
+    let mut child = command(place, &args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -185,12 +412,12 @@ where
 }
 
 pub(crate) async fn execute_to_file(
-    dir: &Path,
+    place: &Place,
     args: Vec<OsString>,
-    stdout: std::fs::File,
+    stdout: File,
 ) -> Result<Executed> {
     let command_text = display_command(&args);
-    let mut child = command(dir, &args)
+    let mut child = command(place, &args)
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::piped())
         .spawn()
@@ -222,7 +449,7 @@ pub(crate) async fn execute_to_file(
 }
 
 pub(crate) async fn run_streamed(
-    dir: &Path,
+    place: &Place,
     args: Vec<OsString>,
     environment: &[(&str, &std::ffi::OsStr)],
     mut sink: impl FnMut(&[u8]),
@@ -233,7 +460,7 @@ pub(crate) async fn run_streamed(
         source,
     };
     let piped = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "git output was not piped");
-    let mut child = command_with_env(dir, &args, environment)
+    let mut child = command_with_env(place, &args, environment)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -264,42 +491,28 @@ pub(crate) async fn run_streamed(
     Ok(())
 }
 
-pub(crate) async fn run(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
-    execute(dir, args).await?.require_success()
-}
-
-pub(crate) async fn run_with_env(
-    dir: &Path,
+pub(crate) async fn run_network(
+    place: &Place,
     args: Vec<OsString>,
-    environment: &[(&str, &std::ffi::OsStr)],
+    limit: Option<Duration>,
 ) -> Result<Executed> {
-    execute_with_env(dir, args, environment)
-        .await?
-        .require_success()
-}
-
-pub(crate) async fn run_network(dir: &Path, args: Vec<OsString>) -> Result<Executed> {
     let command_text = display_command(&args);
-    let ssh = batch_ssh_command(dir).await?;
+    let ssh = batch_ssh_command(place).await?;
     let environment = ssh
         .as_deref()
         .map(|ssh| ("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
-    match tokio::time::timeout(
-        NETWORK_TIMEOUT,
-        execute_with_env(dir, args, environment.as_slice()),
-    )
-    .await
-    {
-        Ok(result) => {
-            let mut executed = result?;
-            executed.stderr = without_url_userinfo(&executed.stderr);
-            executed.require_success()
-        }
-        Err(_) => Err(Error::NetworkTimeout {
-            command: command_text,
-            seconds: NETWORK_TIMEOUT.as_secs(),
-        }),
-    }
+    let running = execute(place, args, environment.as_slice());
+    let mut executed = match limit {
+        None => running.await?,
+        Some(limit) => tokio::time::timeout(limit, running)
+            .await
+            .map_err(|_elapsed| Error::NetworkTimeout {
+                command: command_text,
+                seconds: limit.as_secs(),
+            })??,
+    };
+    executed.stderr = without_url_userinfo(&executed.stderr);
+    executed.require_success()
 }
 
 fn without_url_userinfo(text: &str) -> String {
@@ -316,11 +529,11 @@ fn without_url_userinfo(text: &str) -> String {
     cleaned
 }
 
-async fn batch_ssh_command(dir: &Path) -> Result<Option<String>> {
+async fn batch_ssh_command(place: &Place) -> Result<Option<String>> {
     let configured = if let Some(command) = std::env::var_os("GIT_SSH_COMMAND") {
         command.to_string_lossy().into_owned()
     } else {
-        let output = execute(dir, argv!["config", "--get", "core.sshCommand"]).await?;
+        let output = execute(place, argv!["config", "--get", "core.sshCommand"], &[]).await?;
         if output.status.success() {
             String::from_utf8_lossy(&output.stdout).trim().to_owned()
         } else if std::env::var_os("GIT_SSH").is_some() {
@@ -345,3 +558,29 @@ fn display_command(args: &[OsString]) -> String {
 }
 
 pub(crate) use argv;
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::absolute_search_path;
+
+    #[test]
+    fn only_absolute_folders_stay_on_the_search_path() {
+        let first = std::env::temp_dir();
+        let last = first.join("tools");
+        let join = |entries: &[&Path]| std::env::join_paths(entries).expect("join");
+
+        assert_eq!(
+            absolute_search_path(Some(join(&[
+                &first,
+                Path::new("node_modules/.bin"),
+                Path::new(""),
+                &last,
+            ]))),
+            Some(join(&[&first, &last]))
+        );
+        assert_eq!(absolute_search_path(Some(join(&[&first, &last]))), None);
+        assert_eq!(absolute_search_path(None), None);
+    }
+}

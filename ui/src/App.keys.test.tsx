@@ -60,7 +60,7 @@ const card: Card = {
 
 const snap: Snapshot = {
   lastSeq: 1,
-  projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", workerLocation: "local", crewAgent: "devin", createdAtMs: 0 }],
+  projects: [{ id: "project-1", name: "crewdeck", repoPath: "/repo", care: "default", workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 0 }],
   tasks: [task],
   taskKeys: [{ taskId: "task-1", key: "CR-4" }],
   openCards: [card, { ...card, id: "card-2", title: "Another question" }],
@@ -288,6 +288,116 @@ describe("keyboard shortcuts", () => {
     expect(document.activeElement).toBe(input);
     await press("k", { ctrlKey: true });
     expect(document.querySelector('[role="dialog"][aria-label="Command search"]')).not.toBeNull();
+  });
+
+  describe("key hints while Ctrl is held", () => {
+    let style: HTMLStyleElement;
+
+    beforeEach(() => {
+      style = document.createElement("style");
+      style.textContent = css;
+      document.head.appendChild(style);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      style.remove();
+    });
+
+    const badges = () =>
+      [...document.querySelectorAll(".k.hint")]
+        .filter((badge) => getComputedStyle(badge).display !== "none")
+        .map((badge) => badge.textContent);
+
+    const answerTips = () =>
+      [...document.querySelectorAll(".acts .tip")]
+        .filter((tip) => getComputedStyle(tip).visibility === "visible")
+        .map((tip) => tip.textContent);
+
+    const holdModifier = async (key = "Control") => {
+      await press(key, key === "Meta" ? { metaKey: true } : { ctrlKey: true });
+      act(() => vi.advanceTimersByTime(HOLD_MS));
+    };
+
+    const focus = async (field: HTMLElement | null) => {
+      await act(async () => field?.focus());
+      expect(document.activeElement).toBe(field);
+    };
+
+    const messageBox = (container: HTMLElement) => container.querySelector<HTMLElement>(".input textarea");
+    const noteField = (container: HTMLElement) => container.querySelector<HTMLElement>(".reply input");
+
+    it.each([
+      ["message box", messageBox],
+      ["note field", noteField],
+    ])("shows only the keys that act in the %s and brings the others back when focus leaves", async (_, field) => {
+      const container = await renderApp();
+      await focus(field(container));
+      await holdModifier();
+      expect(badges().sort()).toEqual(["Ctrl+E", "Ctrl+L"]);
+      expect(tipOf(boardButton(container))).toEqual(["Task board", "Ctrl+B"]);
+      expect(tipOf(container.querySelector(".acts .btn"))).toEqual(["Ctrl+2"]);
+      await act(async () => field(container)?.blur());
+      expect(badges()).toEqual(expect.arrayContaining(["Ctrl+B", "Ctrl+D", "Ctrl+I", "Ctrl+,", "Ctrl+E", "Ctrl+L"]));
+      await focus(field(container));
+      expect(badges().sort()).toEqual(["Ctrl+E", "Ctrl+L"]);
+    });
+
+    it("brings all hints back when the focused field is removed while Ctrl is held", async () => {
+      const container = await renderApp();
+      const field = noteField(container);
+      await focus(field);
+      await holdModifier();
+      expect(badges()).not.toContain("Ctrl+B");
+      field?.addEventListener("focusout", (event) => event.stopImmediatePropagation());
+      await act(async () => field?.closest(".reply")?.remove());
+      await flush();
+      expect(document.activeElement).toBe(document.body);
+      expect(badges()).toContain("Ctrl+B");
+    });
+
+    it("follows changed keys", async () => {
+      const container = await renderApp({
+        bindings: [
+          { command: "card.reply", keys: "Mod+J" },
+          { command: "board.toggle", keys: "Mod+E" },
+        ],
+        learned: [],
+        shown: [],
+      });
+      await focus(messageBox(container));
+      await holdModifier();
+      expect(badges().sort()).toEqual(["Ctrl+J", "Ctrl+L"]);
+      await press("e", { ctrlKey: true });
+      expect(board(container)).toBeNull();
+      await press("j", { ctrlKey: true });
+      expect(document.activeElement).toBe(noteField(container));
+    });
+
+    it("uses the macOS key names", async () => {
+      vi.stubGlobal("navigator", { platform: "MacIntel", userAgent: "" });
+      const container = await renderApp();
+      await focus(messageBox(container));
+      await holdModifier("Meta");
+      expect(badges().sort()).toEqual(["Cmd+E", "Cmd+L"]);
+      await act(async () => messageBox(container)?.blur());
+      expect(badges()).toEqual(expect.arrayContaining(["Cmd+B", "Cmd+D", "Cmd+I"]));
+    });
+
+    it("shows no hint behind command search, where only its own key acts", async () => {
+      await renderApp();
+      await press("k", { ctrlKey: true });
+      await holdModifier();
+      expect(badges()).toEqual([]);
+      expect(answerTips()).toEqual([]);
+      await press("l", { ctrlKey: true });
+      expect(document.querySelector('[role="dialog"][aria-label="Command search"]')).not.toBeNull();
+      await press("k", { ctrlKey: true });
+      expect(badges()).toContain("Ctrl+B");
+      expect(answerTips().sort()).toEqual(["Ctrl+1", "Ctrl+2"]);
+    });
   });
 
   it("follows a shortcut on Ctrl+Enter without sending the draft", async () => {

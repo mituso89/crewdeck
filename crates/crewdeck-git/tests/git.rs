@@ -2620,6 +2620,25 @@ async fn remove_review_checkout_only_removes_owned_review_checkouts() {
     assert!(task.path.exists());
 }
 
+#[tokio::test]
+async fn a_review_checkout_whose_removal_was_cut_off_is_removed() {
+    let fixture = Fixture::new();
+    let checkout = fixture
+        .git
+        .create_review_checkout("review-one", &fixture.head())
+        .await
+        .unwrap();
+    fs::remove_file(checkout.join(".git")).unwrap();
+
+    fixture.git.remove_review_checkout(&checkout).await.unwrap();
+
+    assert!(!checkout.exists());
+    let listed = git_command(&fixture.repo, &argv!["worktree", "list", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&listed.stdout).contains("review-one"));
+}
+
 fn drop_origin(repo: &Path) {
     let _ = git_command(repo, &argv!["remote", "remove", "origin"])
         .output()
@@ -3239,6 +3258,195 @@ async fn an_unstarted_worktree_with_changes_is_not_moved_to_another_base() {
     assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), main);
     let reopened = fixture.git.open_worktree(worktree.task_id).await.unwrap();
     assert_eq!(reopened.base, "main");
+}
+
+async fn committed_task(origin: &OriginFixture) -> (TaskWorktree, String) {
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let head = origin
+        .fixture
+        .commit_file(&worktree.path, "work.txt", "work\n", "work");
+    (worktree, head)
+}
+
+fn origin_refs(origin: &OriginFixture) -> String {
+    git(
+        &origin.origin,
+        &argv!["for-each-ref", "--format=%(refname) %(objectname)"],
+    )
+}
+
+#[tokio::test]
+async fn a_push_hook_written_in_the_task_worktree_never_runs() {
+    let origin = OriginFixture::new();
+    let fixture = &origin.fixture;
+    git(&fixture.repo, &argv!["config", "core.hooksPath", ".hooks"]);
+    let (worktree, head) = committed_task(&origin).await;
+    let ran = fixture.repo.parent().unwrap().join("hook-ran");
+    let hooks = worktree.path.join(".hooks");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("pre-push");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\necho ran > '{}'\n",
+            ran.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fixture
+        .git
+        .push_task_branch(&worktree, &head)
+        .await
+        .unwrap();
+
+    assert!(origin_refs(&origin).contains(&head));
+    assert!(!ran.exists());
+}
+
+#[tokio::test]
+async fn the_start_of_a_change_is_where_it_left_the_branch_on_origin() {
+    let origin = OriginFixture::new();
+    let fixture = &origin.fixture;
+    let start = fixture.head();
+    let (_, head) = committed_task(&origin).await;
+    let newer = fixture.commit_file(&fixture.repo, "newer.txt", "newer\n", "newer");
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+
+    let git_repo = &fixture.git;
+    assert_eq!(
+        git_repo
+            .change_start_on_origin("main", &head, false)
+            .await
+            .unwrap(),
+        None,
+        "origin was not read yet"
+    );
+    for refresh in [true, false] {
+        assert_eq!(
+            git_repo
+                .change_start_on_origin("main", &head, refresh)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(start.as_str())
+        );
+    }
+    assert_ne!(start, newer);
+    for (base, head) in [("main", "e".repeat(40)), ("missing", head)] {
+        assert_eq!(
+            git_repo
+                .change_start_on_origin(base, &head, true)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn push_task_branch_sends_only_that_branch_and_repeats_safely() {
+    let origin = OriginFixture::new();
+    let (worktree, head) = committed_task(&origin).await;
+    git(
+        &origin.fixture.repo,
+        &argv!["tag", "-a", "-m", "t", "tagged"],
+    );
+    git(
+        &origin.fixture.repo,
+        &argv!["config", "push.followTags", "true"],
+    );
+    let main = origin.fixture.head();
+
+    for _ in 0..2 {
+        origin
+            .fixture
+            .git
+            .push_task_branch(&worktree, &head)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        origin_refs(&origin),
+        format!(
+            "refs/heads/{} {head}\nrefs/heads/main {main}",
+            worktree.branch
+        )
+    );
+}
+
+#[tokio::test]
+async fn push_task_branch_refuses_another_head_and_never_overwrites_the_remote() {
+    let origin = OriginFixture::new();
+    let (worktree, head) = committed_task(&origin).await;
+    let git_repo = &origin.fixture.git;
+
+    let error = git_repo
+        .push_task_branch(&worktree, &origin.fixture.head())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::HeadMoved { .. }), "{error}");
+
+    origin.cloud_push(&worktree.branch, "foreign.txt", "foreign\n");
+    let before = origin_refs(&origin);
+    let error = git_repo
+        .push_task_branch(&worktree, &head)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::TaskBranchDiverged { .. }), "{error}");
+    assert_eq!(origin_refs(&origin), before);
+}
+
+#[tokio::test]
+async fn push_task_branch_needs_the_target_and_its_commits_on_origin() {
+    let origin = OriginFixture::new();
+    origin.fixture.commit_file(
+        &origin.fixture.repo,
+        "private.txt",
+        "private\n",
+        "not pushed",
+    );
+    let (worktree, head) = committed_task(&origin).await;
+    let before = origin_refs(&origin);
+
+    let error = origin
+        .fixture
+        .git
+        .push_task_branch(&worktree, &head)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::BaseAheadOfOrigin { base } if base == "main"),
+        "{error}"
+    );
+    assert_eq!(origin_refs(&origin), before);
+
+    git(
+        &origin.fixture.repo,
+        &argv!["push", "-q", "origin", "main:other"],
+    );
+    git(
+        &origin.origin,
+        &argv!["update-ref", "-d", "refs/heads/main"],
+    );
+    let error = origin
+        .fixture
+        .git
+        .push_task_branch(&worktree, &head)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::BaseNotOnOrigin { .. }), "{error}");
 }
 
 fn saved_start(from: TaskId, head: &str, start: &str) -> SavedStart {

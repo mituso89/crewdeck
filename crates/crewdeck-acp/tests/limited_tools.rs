@@ -179,11 +179,15 @@ async fn a_limited_session_turns_everything_off_when_new_and_when_loaded() {
         let loaded = session_requests(&lines, "session/load");
         assert_eq!(created.len(), 3);
         assert_eq!(loaded.len(), 1);
-        for (params, verbatim) in [
-            (&created[0], Value::Null),
-            (&created[1], json!(true)),
-            (&created[2], Value::Null),
-            (&loaded[0], json!(true)),
+        let saved = match limit {
+            Limit::NoTools => Value::Null,
+            Limit::ReadOnly => json!(false),
+        };
+        for (params, verbatim, saved) in [
+            (&created[0], Value::Null, &json!(false)),
+            (&created[1], json!(true), &saved),
+            (&created[2], Value::Null, &json!(false)),
+            (&loaded[0], json!(true), &saved),
         ] {
             let options = &params["_meta"]["claudeCode"]["options"];
             assert_eq!(options["tools"], tools);
@@ -193,6 +197,50 @@ async fn a_limited_session_turns_everything_off_when_new_and_when_loaded() {
             assert_eq!(options["settings"]["permissions"]["ask"], json!(["*"]));
             assert_eq!(options["settings"]["disableAllHooks"], json!(true));
             assert_eq!(options["verbatimPrompts"], verbatim);
+            assert_eq!(&options["persistSession"], saved);
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_agent_program_is_marked_as_an_agent_session() {
+    for (profile, limit) in [
+        (AgentProfile::devin(), None),
+        (AgentProfile::claude(), None),
+        (AgentProfile::codex(), None),
+        (AgentProfile::devin(), Some(Limit::NoTools)),
+        (AgentProfile::claude(), Some(Limit::NoTools)),
+        (AgentProfile::claude(), Some(Limit::ReadOnly)),
+    ] {
+        let name = format!("{:?} {limit:?}", profile.agent);
+        let fixture = FakeFixture::new(&base_script(&turns(&json!([]))));
+        let request = limit.map_or_else(
+            || {
+                let (permissions, _) = recording_handler(Vec::new());
+                let mut request = fixture.start_request(permissions);
+                request.model = None;
+                request
+            },
+            |limit| limited_request(&fixture, limit),
+        );
+        let started = fixture
+            .runtime_for(profile)
+            .new_session(request)
+            .await
+            .unwrap();
+        close_session(started.session.clone()).await;
+        let lines = fixture.log_lines();
+        let starts = lines
+            .iter()
+            .filter(|line| line["type"] == "start")
+            .collect::<Vec<_>>();
+        assert!(!starts.is_empty(), "{name}");
+        for start in starts {
+            assert_eq!(
+                start["env"][crewdeck_types::AGENT_SESSION_VAR],
+                "1",
+                "{name}"
+            );
         }
     }
 }

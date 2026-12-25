@@ -69,6 +69,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     changeSwitch,
     changeProjectAgent,
     changeWorkerLocation,
+    changeFinishMode,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
@@ -178,6 +179,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     onCareChange: changeCare,
     onReviewerModelChange: changeReviewerModel,
     onBuilderModelChange: changeBuilderModel,
+    onFinishModeChange: changeFinishMode,
   };
 
   const remembered = {

@@ -17,6 +17,7 @@ use tempfile::TempDir;
 use tokio::sync::broadcast;
 
 pub const TEST_START_MS: i64 = 10_000;
+pub const PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\xb18\xf6\x14\0\0\0\0IEND\xaeB`\x82";
 
 pub struct Fixture {
     pub dir: TempDir,
@@ -38,6 +39,7 @@ impl Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = dir.path().join("repo");
         init_repo(&repo);
+        std::fs::create_dir(dir.path().join("claude")).expect("claude dir");
         let script = dir.path().join("script.json");
         write_script(&script, &base_script(turns));
         let log = dir.path().join("fake.jsonl");
@@ -90,6 +92,14 @@ impl Fixture {
                 "CREWDECK_FAKE_ACP_LOG",
                 self.log.to_string_lossy().into_owned(),
             )
+            .env(
+                "CLAUDE_CONFIG_DIR",
+                self.claude_dir().to_string_lossy().into_owned(),
+            )
+    }
+
+    pub fn claude_dir(&self) -> PathBuf {
+        self.dir.path().join("claude")
     }
 
     pub fn crew_runtimes(&self) -> CrewRuntimes<AcpRuntime> {

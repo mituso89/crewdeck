@@ -15,9 +15,10 @@ use clap::{Parser, Subcommand};
 use crewdeck_core::{AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock};
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
-    AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError, CreateSchedule,
-    InboxMessage, Project, Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot,
-    SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review, latest_review_request,
+    AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
+    CreateSchedule, FinishMode, InboxMessage, Project, Schedule, ScheduleId, ScheduleRule,
+    SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
+    latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, broadcast, watch};
@@ -64,6 +65,9 @@ enum Command {
     WorkerLocation {
         location: String,
     },
+    FinishMode {
+        mode: FinishChoice,
+    },
     ReviewerModel {
         model: String,
     },
@@ -91,6 +95,21 @@ enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FinishChoice {
+    Land,
+    PullRequest,
+}
+
+impl From<FinishChoice> for FinishMode {
+    fn from(choice: FinishChoice) -> Self {
+        match choice {
+            FinishChoice::Land => Self::Land,
+            FinishChoice::PullRequest => Self::PullRequest,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -244,7 +263,45 @@ async fn main() {
     }
 }
 
+impl Command {
+    fn acts_as_user(&self) -> bool {
+        match self {
+            Self::Run
+            | Self::Say { .. }
+            | Self::Care { .. }
+            | Self::WorkerLocation { .. }
+            | Self::FinishMode { .. }
+            | Self::ReviewerModel { .. }
+            | Self::BuilderModel { model: Some(_) }
+            | Self::Answer { .. }
+            | Self::CrewAgent { agent: Some(_) }
+            | Self::AssistantAgent { agent: Some(_) }
+            | Self::ReviewerAgent { agent: Some(_) } => true,
+            Self::Schedule { command } => match command {
+                ScheduleCommand::Create { .. }
+                | ScheduleCommand::Pause { .. }
+                | ScheduleCommand::Resume { .. }
+                | ScheduleCommand::Delete { .. } => true,
+                ScheduleCommand::List { .. } => false,
+            },
+            Self::Tasks { .. }
+            | Self::Task { .. }
+            | Self::Cards { .. }
+            | Self::BuilderModel { model: None }
+            | Self::CrewAgent { agent: None }
+            | Self::AssistantAgent { agent: None }
+            | Self::ReviewerAgent { agent: None } => false,
+        }
+    }
+}
+
 async fn execute(cli: Cli) -> Result<(), String> {
+    if cli.command.acts_as_user() && std::env::var_os(AGENT_SESSION_VAR).is_some() {
+        return Err(
+            "this command acts as the user, so the assistant and crewmates are not allowed to use it; the user can run it in their own terminal"
+                .to_owned(),
+        );
+    }
     let data_dir = cli
         .data_dir
         .or_else(crewdeck_core::default_data_dir)
@@ -260,6 +317,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::WorkerLocation { location } => {
             worker_location(&data_dir, cli.project, &location).await
         }
+        Command::FinishMode { mode } => finish_mode(&data_dir, cli.project, mode.into()).await,
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::BuilderModel { model } => {
             builder_model(&data_dir, cli.project, model.as_deref()).await
@@ -289,9 +347,20 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let store = Arc::new(
         Store::open(data_dir.join(crewdeck_core::DB_FILE)).map_err(|error| error.to_string())?,
     );
-    let agent = crewdeck_core::settle_assistant_agent(&store, &profiles)
-        .await
-        .map_err(|error| error.message)?;
+    let settled = tokio::select! {
+        biased;
+        interrupted = &mut ctrl_c => Err(interrupted),
+        agent = crewdeck_core::settle_assistant_agent(&store, &profiles) => Ok(agent),
+    };
+    let agent = match settled {
+        Ok(agent) => agent.map_err(|error| error.message)?,
+        Err(interrupted) => {
+            interrupted
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+            return stop_core(&store, lock).await;
+        }
+    };
     if let Some(project) = project {
         crewdeck_core::ensure_project(&store, &project)
             .await
@@ -313,6 +382,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/answer", post(answer_handler))
         .route("/care", post(care_handler))
         .route("/worker-location", post(worker_location_handler))
+        .route("/finish-mode", post(finish_mode_handler))
         .route("/reviewer-model", post(reviewer_model_handler))
         .route("/builder-model", post(builder_model_handler))
         .route("/schedules/create", post(create_schedule_handler))
@@ -387,13 +457,14 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     {
         eprintln!("crewdeck-cli: the assistant stopped with an error: {error}");
     }
+    stop_core(&store, lock).await
+}
+
+async fn stop_core(store: &Store, lock: DataDirLock) -> Result<(), String> {
     store.close().await;
     drop(lock);
     println!("crewdeck core stopped");
-    std::io::stdout()
-        .flush()
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    std::io::stdout().flush().map_err(|error| error.to_string())
 }
 
 fn report_startup(seat: &AssistantSeat) {
@@ -658,6 +729,27 @@ async fn worker_location_handler(
     )
     .await
     .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(project))
+}
+
+async fn finish_mode_handler(
+    State(state): State<ControlState>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectSettingRequest>,
+) -> Result<Json<Project>, ApiError> {
+    control_auth(&headers, &state.token)?;
+    let mode = input.value.parse::<FinishMode>().map_err(|error| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            CommandError {
+                message: error.to_string(),
+            },
+        )
+    })?;
+    let project =
+        crewdeck_core::set_project_finish_mode(&state.store, Path::new(&input.project_path), mode)
+            .await
+            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
     Ok(Json(project))
 }
 
@@ -933,6 +1025,22 @@ async fn worker_location(
         "project {} worker location is now {}",
         project.name, project.worker_location
     );
+    Ok(())
+}
+
+async fn finish_mode(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    mode: FinishMode,
+) -> Result<(), String> {
+    let project = set_project_setting(data_dir, project, "finish-mode", mode.as_str()).await?;
+    let how = match project.finish_mode {
+        FinishMode::Land => "land; finished work merges on this computer and nothing is pushed",
+        FinishMode::PullRequest => {
+            "pull-request; each finished and reviewed task branch is pushed to origin and opened as a pull request"
+        }
+    };
+    println!("project {} finish mode is now {how}", project.name);
     Ok(())
 }
 
@@ -1678,4 +1786,66 @@ fn clean_line(text: &str) -> String {
 
 fn one_line(text: &str) -> String {
     text.lines().next().unwrap_or("").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{CommandFactory, Parser};
+
+    use super::Cli;
+
+    const READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
+    const READ_WITHOUT_VALUE_COMMANDS: [&str; 4] = [
+        "builder-model",
+        "crew-agent",
+        "assistant-agent",
+        "reviewer-agent",
+    ];
+
+    fn acts_as_user(path: &[&str], command: &clap::Command, all_values: bool) -> bool {
+        let mut line = vec!["crewdeck-cli".to_owned()];
+        line.extend(path.iter().map(|name| (*name).to_owned()));
+        for argument in command.get_arguments() {
+            if argument.is_required_set() || all_values && argument.is_positional() {
+                line.extend(argument.get_long().map(|name| format!("--{name}")));
+                let accepted = argument.get_possible_values();
+                line.push(
+                    accepted
+                        .first()
+                        .map_or("x", |value| value.get_name())
+                        .to_owned(),
+                );
+            }
+        }
+        let cli = Cli::try_parse_from(&line).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        cli.command.acts_as_user()
+    }
+
+    #[test]
+    fn only_the_reading_commands_do_not_act_as_the_user() {
+        let cli = Cli::command();
+        let mut names = Vec::new();
+        for command in cli.get_subcommands() {
+            let name = command.get_name();
+            names.push(name);
+            if name == "schedule" {
+                for action in command.get_subcommands() {
+                    let acts = acts_as_user(&[name, action.get_name()], action, false);
+                    assert_eq!(acts, action.get_name() != "list");
+                }
+                continue;
+            }
+            let reads = READ_COMMANDS.contains(&name);
+            let reads_without_value = READ_WITHOUT_VALUE_COMMANDS.contains(&name);
+            assert_eq!(acts_as_user(&[name], command, true), !reads, "{name}");
+            assert_eq!(
+                acts_as_user(&[name], command, false),
+                !reads && !reads_without_value,
+                "{name}"
+            );
+        }
+        for name in READ_COMMANDS.iter().chain(&READ_WITHOUT_VALUE_COMMANDS) {
+            assert!(names.contains(name), "{name}");
+        }
+    }
 }

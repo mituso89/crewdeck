@@ -1,6 +1,8 @@
+mod claude_folder;
 mod codex;
 mod devin_auth;
 mod error;
+mod group_output;
 mod lockdown;
 mod node;
 mod permissions;
@@ -13,6 +15,7 @@ mod sandbox;
 mod test_script;
 mod types;
 
+pub use claude_folder::remove_claude_leftovers;
 pub use codex::{CODEX_CONFINED_MODE, CODEX_PERMISSION_PROFILE};
 pub use devin_auth::{DevinAuthStatus, devin_auth_status};
 pub use error::{Error, Result};
@@ -24,12 +27,12 @@ pub use profile::{
     AgentProfile, CLAUDE_ADAPTER, CODEX_ADAPTER, Launch, ModelSelection, PermissionOptionIds,
     SteerMode,
 };
-pub use programs::{LaunchResolution, resolve_launch};
+pub use programs::{LaunchResolution, command_search_path, resolve_launch};
 pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents};
 pub use sandbox::SandboxPaths;
 pub use types::{
-    AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot,
+    AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot, GitHubTokens,
     McpServerSpec, MessageText, ModelOption, Placement, Prompt, PromptPart, SessionEvent,
-    SignInState, StartRequest, Started, StopReason, ToolCallInfo, ToolCallUpdateInfo, ToolKind,
-    ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
+    ShellReportSpec, SignInState, StartRequest, Started, StopReason, ToolCallInfo,
+    ToolCallUpdateInfo, ToolKind, ToolStatus, TurnOutcome, TurnUsage, UsageSnapshot,
 };

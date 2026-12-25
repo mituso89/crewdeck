@@ -60,6 +60,10 @@ impl FakeFixture {
                 "CREWDECK_FAKE_ACP_LOG",
                 self.log.to_string_lossy().into_owned(),
             )
+            .env(
+                "CLAUDE_CONFIG_DIR",
+                self.dir.path().to_string_lossy().into_owned(),
+            )
     }
 
     pub fn start_request(&self, permissions: Arc<dyn PermissionHandler>) -> StartRequest {
@@ -70,9 +74,11 @@ impl FakeFixture {
             mode: None,
             permissions,
             mcp_servers: Vec::new(),
+            shell_report: None,
             built_in_tools: crewdeck_acp::BuiltInTools::Enabled,
             review_only: false,
             placement: crewdeck_acp::Placement::Local,
+            github_tokens: crewdeck_acp::GitHubTokens::Inherited,
             sandbox: crewdeck_acp::SandboxPaths::default(),
         }
     }

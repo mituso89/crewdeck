@@ -2,6 +2,7 @@ mod attachments;
 mod directions;
 mod error;
 mod migrations;
+mod picture;
 mod queries;
 mod reader;
 mod writer;
@@ -23,7 +24,9 @@ pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
-pub use writer::{LocalMergeCardDetails, LocalMergeDetails, NewAgentSession, Writer};
+pub use writer::{
+    LocalMergeCardDetails, LocalMergeDetails, NewAgentSession, PullRequestCardDetails, Writer,
+};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BUSY_RETRY: Duration = Duration::from_millis(5);
@@ -87,7 +90,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         quick_check(&conn, &path)?;
         migrations::apply(&mut conn)?;
-        attachments::remove_old_content(&conn, clock.now_ms())?;
+        attachments::log_failed_clean_up(attachments::remove_old_content(&conn, clock.now_ms()));
         let (timers_version, _) = watch::channel(0);
         let (inbox_version, _) = watch::channel(0);
         let (cards_version, _) = watch::channel(0);

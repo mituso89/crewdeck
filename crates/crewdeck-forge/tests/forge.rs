@@ -1,17 +1,26 @@
-#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test helpers fail fast on setup errors"
+)]
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
-use crewdeck_forge::{CheckState, Error, Forge, MergeCardOutcome, MergeOutcome, PullRequestState};
+use crewdeck_forge::{
+    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Ending, EndingKind, Error, FINISH_OPTION_ID, Forge,
+    GH_SIGN_IN_COMMAND, MERGE_OPTION_ID, MergeCardOutcome, MergeOutcome, PullRequest,
+    PullRequestState,
+};
 use crewdeck_git::Git;
 use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, CardShape, CareLevel, ReviewFinding, ReviewRequest, ReviewVerdict,
-    SessionRole, Task, TaskEventKind, TaskState,
+    AgentKind, AgentSessionId, Card, CardId, CardShape, CareLevel, ManualClock, ReviewRequest,
+    ReviewVerdict, SessionRole, Task, TaskEventKind, TaskId,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -24,6 +33,9 @@ macro_rules! argv {
     }};
 }
 
+const ORIGIN: &str = "https://github.com/acme/demo.git";
+const PR_URL: &str = "https://github.com/acme/demo/pull/1";
+
 struct Fixture {
     _temp: TempDir,
     repo: PathBuf,
@@ -31,6 +43,7 @@ struct Fixture {
     worktrees: PathBuf,
     state_path: PathBuf,
     log_path: PathBuf,
+    search_path: OsString,
     store: Arc<Store>,
     forge: Forge,
 }
@@ -56,7 +69,15 @@ impl Fixture {
         fs::write(repo.join("initial.txt"), "initial\n").unwrap();
         git(&repo, &argv!["add", "initial.txt"]);
         git(&repo, &argv!["commit", "-q", "-m", "initial"]);
-        git(&repo, &argv!["remote", "add", "origin", remote.clone()]);
+        git(&repo, &argv!["remote", "add", "origin", ORIGIN]);
+        git(
+            &repo,
+            &argv![
+                "config",
+                format!("url.{}.insteadOf", remote.display()),
+                ORIGIN
+            ],
+        );
         git(&repo, &argv!["push", "-q", "-u", "origin", "main"]);
 
         let store = Arc::new(Store::open(temp.path().join("crewdeck.db")).unwrap());
@@ -67,12 +88,7 @@ impl Fixture {
         fs::write(
             &state_path,
             serde_json::to_string_pretty(&json!({
-                "prs": [],
-                "nextNumber": 1,
-                "head": "",
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "isDraft": false
+                "remote": remote
             }))
             .unwrap(),
         )
@@ -83,7 +99,9 @@ impl Fixture {
             paths.extend(std::env::split_paths(&path));
         }
         let search_path = std::env::join_paths(paths).unwrap();
-        let forge = Forge::with_gh_search_path(Arc::clone(&store), worktrees.clone(), search_path);
+        let forge = Forge::new(Arc::clone(&store), worktrees.clone())
+            .with_gh_search_path(search_path.clone())
+            .with_read_delay(Duration::from_millis(1));
         Self {
             _temp: temp,
             repo,
@@ -91,9 +109,17 @@ impl Fixture {
             worktrees,
             state_path,
             log_path,
+            search_path,
             store,
             forge,
         }
+    }
+
+    fn use_store(&mut self, store: Arc<Store>) {
+        self.store = Arc::clone(&store);
+        self.forge = Forge::new(store, self.worktrees.clone())
+            .with_gh_search_path(self.search_path.clone())
+            .with_read_delay(Duration::from_millis(1));
     }
 
     async fn task(&self) -> Task {
@@ -120,14 +146,105 @@ impl Fixture {
         git(&worktree.path, &argv!["add", "feature.txt"]);
         git(&worktree.path, &argv!["commit", "-q", "-m", "feature"]);
         let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
-        self.set_fake_head(&head);
         (task, worktree, head)
     }
 
-    async fn open_pr(&self) -> (Task, String, crewdeck_forge::PullRequest) {
+    async fn open_pr(&self) -> (Task, String, PullRequest) {
         let (task, _, head) = self.task_with_worktree().await;
-        let pr = self.forge.open_pr(task.id).await.unwrap();
+        let pr = self.forge.open_pr(task.id, &head).await.unwrap();
         (task, head, pr)
+    }
+
+    async fn card(&self, task: TaskId) -> Card {
+        self.waiting(task).await.0
+    }
+
+    async fn waiting(&self, task: TaskId) -> (Card, Option<String>) {
+        let outcome = self.forge.merge_card(task, None).await.unwrap();
+        let MergeCardOutcome::Waiting { card, problem, .. } = outcome else {
+            panic!("expected a waiting merge card, got {outcome:?}");
+        };
+        (card, problem)
+    }
+
+    async fn answer(&self, card: CardId, option: &str) {
+        self.store
+            .writer()
+            .answer_decision(card, option, None)
+            .await
+            .unwrap();
+    }
+
+    async fn press(&self, card: CardId, option: &str) -> MergeOutcome {
+        self.answer(card, option).await;
+        self.forge.merge_answered(card).await.unwrap()
+    }
+
+    async fn notified_after_checks(&self, task: TaskId, checks: Vec<Value>) -> usize {
+        self.set_fake_checks(checks);
+        self.forge.refresh(task).await.unwrap();
+        self.take_notified().await
+    }
+
+    async fn take_notified(&self) -> usize {
+        self.store
+            .writer()
+            .take_unnoticed_cards()
+            .await
+            .unwrap()
+            .len()
+    }
+
+    fn reopen_store(&mut self) {
+        let path = self.state_path.with_file_name("crewdeck.db");
+        self.use_store(Arc::new(Store::open(path).unwrap()));
+    }
+
+    fn events(&self, task: TaskId) -> Vec<TaskEventKind> {
+        self.store
+            .reader()
+            .unwrap()
+            .events(task)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect()
+    }
+
+    fn count(&self, task: TaskId, matches: impl Fn(&TaskEventKind) -> bool) -> usize {
+        self.events(task)
+            .iter()
+            .filter(|kind| matches(kind))
+            .count()
+    }
+
+    fn merges_sent(&self) -> usize {
+        self.gh_commands_named("merge").len()
+    }
+
+    fn set(&self, field: &str, value: Value) {
+        let mut state = self.state();
+        state[field] = value;
+        self.write_state(&state);
+    }
+
+    fn set_pr(&self, field: &str, value: Value) {
+        self.update_fake_pr(|pr| {
+            pr.insert(field.to_owned(), value);
+        });
+    }
+
+    fn move_pr_to(&self, head: &str) {
+        self.set_pr("pinnedHead", Value::from(true));
+        self.set_pr("headRefOid", Value::from(head));
+    }
+
+    async fn default_care(&self, task: &Task) {
+        self.store
+            .writer()
+            .set_project_care(task.project_id, CareLevel::Default)
+            .await
+            .unwrap();
     }
 
     async fn record_review(&self, task: &Task, head: &str) {
@@ -195,12 +312,6 @@ impl Fixture {
         .unwrap();
     }
 
-    fn set_fake_head(&self, head: &str) {
-        let mut state = self.state();
-        state["head"] = Value::from(head);
-        self.write_state(&state);
-    }
-
     fn update_fake_pr(&self, update: impl FnOnce(&mut serde_json::Map<String, Value>)) {
         let mut state = self.state();
         let pr = state["prs"][0].as_object_mut().unwrap();
@@ -212,12 +323,6 @@ impl Fixture {
         self.update_fake_pr(|pr| {
             pr.insert("statusCheckRollup".to_owned(), Value::Array(checks));
         });
-    }
-
-    fn set_fake_auth_error(&self, message: &str) {
-        let mut state = self.state();
-        state["authError"] = Value::from(message);
-        self.write_state(&state);
     }
 
     fn gh_commands(&self) -> Vec<Vec<String>> {
@@ -330,7 +435,7 @@ fn check_run(name: &str, status: &str, conclusion: Option<&str>) -> Value {
         "name": name,
         "status": status,
         "conclusion": conclusion,
-        "detailsUrl": format!("https://github.example.test/checks/{name}")
+        "detailsUrl": format!("https://github.com/acme/demo/checks/{name}")
     })
 }
 
@@ -340,1680 +445,1390 @@ fn assert_safe_merge_args(args: &[String], head: &str) {
         .windows(2)
         .any(|pair| pair[0] == "--match-head-commit" && pair[1] == head);
     assert!(pinned, "{args:?}");
-    for forbidden in ["--admin", "--auto", "--force", "--force-with-lease"] {
+    for forbidden in ["--admin", "--auto", "--force", "--delete-branch"] {
         assert!(!args.iter().any(|arg| arg == forbidden), "{args:?}");
     }
 }
 
-#[tokio::test]
-async fn open_creates_a_pull_request_and_records_its_url_and_head() {
-    let fixture = Fixture::new();
-    let (task, worktree, head) = fixture.task_with_worktree().await;
-
-    let pr = fixture.forge.open_pr(task.id).await.unwrap();
-
-    assert_eq!(pr.number, 1);
-    assert_eq!(pr.url, "https://github.example.test/acme/demo/pull/1");
-    assert_eq!(pr.head, head);
-    assert_eq!(pr.branch, worktree.branch);
-    assert_eq!(pr.base, "main");
-    assert_eq!(pr.state, PullRequestState::Open);
-    assert!(pr.is_merge_ready());
-    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
-    let creates = fixture.gh_commands_named("create");
-    assert_eq!(creates.len(), 1, "{creates:?}");
-    assert!(
-        creates[0]
-            .windows(2)
-            .any(|pair| pair[0] == "--base" && pair[1] == "main")
-    );
-    assert!(
-        creates[0]
-            .windows(2)
-            .any(|pair| pair[0] == "--head" && pair[1] == worktree.branch)
-    );
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestOpened { url, head: event_head, number: 1, branch }
-                if url == &pr.url && event_head == &head && branch == &worktree.branch
-        )),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn open_refuses_a_worktree_with_uncommitted_changes() {
-    let fixture = Fixture::new();
-    let (task, worktree, _) = fixture.task_with_worktree().await;
-    write_file(&worktree.path, "feature.txt", "changed\n");
-    write_file(&worktree.path, "notes.txt", "untracked\n");
-
-    let error = fixture.forge.open_pr(task.id).await.unwrap_err();
-
-    let Error::WorktreeDirty { task_id, ref files } = error else {
-        panic!("expected dirty worktree error, got {error}");
-    };
-    assert_eq!(task_id, task.id);
-    let mut paths = files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect::<Vec<_>>();
-    paths.sort_unstable();
-    assert_eq!(paths, ["feature.txt", "notes.txt"]);
-    let message = error.to_string();
-    assert!(
-        message.contains("feature.txt") && message.contains("notes.txt"),
-        "{message}"
-    );
-    assert_nothing_pushed_or_opened(&fixture, &task, &worktree.branch);
-}
-
-#[tokio::test]
-async fn open_refuses_a_branch_with_no_commits_ahead_of_base() {
-    let fixture = Fixture::new();
-    let task = fixture.task().await;
-    let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
-    let worktree = git_repo.create_worktree(task.id, "main").await.unwrap();
-
-    let error = fixture.forge.open_pr(task.id).await.unwrap_err();
-
-    assert!(
-        matches!(
-            &error,
-            Error::NoCommitsAheadOfBase { task_id, branch, base }
-                if *task_id == task.id && branch == &worktree.branch && base == "main"
-        ),
-        "{error}"
-    );
-    assert_nothing_pushed_or_opened(&fixture, &task, &worktree.branch);
-}
-
-fn assert_nothing_pushed_or_opened(fixture: &Fixture, task: &Task, branch: &str) {
-    assert!(
-        fixture.gh_commands().is_empty(),
-        "{:?}",
-        fixture.gh_commands()
-    );
-    let remote = git(&fixture.repo, &argv!["ls-remote", "origin", branch]);
-    assert!(remote.is_empty(), "{remote}");
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event.kind, TaskEventKind::PullRequestOpened { .. })),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn open_finds_the_existing_pull_request_instead_of_creating_another() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.task_with_worktree().await;
-    let first = fixture.forge.open_pr(task.id).await.unwrap();
-
-    let second = fixture.forge.open_pr(task.id).await.unwrap();
-
-    assert_eq!(second.url, first.url);
-    assert_eq!(fixture.gh_commands_named("create").len(), 1);
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event.kind, TaskEventKind::PullRequestOpened { .. }))
-            .count(),
-        1
-    );
-}
-
-#[tokio::test]
-async fn status_reads_a_green_pull_request_as_typed_data() {
-    let fixture = Fixture::new();
-    let (task, head, _) = fixture.open_pr().await;
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert_eq!(status.state, PullRequestState::Open);
-    assert!(!status.draft);
-    assert_eq!(status.head, head);
-    assert_eq!(status.checks.len(), 1);
-    assert_eq!(status.checks[0].state, CheckState::Passed);
-    assert!(status.is_merge_ready());
-    assert_eq!(status.readiness_problem(), None);
-}
-
-#[tokio::test]
-async fn status_never_treats_a_red_check_as_green() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("FAILURE"))]);
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert_eq!(status.checks[0].state, CheckState::Failed);
-    assert!(!status.is_merge_ready());
-    assert_eq!(
-        status.readiness_problem().as_deref(),
-        Some("check test is failed")
-    );
-}
-
-#[tokio::test]
-async fn status_never_treats_a_pending_check_as_green() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![check_run("test", "IN_PROGRESS", None)]);
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert_eq!(status.checks[0].state, CheckState::Pending);
-    assert!(!status.is_merge_ready());
-}
-
-#[tokio::test]
-async fn status_never_treats_an_unknown_check_as_green() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![json!({
-        "__typename": "SomethingElse",
-        "name": "mystery"
-    })]);
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert_eq!(status.checks[0].state, CheckState::Unknown);
-    assert!(!status.is_merge_ready());
-}
-
-#[tokio::test]
-async fn merge_card_is_posted_with_link_checks_and_recommended_merge_button() {
-    let fixture = Fixture::new();
-    let (task, head, pr) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![check_run(
-        "build <fast>",
-        "COMPLETED",
-        Some("SUCCESS"),
-    )]);
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    let MergeCardOutcome::Posted(card) = outcome else {
-        panic!("expected a posted merge card, got {outcome:?}");
-    };
-    assert_eq!(card.title, format!("Merge \"{}\"?", pr.title));
-    assert!(card.body_html.contains(&pr.url), "{}", card.body_html);
-    assert!(card.body_html.contains("PR #1"), "{}", card.body_html);
-    assert!(card.body_html.contains(&head[..12]), "{}", card.body_html);
-    assert!(
-        card.body_html.contains("build &lt;fast&gt;: passed"),
-        "{}",
-        card.body_html
-    );
-    assert!(
-        !card.body_html.contains("build <fast>"),
-        "{}",
-        card.body_html
-    );
+fn option_ids(card: &Card) -> Vec<String> {
     let CardShape::Decision { options, .. } = &card.shape else {
         panic!("merge card was not a decision");
     };
-    assert_eq!(options.len(), 2);
-    assert_eq!(options[0].id, crewdeck_forge::MERGE_OPTION_ID);
-    assert!(options[0].recommended);
-    assert_eq!(options[1].id, crewdeck_forge::DECLINE_OPTION_ID);
-    assert!(!options[1].recommended);
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeCardPosted { card_id, url, head: event_head }
-                if *card_id == card.id && url == &pr.url && event_head == &head
-        )),
-        "{events:?}"
-    );
+    options.iter().map(|option| option.id.clone()).collect()
+}
 
-    let again = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(matches!(again, MergeCardOutcome::Existing(existing) if existing.id == card.id));
+fn is_expired(card: &Card) -> bool {
+    matches!(&card.shape, CardShape::Decision { expired_at_ms, .. } if expired_at_ms.is_some())
+}
+
+fn refused(outcome: &MergeOutcome) -> &str {
+    let MergeOutcome::Refused { reason } = outcome else {
+        panic!("expected a refusal, got {outcome:?}");
+    };
+    reason
 }
 
 #[tokio::test]
-async fn a_default_care_merge_card_is_not_posted_without_a_review_at_that_head() {
+async fn open_pushes_only_the_task_branch_and_records_the_pull_request() {
     let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture
-        .store
-        .writer()
-        .set_project_care(task.project_id, CareLevel::Default)
-        .await
-        .unwrap();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    git(&fixture.repo, &argv!["branch", "private-work"]);
+    git(&fixture.repo, &argv!["tag", "private-tag"]);
+    let main_before = fixture.remote_branch_head("refs/heads/main");
 
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+    let pr = fixture.forge.open_pr(task.id, &head).await.unwrap();
 
-    assert!(matches!(outcome, MergeCardOutcome::NotReady(_)));
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events
-            .iter()
-            .all(|event| !matches!(event.kind, TaskEventKind::PullRequestMergeCardPosted { .. })),
-        "{events:?}"
+    assert_eq!((pr.number, pr.url.as_str()), (1, PR_URL));
+    assert_eq!(
+        (pr.head.as_str(), pr.base.as_str()),
+        (head.as_str(), "main")
     );
-}
-
-#[tokio::test]
-async fn a_commit_after_review_refuses_merge_and_posts_no_card_for_the_unreviewed_head() {
-    let fixture = Fixture::new();
-    let (task, head, _) = fixture.open_pr().await;
-    fixture
-        .store
-        .writer()
-        .set_project_care(task.project_id, CareLevel::Default)
-        .await
-        .unwrap();
-    fixture.record_review(&task, &head).await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("reviewed merge card was not posted");
-    };
-    let moved_head = "f".repeat(40);
-    let moved_for_fake = moved_head.clone();
-    fixture.update_fake_pr(|pr| {
-        pr.insert("headRefOid".to_owned(), Value::from(moved_for_fake));
-    });
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    let MergeOutcome::HeadMoved {
-        expected_head,
-        actual_head,
-        fresh_card,
-    } = outcome
-    else {
-        panic!("expected head-moved refusal, got {outcome:?}");
-    };
-    assert_eq!(expected_head, head);
-    assert_eq!(actual_head, moved_head);
-    assert_eq!(fresh_card, None);
-    assert!(fixture.gh_commands_named("merge").is_empty());
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    let refusal = events.iter().find_map(|event| {
-        let TaskEventKind::PullRequestMergeRefused {
-            card_id, reason, ..
-        } = &event.kind
-        else {
-            return None;
-        };
-        (*card_id == card.id).then_some(reason)
-    });
-    assert!(
-        refusal.is_some_and(|reason| reason.contains("a new review is needed")),
-        "{events:?}"
+    assert!(pr.is_merge_ready(), "{:?}", pr.readiness_problem());
+    let refs = git(
+        &fixture.remote,
+        &argv!["for-each-ref", "--format=%(refname)"],
     );
     assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event.kind, TaskEventKind::PullRequestMergeCardPosted { .. }))
-            .count(),
-        1,
-        "{events:?}"
+        refs.lines().collect::<Vec<_>>(),
+        [
+            format!("refs/heads/{}", worktree.branch).as_str(),
+            "refs/heads/main"
+        ]
     );
+    assert_eq!(fixture.remote_branch_head("refs/heads/main"), main_before);
+    assert!(fixture.events(task.id).iter().any(|kind| matches!(
+        kind,
+        TaskEventKind::PullRequestOpened { url, head: opened, number: 1, branch }
+            if url == PR_URL && opened == &head && branch == &worktree.branch
+    )));
 }
 
 #[tokio::test]
-async fn merge_card_is_not_posted_when_checks_are_not_green() {
+async fn the_pull_request_text_has_no_home_path_secret_or_command_output() {
     let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![check_run("test", "IN_PROGRESS", None)]);
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    assert!(matches!(outcome, MergeCardOutcome::NotReady(_)));
-    assert!(
-        fixture
-            .store
-            .reader()
-            .unwrap()
-            .cards(task.id)
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[tokio::test]
-async fn merge_runs_only_after_yes_at_the_card_head() {
-    let fixture = Fixture::new();
-    let (task, head, pr) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    assert!(fixture.gh_commands_named("merge").is_empty());
-
-    fixture
+    let (task, _, _) = fixture.task_with_worktree().await;
+    let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .expect("home folder");
+    let secret = fixture
         .store
         .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
+        .create_task(
+            task.project_id,
+            format!("Fix {home}/app with ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
+            "brief naming /home/someone/private",
+        )
         .await
         .unwrap();
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
+    let worktree = git_repo.create_worktree(secret.id, "main").await.unwrap();
+    write_file(&worktree.path, "other.txt", "other\n");
+    git(&worktree.path, &argv!["add", "other.txt"]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "other"]);
+    let head = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
 
+    fixture.forge.open_pr(secret.id, &head).await.unwrap();
+
+    let create = fixture.gh_commands_named("create").remove(0);
+    let text = create.join(" ");
+    assert!(text.contains("Fix [removed] with [removed]"), "{text}");
+    assert!(text.contains("1 commit touching 1 file."), "{text}");
+    for private in ["ghp_", "private", home.as_str()] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn open_refuses_unfinished_empty_or_unreviewed_work_before_reaching_github() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+
+    let other = "f".repeat(40);
+    let error = fixture.forge.open_pr(task.id, &other).await.unwrap_err();
     assert!(
         matches!(
-            outcome,
-            MergeOutcome::Merged { ref url, head: ref merged_head }
-                if url == &pr.url && merged_head == &head
+            &error,
+            Error::Worktree(crewdeck_git::Error::HeadMoved { expected, actual })
+                if expected == &other && actual == &head
         ),
-        "{outcome:?}"
-    );
-    let merges = fixture.gh_commands_named("merge");
-    assert_eq!(merges.len(), 1, "{merges:?}");
-    assert_safe_merge_args(&merges[0], &head);
-    assert_eq!(fixture.state()["prs"][0]["state"], "MERGED");
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMerged { url, head: event_head }
-                if url == &pr.url && event_head == &head
-        )),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_merge_accepted_without_a_merged_state_is_not_reported_as_merged() {
-    let fixture = Fixture::new();
-    let (task, head, pr) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    let mut state = fixture.state();
-    state["queueOnMerge"] = Value::from(true);
-    fixture.write_state(&state);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    let MergeOutcome::Accepted { status } = outcome else {
-        panic!("expected merge acceptance, got {outcome:?}");
-    };
-    assert_eq!(status.state, PullRequestState::Open);
-    assert_eq!(fixture.state()["prs"][0]["state"], "OPEN");
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeAccepted { card_id, url, head: event_head }
-                if *card_id == card.id && url == &pr.url && event_head == &head
-        )),
-        "{events:?}"
-    );
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event.kind, TaskEventKind::PullRequestMerged { .. })),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn merge_does_not_run_before_the_card_is_answered() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-
-    let error = fixture.forge.merge_answered(card.id).await.unwrap_err();
-
-    assert!(matches!(error, Error::MergeCardUnanswered(id) if id == card.id));
-    assert!(fixture.gh_commands_named("merge").is_empty());
-}
-
-#[tokio::test]
-async fn merge_does_not_run_when_the_answer_is_not_yes() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::DECLINE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert_eq!(outcome, MergeOutcome::Declined);
-    assert!(fixture.gh_commands_named("merge").is_empty());
-}
-
-#[tokio::test]
-async fn head_moved_refuses_merge_and_posts_a_fresh_card_at_the_new_head() {
-    let fixture = Fixture::new();
-    let (task, head, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    let moved_head = "f".repeat(40);
-    let moved_for_fake = moved_head.clone();
-    fixture.update_fake_pr(|pr| {
-        pr.insert("headRefOid".to_owned(), Value::from(moved_for_fake));
-    });
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    let MergeOutcome::HeadMoved {
-        expected_head,
-        actual_head,
-        fresh_card,
-    } = outcome
-    else {
-        panic!("expected head-moved refusal, got {outcome:?}");
-    };
-    assert_eq!(expected_head, head);
-    assert_eq!(actual_head, moved_head);
-    let fresh_card = fresh_card.unwrap();
-    assert_ne!(fresh_card.id, card.id);
-    assert!(fixture.gh_commands_named("merge").is_empty());
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeRefused {
-                card_id,
-                expected_head: expected,
-                actual_head: Some(actual),
-                ..
-            } if *card_id == card.id && expected == &head && actual == &moved_head
-        )),
-        "{events:?}"
-    );
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeCardPosted { card_id, head: event_head, .. }
-                if *card_id == fresh_card.id && event_head == &moved_head
-        )),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn merge_is_refused_when_checks_turn_red_after_the_yes() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("FAILURE"))]);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeOutcome::NotReady { .. }),
-        "{outcome:?}"
-    );
-    assert!(fixture.gh_commands_named("merge").is_empty());
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeRefused { card_id, reason, .. }
-                if *card_id == card.id && reason == "check test is failed"
-        )),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn gh_not_signed_in_is_a_typed_error_showing_the_login_command() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.task_with_worktree().await;
-    fixture.set_fake_auth_error("fatal: not logged in to github.com; run gh auth login");
-
-    let error = fixture.forge.open_pr(task.id).await.unwrap_err();
-
-    let Error::NotSignedIn { stderr } = error else {
-        panic!("expected not-signed-in error, got {error}");
-    };
-    assert!(stderr.contains("not logged in"), "{stderr}");
-    assert!(
-        error_text(&Error::NotSignedIn { stderr }).contains(crewdeck_forge::GH_SIGN_IN_COMMAND)
-    );
-}
-
-fn error_text(error: &Error) -> String {
-    error.to_string()
-}
-
-#[tokio::test]
-async fn gh_missing_is_a_typed_error() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.task_with_worktree().await;
-    let empty = tempfile::tempdir().unwrap();
-    let forge = Forge::with_gh_search_path(
-        Arc::clone(&fixture.store),
-        fixture.worktrees.clone(),
-        empty.path().as_os_str().to_os_string(),
-    );
-
-    let error = forge.open_pr(task.id).await.unwrap_err();
-
-    assert!(matches!(error, Error::GhMissing { .. }), "{error}");
-}
-
-#[tokio::test]
-async fn missing_origin_is_a_typed_no_remote_error() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.task_with_worktree().await;
-    git(&fixture.repo, &argv!["remote", "remove", "origin"]);
-
-    let error = fixture.forge.open_pr(task.id).await.unwrap_err();
-
-    assert!(
-        matches!(error, Error::NoRemote { ref remote, .. } if remote == "origin"),
         "{error}"
     );
-}
 
-#[tokio::test]
-async fn a_rejected_push_is_a_typed_error() {
-    let fixture = Fixture::new();
-    let (task, worktree, _) = fixture.task_with_worktree().await;
-    let other = fixture._temp.path().join("other clone");
-    git(
-        fixture._temp.path(),
-        &argv!["clone", "-q", fixture.repo.clone(), other.clone()],
-    );
-    git(&other, &argv!["config", "user.name", "other"]);
-    git(&other, &argv!["config", "user.email", "other@example.test"]);
-    write_file(&other, "other.txt", "other\n");
-    git(&other, &argv!["add", "other.txt"]);
-    git(&other, &argv!["commit", "-q", "-m", "other"]);
-    git(
-        &other,
-        &argv![
-            "push",
-            "-q",
-            fixture.remote.clone(),
-            format!("HEAD:refs/heads/{}", worktree.branch),
-        ],
-    );
+    write_file(&worktree.path, "notes.txt", "untracked\n");
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(error.to_string().contains("notes.txt"), "{error}");
+    fs::remove_file(worktree.path.join("notes.txt")).unwrap();
 
-    let error = fixture.forge.open_pr(task.id).await.unwrap_err();
-
-    assert!(matches!(error, Error::PushRejected { .. }), "{error}");
-}
-
-#[tokio::test]
-async fn a_new_merge_card_expires_a_stale_card_at_the_old_head() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(stale) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    let moved_head = "e".repeat(40);
-    let moved_for_fake = moved_head.clone();
-    fixture.update_fake_pr(|pr| {
-        pr.insert("headRefOid".to_owned(), Value::from(moved_for_fake));
-    });
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    let MergeCardOutcome::Posted(fresh) = outcome else {
-        panic!("expected a fresh merge card, got {outcome:?}");
-    };
-    assert_ne!(fresh.id, stale.id);
-    let cards = fixture.store.reader().unwrap().cards(task.id).unwrap();
-    let stale = cards.iter().find(|card| card.id == stale.id).unwrap();
-    assert!(stale.resolved_at_ms.is_some());
-    let CardShape::Decision { expired_at_ms, .. } = &stale.shape else {
-        panic!("stale card was not a decision");
-    };
-    assert!(expired_at_ms.is_some());
-    let open = fixture
-        .store
-        .reader()
-        .unwrap()
-        .open_decisions(task.id)
-        .unwrap();
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].id, fresh.id);
-}
-
-#[tokio::test]
-async fn status_reads_a_draft_pull_request_as_not_mergeable() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.update_fake_pr(|pr| {
-        pr.insert("isDraft".to_owned(), Value::from(true));
-        pr.insert("mergeStateStatus".to_owned(), Value::from("DRAFT"));
-    });
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert!(status.draft);
-    assert_eq!(status.merge_state, crewdeck_forge::MergeState::Draft);
-    assert!(!status.is_merge_ready());
-    assert_eq!(
-        status.readiness_problem().as_deref(),
-        Some("pull request is a draft")
-    );
-}
-
-#[tokio::test]
-async fn status_reads_conflicting_mergeability_as_not_mergeable() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.update_fake_pr(|pr| {
-        pr.insert("mergeable".to_owned(), Value::from("CONFLICTING"));
-        pr.insert("mergeStateStatus".to_owned(), Value::from("DIRTY"));
-    });
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert_eq!(status.mergeable, crewdeck_forge::Mergeable::Conflicting);
-    assert!(!status.is_merge_ready());
-    assert_eq!(
-        status.readiness_problem().as_deref(),
-        Some("pull request mergeability is conflicting")
-    );
-}
-
-#[tokio::test]
-async fn status_reads_closed_and_merged_pull_request_states() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    fixture.update_fake_pr(|pr| {
-        pr.insert("state".to_owned(), Value::from("CLOSED"));
-    });
-
-    let closed = fixture.forge.pr_status(task.id).await.unwrap();
-    assert_eq!(closed.state, PullRequestState::Closed);
-    assert!(!closed.is_merge_ready());
-
-    fixture.update_fake_pr(|pr| {
-        pr.insert("state".to_owned(), Value::from("MERGED"));
-    });
-    let merged = fixture.forge.pr_status(task.id).await.unwrap();
-    assert_eq!(merged.state, PullRequestState::Merged);
-    assert!(!merged.is_merge_ready());
-}
-
-#[tokio::test]
-async fn repeating_merge_answered_after_a_merge_is_idempotent() {
-    let fixture = Fixture::new();
-    let (task, head, pr) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let first = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(matches!(first, MergeOutcome::Merged { .. }), "{first:?}");
-
-    let second = fixture.forge.merge_answered(card.id).await.unwrap();
-
+    git(&worktree.path, &argv!["reset", "-q", "--hard", "main"]);
+    let base = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    let error = fixture.forge.open_pr(task.id, &base).await.unwrap_err();
     assert!(
-        matches!(
-            second,
-            MergeOutcome::Merged { ref url, head: ref merged_head }
-                if url == &pr.url && merged_head == &head
-        ),
-        "{second:?}"
+        matches!(error, Error::NoCommitsAheadOfBase { .. }),
+        "{error}"
     );
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event.kind, TaskEventKind::PullRequestMerged { .. }))
-            .count(),
-        1,
-        "{events:?}"
-    );
+
+    assert!(fixture.gh_commands().is_empty());
     assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event.kind, TaskEventKind::PullRequestMergeRefused { .. })),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
-async fn replaying_an_old_yes_after_a_decline_at_the_new_head_changes_nothing() {
-    let fixture = Fixture::new();
-    let (task, head, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(old_card) = fixture.forge.merge_card(task.id).await.unwrap()
-    else {
-        panic!("merge card was not posted");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(old_card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let moved_head = "f".repeat(40);
-    let moved_for_fake = moved_head.clone();
-    fixture.update_fake_pr(|pr| {
-        pr.insert("headRefOid".to_owned(), Value::from(moved_for_fake));
-    });
-    let first = fixture.forge.merge_answered(old_card.id).await.unwrap();
-    let MergeOutcome::HeadMoved {
-        fresh_card: Some(ref fresh_card),
-        ..
-    } = first
-    else {
-        panic!("expected a fresh card at the new head, got {first:?}");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(fresh_card.id, crewdeck_forge::DECLINE_OPTION_ID, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        fixture.forge.merge_answered(fresh_card.id).await.unwrap(),
-        MergeOutcome::Declined
-    );
-    let reader = fixture.store.reader().unwrap();
-    let events_before = reader.events(task.id).unwrap();
-    let cards_before = reader.cards(task.id).unwrap();
-
-    for _ in 0..2 {
-        let replay = fixture.forge.merge_answered(old_card.id).await.unwrap();
-        let MergeOutcome::HeadMoved {
-            ref expected_head,
-            ref actual_head,
-            fresh_card: Some(ref replayed_card),
-        } = replay
-        else {
-            panic!("expected the earlier head-moved outcome, got {replay:?}");
-        };
-        assert_eq!(expected_head, &head);
-        assert_eq!(actual_head, &moved_head);
-        assert_eq!(replayed_card.id, fresh_card.id);
-    }
-    let card_outcome = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(
-        matches!(card_outcome, MergeCardOutcome::Declined(ref card) if card.id == fresh_card.id),
-        "{card_outcome:?}"
-    );
-
-    let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
-    assert_eq!(reader.cards(task.id).unwrap(), cards_before);
-    assert!(reader.open_decisions(task.id).unwrap().is_empty());
-    assert!(fixture.gh_commands_named("merge").is_empty());
-}
-
-#[tokio::test]
-async fn replaying_a_refused_yes_returns_the_same_refusal_without_new_events() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("FAILURE"))]);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let first = fixture.forge.merge_answered(card.id).await.unwrap();
-    let events_before = fixture.store.reader().unwrap().events(task.id).unwrap();
-    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("SUCCESS"))]);
-
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert_eq!(replay, first);
-    assert_eq!(
-        replay,
-        MergeOutcome::NotReady {
-            reason: "check test is failed".to_owned()
-        }
-    );
-    assert_eq!(
-        fixture.store.reader().unwrap().events(task.id).unwrap(),
-        events_before
-    );
-    assert!(fixture.gh_commands_named("merge").is_empty());
-}
-
-#[tokio::test]
-async fn replaying_an_accepted_yes_does_not_merge_again() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    let mut state = fixture.state();
-    state["queueOnMerge"] = Value::from(true);
-    fixture.write_state(&state);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let first = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(matches!(first, MergeOutcome::Accepted { .. }), "{first:?}");
-    let events_before = fixture.store.reader().unwrap().events(task.id).unwrap();
-
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert!(
-        matches!(replay, MergeOutcome::Accepted { .. }),
-        "{replay:?}"
-    );
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-    assert_eq!(
-        fixture.store.reader().unwrap().events(task.id).unwrap(),
-        events_before
-    );
-}
-
-#[tokio::test]
-async fn no_merge_card_is_posted_again_at_a_head_the_user_declined() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::DECLINE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeCardOutcome::Declined(ref declined) if declined.id == card.id),
-        "{outcome:?}"
-    );
-    assert_eq!(
-        fixture
-            .store
-            .reader()
-            .unwrap()
-            .cards(task.id)
-            .unwrap()
-            .len(),
-        1
-    );
-
-    let moved_head = "a".repeat(40);
-    fixture.update_fake_pr(|pr| {
-        pr.insert("headRefOid".to_owned(), Value::from(moved_head));
-    });
-    let at_new_head = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(
-        matches!(at_new_head, MergeCardOutcome::Posted(_)),
-        "{at_new_head:?}"
-    );
-}
-
-#[tokio::test]
-async fn no_merge_card_is_posted_again_while_an_accepted_merge_is_queued() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    let mut state = fixture.state();
-    state["queueOnMerge"] = Value::from(true);
-    fixture.write_state(&state);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let merged = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(
-        matches!(merged, MergeOutcome::Accepted { .. }),
-        "{merged:?}"
-    );
-    let events_before = fixture.store.reader().unwrap().events(task.id).unwrap();
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeCardOutcome::Approved(ref approved) if approved.id == card.id),
-        "{outcome:?}"
-    );
-    let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.cards(task.id).unwrap().len(), 1);
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
-}
-
-async fn queued_merge(fixture: &Fixture) -> (Task, String, String, crewdeck_types::Card) {
-    let (task, head, pr) = fixture.open_pr().await;
-    let posted = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(matches!(posted, MergeCardOutcome::Posted(_)), "{posted:?}");
-    let card = fixture
-        .store
-        .reader()
-        .unwrap()
-        .cards(task.id)
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap();
-    let mut state = fixture.state();
-    state["queueOnMerge"] = Value::from(true);
-    fixture.write_state(&state);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let accepted = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(
-        matches!(accepted, MergeOutcome::Accepted { .. }),
-        "{accepted:?}"
-    );
-    (task, head, pr.url, card)
-}
-
-fn drop_from_merge_queue(fixture: &Fixture) {
-    fixture.update_fake_pr(|pr| {
-        pr.insert("isInMergeQueue".to_owned(), Value::from(false));
-    });
-}
-
-fn dropped_events(
-    events: &[crewdeck_types::TaskEvent],
-) -> Vec<(crewdeck_types::CardId, String, String)> {
-    events
-        .iter()
-        .filter_map(|event| match &event.kind {
-            TaskEventKind::PullRequestMergeDropped { card_id, url, head } => {
-                Some((*card_id, url.clone(), head.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn a_merge_dropped_by_github_is_recorded_and_asked_again_once() {
-    let fixture = Fixture::new();
-    let (task, head, url, card) = queued_merge(&fixture).await;
-    drop_from_merge_queue(&fixture);
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    let MergeCardOutcome::Posted(fresh) = outcome else {
-        panic!("expected a fresh merge card, got {outcome:?}");
-    };
-    assert_ne!(fresh.id, card.id);
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert_eq!(
-        dropped_events(&events),
-        vec![(card.id, url.clone(), head.clone())]
-    );
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeCardPosted { card_id, url: event_url, head: event_head }
-                if *card_id == fresh.id && *event_url == url && *event_head == head
-        )),
-        "{events:?}"
-    );
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-
-    let again = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(
-        matches!(again, MergeCardOutcome::Existing(ref existing) if existing.id == fresh.id),
-        "{again:?}"
-    );
-    let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.cards(task.id).unwrap().len(), 2);
-    assert_eq!(reader.events(task.id).unwrap(), events);
-
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(
-        matches!(replay, MergeOutcome::Dropped { fresh_card: Some(ref replayed) } if replayed.id == fresh.id),
-        "{replay:?}"
-    );
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-    assert_eq!(reader.events(task.id).unwrap(), events);
-
-    let mut state = fixture.state();
-    state["queueOnMerge"] = Value::from(false);
-    fixture.write_state(&state);
-    fixture
-        .store
-        .writer()
-        .answer_decision(fresh.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let merged = fixture.forge.merge_answered(fresh.id).await.unwrap();
-    assert_eq!(
-        merged,
-        MergeOutcome::Merged {
-            url,
-            head: head.clone()
-        }
-    );
-    let merges = fixture.gh_commands_named("merge");
-    assert_eq!(merges.len(), 2);
-    assert_safe_merge_args(&merges[1], &head);
-}
-
-#[tokio::test]
-async fn replaying_an_accepted_yes_after_github_dropped_it_asks_again_without_merging() {
-    let fixture = Fixture::new();
-    let (task, head, url, card) = queued_merge(&fixture).await;
-    drop_from_merge_queue(&fixture);
-
-    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    let MergeOutcome::Dropped {
-        fresh_card: Some(fresh),
-    } = outcome
-    else {
-        panic!("expected a dropped merge with a fresh card, got {outcome:?}");
-    };
-    assert_ne!(fresh.id, card.id);
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert_eq!(dropped_events(&events), vec![(card.id, url, head)]);
-
-    let again = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(
-        matches!(again, MergeCardOutcome::Existing(ref existing) if existing.id == fresh.id),
-        "{again:?}"
-    );
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert_eq!(
-        replay,
-        MergeOutcome::Dropped {
-            fresh_card: Some(fresh)
-        }
-    );
-    let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.events(task.id).unwrap(), events);
-    assert_eq!(reader.cards(task.id).unwrap().len(), 2);
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-}
-
-fn land_queued_merge_after_next_view(fixture: &Fixture) {
-    let mut state = fixture.state();
-    state["landQueuedMergeAfterView"] = Value::from(true);
-    fixture.write_state(&state);
-}
-
-fn assert_merged_not_dropped(fixture: &Fixture, task: &Task, url: &str, head: &str) {
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(dropped_events(&events).is_empty(), "{events:?}");
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMerged { url: event_url, head: event_head }
-                if event_url == url && event_head == head
-        )),
-        "{events:?}"
-    );
-    assert_eq!(
-        fixture
-            .store
-            .reader()
-            .unwrap()
-            .cards(task.id)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-}
-
-#[tokio::test]
-async fn a_queued_merge_landing_during_a_merge_card_poll_is_not_called_dropped() {
-    let fixture = Fixture::new();
-    let (task, head, url, card) = queued_merge(&fixture).await;
-    land_queued_merge_after_next_view(&fixture);
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeCardOutcome::Approved(ref approved) if approved.id == card.id),
-        "{outcome:?}"
-    );
-    let merged = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert_eq!(
-        merged,
-        MergeOutcome::Merged {
-            url: url.clone(),
-            head: head.clone()
-        }
-    );
-    assert_merged_not_dropped(&fixture, &task, &url, &head);
-}
-
-#[tokio::test]
-async fn a_queued_merge_landing_during_a_replayed_yes_is_not_called_dropped() {
-    let fixture = Fixture::new();
-    let (task, head, url, card) = queued_merge(&fixture).await;
-    land_queued_merge_after_next_view(&fixture);
-
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert!(
-        matches!(replay, MergeOutcome::Accepted { .. }),
-        "{replay:?}"
-    );
-    let merged = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert_eq!(
-        merged,
-        MergeOutcome::Merged {
-            url: url.clone(),
-            head: head.clone()
-        }
-    );
-    assert_merged_not_dropped(&fixture, &task, &url, &head);
-}
-
-fn move_fake_head(fixture: &Fixture, head: &str) {
-    let head = head.to_owned();
-    fixture.update_fake_pr(|pr| {
-        pr.insert("headRefOid".to_owned(), Value::from(head));
-    });
-}
-
-fn refusals_for(
-    events: &[crewdeck_types::TaskEvent],
-    card: crewdeck_types::CardId,
-) -> Vec<(String, Option<String>)> {
-    events
-        .iter()
-        .filter_map(|event| match &event.kind {
-            TaskEventKind::PullRequestMergeRefused {
-                card_id,
-                expected_head,
-                actual_head,
-                ..
-            } if *card_id == card => Some((expected_head.clone(), actual_head.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn replaying_an_accepted_yes_after_a_merge_at_a_newer_head_never_claims_the_old_head_merged()
-{
-    let fixture = Fixture::new();
-    let (task, head, url, card) = queued_merge(&fixture).await;
-    drop_from_merge_queue(&fixture);
-    let moved_head = "b".repeat(40);
-    move_fake_head(&fixture, &moved_head);
-    let mut state = fixture.state();
-    state["queueOnMerge"] = Value::from(false);
-    fixture.write_state(&state);
-    let MergeCardOutcome::Posted(fresh) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted at the new head");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(fresh.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let merged = fixture.forge.merge_answered(fresh.id).await.unwrap();
-    assert_eq!(
-        merged,
-        MergeOutcome::Merged {
-            url: url.clone(),
-            head: moved_head.clone()
-        }
-    );
-
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert!(
-        matches!(
-            replay,
-            MergeOutcome::HeadMoved { ref expected_head, ref actual_head, .. }
-                if *expected_head == head && *actual_head == moved_head
-        ),
-        "{replay:?}"
-    );
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    let merged_heads = events
-        .iter()
-        .filter_map(|event| match &event.kind {
-            TaskEventKind::PullRequestMerged { head, .. } => Some(head.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(merged_heads, vec![moved_head.clone()]);
-    assert!(dropped_events(&events).is_empty(), "{events:?}");
-    assert_eq!(
-        refusals_for(&events, card.id),
-        vec![(head.clone(), Some(moved_head.clone()))]
-    );
-    assert_eq!(
-        fixture
-            .store
-            .reader()
-            .unwrap()
-            .cards(task.id)
-            .unwrap()
-            .len(),
-        2
-    );
-
-    let again = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(
-        matches!(
-            again,
-            MergeOutcome::HeadMoved { ref expected_head, ref actual_head, .. }
-                if *expected_head == head && *actual_head == moved_head
-        ),
-        "{again:?}"
-    );
-    assert_eq!(
-        fixture.store.reader().unwrap().events(task.id).unwrap(),
-        events
-    );
-    assert_eq!(fixture.gh_commands_named("merge").len(), 2);
-}
-
-#[tokio::test]
-async fn replaying_an_accepted_yes_after_the_queue_dropped_it_and_the_head_moved_asks_at_the_new_head()
- {
-    let fixture = Fixture::new();
-    let (task, head, url, card) = queued_merge(&fixture).await;
-    drop_from_merge_queue(&fixture);
-    let moved_head = "c".repeat(40);
-    move_fake_head(&fixture, &moved_head);
-
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    let MergeOutcome::HeadMoved {
-        expected_head,
-        actual_head,
-        fresh_card: Some(fresh),
-    } = replay
-    else {
-        panic!("expected a head-moved refusal with a fresh card, got {replay:?}");
-    };
-    assert_eq!(expected_head, head);
-    assert_eq!(actual_head, moved_head);
-    assert_ne!(fresh.id, card.id);
-    let events = fixture.store.reader().unwrap().events(task.id).unwrap();
-    assert!(dropped_events(&events).is_empty(), "{events:?}");
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(&event.kind, TaskEventKind::PullRequestMerged { .. })),
-        "{events:?}"
-    );
-    assert_eq!(
-        refusals_for(&events, card.id),
-        vec![(head.clone(), Some(moved_head.clone()))]
-    );
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            TaskEventKind::PullRequestMergeCardPosted { card_id, url: event_url, head: event_head }
-                if *card_id == fresh.id && *event_url == url && *event_head == moved_head
-        )),
-        "{events:?}"
-    );
-
-    let again = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert_eq!(
-        again,
-        MergeOutcome::HeadMoved {
-            expected_head: head,
-            actual_head: moved_head,
-            fresh_card: Some(fresh.clone()),
-        }
-    );
-    let polled = fixture.forge.merge_card(task.id).await.unwrap();
-    assert!(
-        matches!(polled, MergeCardOutcome::Existing(ref existing) if existing.id == fresh.id),
-        "{polled:?}"
-    );
-    let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.events(task.id).unwrap(), events);
-    assert_eq!(reader.cards(task.id).unwrap().len(), 2);
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-}
-
-#[tokio::test]
-async fn the_merge_queue_lookup_goes_to_the_pull_request_host() {
-    let fixture = Fixture::new();
-    let (task, _, _, _) = queued_merge(&fixture).await;
-
-    fixture.forge.merge_card(task.id).await.unwrap();
-
-    let lookups = fixture
-        .gh_commands()
-        .into_iter()
-        .filter(|args| args.len() >= 2 && args[0] == "api" && args[1] == "graphql")
-        .collect::<Vec<_>>();
-    assert!(!lookups.is_empty());
-    for args in lookups {
-        let host = args
-            .windows(2)
-            .find(|pair| pair[0] == "--hostname")
-            .map(|pair| pair[1].as_str());
-        assert_eq!(host, Some("github.example.test"), "{args:?}");
-    }
-}
-
-#[tokio::test]
-async fn no_merge_card_is_posted_again_while_auto_merge_is_pending() {
-    let fixture = Fixture::new();
-    let (task, _, _, card) = queued_merge(&fixture).await;
-    fixture.update_fake_pr(|pr| {
-        pr.insert("isInMergeQueue".to_owned(), Value::from(false));
-        pr.insert(
-            "autoMergeRequest".to_owned(),
-            json!({ "enabledAt": "2026-12-17T00:00:00Z" }),
-        );
-    });
-    let events_before = fixture.store.reader().unwrap().events(task.id).unwrap();
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-    let replay = fixture.forge.merge_answered(card.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeCardOutcome::Approved(ref approved) if approved.id == card.id),
-        "{outcome:?}"
-    );
-    assert!(
-        matches!(replay, MergeOutcome::Accepted { .. }),
-        "{replay:?}"
-    );
-    let reader = fixture.store.reader().unwrap();
-    assert_eq!(reader.cards(task.id).unwrap().len(), 1);
-    assert_eq!(reader.events(task.id).unwrap(), events_before);
-    assert_eq!(fixture.gh_commands_named("merge").len(), 1);
-}
-
-#[tokio::test]
-async fn no_merge_card_is_posted_again_for_a_yes_not_yet_handled() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeCardOutcome::Approved(ref approved) if approved.id == card.id),
-        "{outcome:?}"
-    );
-    assert_eq!(
-        fixture
-            .store
-            .reader()
-            .unwrap()
-            .cards(task.id)
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(fixture.gh_commands_named("merge").is_empty());
-}
-
-#[tokio::test]
-async fn a_fresh_merge_card_is_posted_after_a_refused_yes_when_checks_turn_green() {
-    let fixture = Fixture::new();
-    let (task, _, _) = fixture.open_pr().await;
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("FAILURE"))]);
-    fixture
-        .store
-        .writer()
-        .answer_decision(card.id, crewdeck_forge::MERGE_OPTION_ID, None)
-        .await
-        .unwrap();
-    let refused = fixture.forge.merge_answered(card.id).await.unwrap();
-    assert!(
-        matches!(refused, MergeOutcome::NotReady { .. }),
-        "{refused:?}"
-    );
-    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("SUCCESS"))]);
-
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
-
-    assert!(
-        matches!(outcome, MergeCardOutcome::Posted(ref fresh) if fresh.id != card.id),
-        "{outcome:?}"
-    );
-}
-
-#[tokio::test]
-async fn merge_card_body_leads_with_one_line_of_what_is_approved() {
-    let fixture = Fixture::new();
-    let (task, head, pr) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![
-        check_run("build", "COMPLETED", Some("SUCCESS")),
-        check_run("test", "COMPLETED", Some("SUCCESS")),
-    ]);
-
-    let MergeCardOutcome::Posted(card) = fixture.forge.merge_card(task.id).await.unwrap() else {
-        panic!("merge card was not posted");
-    };
-
-    let first_paragraph = card
-        .body_html
-        .split("</p>")
-        .next()
-        .unwrap()
-        .trim_start_matches("<p>");
-    assert_eq!(
-        first_paragraph,
-        format!(
-            "<a href=\"{}\">PR #1</a> · head <code>{}</code> · checks: 2 passed",
-            pr.url,
-            &head[..12]
+        git(
+            &fixture.repo,
+            &argv!["ls-remote", "origin", worktree.branch.clone()]
         )
+        .is_empty()
     );
-    assert!(
-        card.body_html.contains("<li>build: passed</li>")
-            && card.body_html.contains("<li>test: passed</li>"),
-        "{}",
-        card.body_html
+}
+
+#[tokio::test]
+async fn open_is_repeatable_and_finds_a_pull_request_whose_creation_answer_was_lost() {
+    let fixture = Fixture::new();
+    fixture.set("createAnswerLost", Value::from(true));
+    let (task, head, pr) = fixture.open_pr().await;
+    assert_eq!(pr.url, PR_URL);
+
+    let again = fixture.forge.open_pr(task.id, &head).await.unwrap();
+
+    assert_eq!(again.url, PR_URL);
+    assert_eq!(fixture.gh_commands_named("create").len(), 1);
+    assert_eq!(
+        fixture.count(task.id, |kind| matches!(
+            kind,
+            TaskEventKind::PullRequestOpened { .. }
+        )),
+        1
     );
+}
+
+#[tokio::test]
+async fn new_reviewed_commits_go_to_the_same_pull_request() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let old = fixture.card(task.id).await;
+    write_file(&worktree.path, "more.txt", "more\n");
+    git(&worktree.path, &argv!["add", "more.txt"]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "more"]);
+    let next = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+
+    let pr = fixture.forge.open_pr(task.id, &next).await.unwrap();
+    let fresh = fixture.card(task.id).await;
+
+    assert_eq!((pr.url.as_str(), pr.head.as_str()), (PR_URL, next.as_str()));
+    assert_eq!(fixture.gh_commands_named("create").len(), 1);
+    assert_ne!(fresh.id, old.id);
+    assert!(fresh.body_html.contains(&next), "{}", fresh.body_html);
+    let cards = fixture.store.reader().unwrap().cards(task.id).unwrap();
+    assert!(is_expired(
+        cards.iter().find(|card| card.id == old.id).unwrap()
+    ));
 }
 
 #[tokio::test]
 async fn open_ignores_a_fork_pull_request_with_the_same_branch_name() {
     let fixture = Fixture::new();
     let (task, worktree, head) = fixture.task_with_worktree().await;
-    let mut state = fixture.state();
-    state["prs"] = json!([{
-        "number": 99,
-        "url": "https://github.example.test/acme/demo/pull/99",
-        "title": "fork pull request",
-        "state": "OPEN",
-        "isDraft": false,
-        "mergeable": "MERGEABLE",
-        "mergeStateStatus": "CLEAN",
-        "headRefName": worktree.branch,
-        "headRefOid": "0".repeat(40),
-        "baseRefName": "main",
-        "isCrossRepository": true,
-        "statusCheckRollup": []
-    }]);
-    fixture.write_state(&state);
+    fixture.set(
+        "prs",
+        json!([{
+            "number": 99,
+            "url": "https://github.com/acme/demo/pull/99",
+            "title": "fork pull request",
+            "state": "OPEN",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "headRefName": worktree.branch,
+            "headRefOid": "0".repeat(40),
+            "baseRefName": "main",
+            "isCrossRepository": true,
+            "statusCheckRollup": []
+        }]),
+    );
 
-    let pr = fixture.forge.open_pr(task.id).await.unwrap();
+    let pr = fixture.forge.open_pr(task.id, &head).await.unwrap();
 
-    assert_eq!(pr.url, "https://github.example.test/acme/demo/pull/1");
+    assert_eq!(pr.url, PR_URL);
     assert_eq!(pr.head, head);
-    assert!(!pr.cross_repository);
+}
+
+#[tokio::test]
+async fn a_branch_someone_else_changed_is_never_force_pushed() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let foreign = git(
+        &fixture.repo,
+        &argv!["commit-tree", "-m", "foreign", "-p", "main", "main^{tree}"],
+    );
+    let reference = format!("refs/heads/{}", worktree.branch);
+    git(
+        &fixture.repo,
+        &argv!["push", "-q", "origin", format!("{foreign}:{reference}")],
+    );
+
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::Worktree(crewdeck_git::Error::TaskBranchDiverged { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.remote_branch_head(&reference), foreign);
+    assert!(fixture.gh_commands_named("create").is_empty());
+}
+
+#[tokio::test]
+async fn setup_problems_are_plain_typed_errors() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.task_with_worktree().await;
+    let empty = tempfile::tempdir().unwrap();
+    let error = Forge::new(Arc::clone(&fixture.store), fixture.worktrees.clone())
+        .with_gh_search_path(empty.path().as_os_str().to_os_string())
+        .open_pr(task.id, &head)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::GhMissing { .. }), "{error}");
+    assert!(
+        error.to_string().contains("https://cli.github.com"),
+        "{error}"
+    );
+
+    fixture.set(
+        "authError",
+        Value::from("To get started with GitHub CLI, please run:  gh auth login"),
+    );
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(matches!(error, Error::NotSignedIn { .. }), "{error}");
+    assert!(error.to_string().contains(GH_SIGN_IN_COMMAND), "{error}");
+    fixture.set("authError", Value::Null);
+
+    git(
+        &fixture.repo,
+        &argv!["push", "-q", "origin", "main:other", ":main"],
+    );
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            Error::Worktree(crewdeck_git::Error::BaseNotOnOrigin { base }) if base == "main"
+        ),
+        "{error}"
+    );
+
+    git(
+        &fixture.repo,
+        &argv!["remote", "set-url", "origin", fixture.remote.clone()],
+    );
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(matches!(error, Error::NoGitHubOrigin { .. }), "{error}");
+    assert!(fixture.gh_commands_named("create").is_empty());
+}
+
+#[tokio::test]
+async fn gh_failures_are_told_apart() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.task_with_worktree().await;
+    for (message, expected) in [
+        (
+            "error connecting to api.github.com\ncheck your internet connection",
+            "could not be reached",
+        ),
+        (
+            "HTTP 403: API rate limit exceeded for user ID 1.",
+            "rate limit",
+        ),
+        ("HTTP 403: Resource not accessible", "not allowed"),
+        ("GraphQL: something odd (createPullRequest)", "failed"),
+    ] {
+        fixture.set("fail", json!({ "pr create": message }));
+        let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+        assert!(error.to_string().contains(expected), "{message}: {error}");
+    }
+}
+
+#[tokio::test]
+async fn a_ready_card_shows_address_target_checks_and_the_exact_commit() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(vec![check_run(
+        "build <fast>",
+        "COMPLETED",
+        Some("SUCCESS"),
+    )]);
+
+    let (card, problem) = fixture.waiting(task.id).await;
+
+    assert_eq!(problem, None);
+    assert_eq!(card.title, "Merge \"Fix the bug\"?");
+    assert_eq!(option_ids(&card), [MERGE_OPTION_ID, DISCARD_OPTION_ID]);
+    for shown in [
+        PR_URL,
+        "<code>main</code>",
+        "build &lt;fast&gt;: passed",
+        head.as_str(),
+        "The pull request and its branch stay on GitHub",
+        "pull to get the merged work",
+    ] {
+        assert!(
+            card.body_html.contains(shown),
+            "{shown}: {}",
+            card.body_html
+        );
+    }
+    assert!(!card.body_html.contains("<fast>"), "{}", card.body_html);
+    assert!(!card.body_html.contains("<a "), "{}", card.body_html);
+    assert_eq!(fixture.card(task.id).await.id, card.id);
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn merge_is_sent_once_pinned_to_the_shown_commit_and_only_after_the_press() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+
+    let error = fixture.forge.merge_answered(card.id).await.unwrap_err();
+    assert!(matches!(error, Error::MergeCardUnanswered(id) if id == card.id));
+    fixture.forge.refresh(task.id).await.unwrap();
+    assert_eq!(fixture.merges_sent(), 0);
+
+    let merged = MergeOutcome::Merged {
+        url: PR_URL.to_owned(),
+        head: head.clone(),
+    };
+    assert_eq!(fixture.press(card.id, MERGE_OPTION_ID).await, merged);
+    let merges = fixture.gh_commands_named("merge");
+    assert_eq!(merges.len(), 1);
+    assert_safe_merge_args(&merges[0], &head);
+
+    assert_eq!(fixture.forge.merge_answered(card.id).await.unwrap(), merged);
+    assert_eq!(fixture.merges_sent(), 1);
+    assert_eq!(
+        fixture.count(task.id, |kind| matches!(
+            kind,
+            TaskEventKind::PullRequestMerged { .. }
+        )),
+        1
+    );
+    let events = fixture.events(task.id);
+    let sent = events
+        .iter()
+        .position(|kind| matches!(kind, TaskEventKind::PullRequestMergeSent { .. }));
+    let done = events
+        .iter()
+        .position(|kind| matches!(kind, TaskEventKind::PullRequestMerged { .. }));
+    assert!(sent.is_some() && sent < done, "{events:?}");
+}
+
+#[tokio::test]
+async fn check_again_and_discard_never_send_a_merge() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture.set_pr("isDraft", Value::from(true));
+    let card = fixture.card(task.id).await;
+    assert_eq!(
+        option_ids(&card),
+        [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]
+    );
+    fixture.set_pr("isDraft", Value::from(false));
+
+    assert_eq!(
+        fixture.press(card.id, CHECK_AGAIN_OPTION_ID).await,
+        MergeOutcome::CheckedAgain
+    );
+    let ready = fixture.card(task.id).await;
+    assert_eq!(option_ids(&ready)[0], MERGE_OPTION_ID);
+    assert_eq!(
+        fixture.press(ready.id, DISCARD_OPTION_ID).await,
+        MergeOutcome::Discard {
+            url: PR_URL.to_owned()
+        }
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+    assert_eq!(fixture.state()["prs"][0]["state"], "OPEN");
+}
+
+#[tokio::test]
+async fn anything_that_changed_after_the_card_refuses_the_press_and_shows_a_new_card() {
+    let moved = "f".repeat(40);
+    let changes = [
+        (
+            "headRefOid",
+            Value::from(moved.clone()),
+            "moved from commit",
+        ),
+        (
+            "baseRefName",
+            Value::from("release"),
+            "target branch is now",
+        ),
+        (
+            "statusCheckRollup",
+            json!([check_run("test", "COMPLETED", Some("FAILURE"))]),
+            "These checks failed: test",
+        ),
+        (
+            "statusCheckRollup",
+            json!([check_run("another", "COMPLETED", Some("SUCCESS"))]),
+            "checks changed",
+        ),
+    ];
+    for (field, value, expected) in changes {
+        let fixture = Fixture::new();
+        let (task, _, _) = fixture.open_pr().await;
+        let card = fixture.card(task.id).await;
+        fixture.set_pr("pinnedHead", Value::from(true));
+        fixture.set_pr(field, value);
+
+        let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+        assert!(refused(&outcome).contains(expected), "{outcome:?}");
+        assert!(refused(&outcome).contains("Nothing was merged"));
+        assert_eq!(fixture.merges_sent(), 0, "{expected}");
+        let fresh = fixture.card(task.id).await;
+        assert_ne!(fresh.id, card.id, "{expected}");
+        assert_eq!(
+            fixture.forge.merge_answered(card.id).await.unwrap(),
+            outcome,
+            "a replay gives the same refusal"
+        );
+        assert_eq!(fixture.card(task.id).await.id, fresh.id);
+        assert_eq!(fixture.merges_sent(), 0, "{expected}");
+    }
+}
+
+fn posted_changes(events: &[TaskEventKind]) -> Vec<(Option<String>, String)> {
+    events
+        .iter()
+        .filter_map(|kind| match kind {
+            TaskEventKind::PullRequestMergeCardPosted {
+                base_head, head, ..
+            } => Some((base_head.clone(), head.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_card_records_the_change_that_merge_would_merge() {
+    let fixture = Fixture::new();
+    let start = git(&fixture.repo, &argv!["rev-parse", "main"]);
+    let (task, head, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+
+    write_file(&fixture.repo, "elsewhere.txt", "other work\n");
+    git(&fixture.repo, &argv!["add", "elsewhere.txt"]);
+    git(&fixture.repo, &argv!["commit", "-q", "-m", "other work"]);
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    git(
+        &fixture.repo,
+        &argv![
+            "fetch",
+            "-q",
+            "origin",
+            "+refs/heads/main:refs/crewdeck/origin/main"
+        ],
+    );
+    fixture.forge.refresh(task.id).await.unwrap();
+    assert_eq!(fixture.card(task.id).await.id, card.id);
+
+    let unknown = "e".repeat(40);
+    fixture.move_pr_to(&unknown);
+    fixture.forge.refresh(task.id).await.unwrap();
+    fixture.set_pr("state", Value::from("CLOSED"));
+    fixture.forge.refresh(task.id).await.unwrap();
+
+    let changes = posted_changes(&fixture.events(task.id));
+    assert_eq!(changes[..2], [(Some(start), head), (None, unknown)]);
+    assert_eq!(changes[2].0, None);
+    assert_eq!(changes.len(), 3);
+}
+
+#[tokio::test]
+async fn an_open_card_is_replaced_when_github_changes_and_kept_when_it_does_not() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+
+    fixture.forge.refresh(task.id).await.unwrap();
+    assert_eq!(fixture.card(task.id).await.id, card.id);
+
+    fixture.move_pr_to(&"e".repeat(40));
+    let outcome = fixture.forge.refresh(task.id).await.unwrap();
+    let Some(MergeCardOutcome::Waiting {
+        card: fresh,
+        problem: Some(problem),
+        ..
+    }) = outcome
+    else {
+        panic!("expected a replaced card, got {outcome:?}");
+    };
+    assert!(problem.contains("did not come from this task's reviewed work"));
+    assert_eq!(option_ids(&fresh)[0], CHECK_AGAIN_OPTION_ID);
+    let reader = fixture.store.reader().unwrap();
+    let open = reader.open_decisions(task.id).unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].id, fresh.id);
+}
+
+#[tokio::test]
+async fn a_commit_without_a_review_is_never_offered_for_merge_in_default_care() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    fixture.default_care(&task).await;
+    let (card, problem) = fixture.waiting(task.id).await;
+    assert!(problem.unwrap().contains("no matching review"));
+    assert_eq!(option_ids(&card)[0], CHECK_AGAIN_OPTION_ID);
+
+    fixture.record_review(&task, &head).await;
+    let reviewed = fixture.card(task.id).await;
+
+    assert_eq!(option_ids(&reviewed)[0], MERGE_OPTION_ID);
+    assert!(
+        reviewed.body_html.starts_with("<p>Review: looks good"),
+        "{}",
+        reviewed.body_html
+    );
+}
+
+#[tokio::test]
+async fn a_local_commit_made_after_the_card_refuses_the_press() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let card = fixture.card(task.id).await;
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "--allow-empty", "-m", "late"],
+    );
+
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+    assert!(
+        refused(&outcome).contains("not in the pull request"),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn each_github_state_that_blocks_a_merge_is_named_and_offers_no_merge() {
+    let cases = [
+        ("isDraft", Value::from(true), "is a draft"),
+        (
+            "mergeable",
+            Value::from("CONFLICTING"),
+            "conflicts with main",
+        ),
+        (
+            "mergeStateStatus",
+            Value::from("BEHIND"),
+            "brought up to date",
+        ),
+        (
+            "mergeStateStatus",
+            Value::from("BLOCKED"),
+            "rules on GitHub block",
+        ),
+        ("mergeable", Value::from("UNKNOWN"), "still working out"),
+        (
+            "statusCheckRollup",
+            json!([check_run("test", "IN_PROGRESS", None)]),
+            "still running: test",
+        ),
+        (
+            "statusCheckRollup",
+            json!([{ "__typename": "StatusContext", "context": "ci/win", "state": "ERROR" }]),
+            "These checks failed: ci/win",
+        ),
+        (
+            "statusCheckRollup",
+            json!([{ "__typename": "Other", "name": "mystery" }]),
+            "does not say if these checks passed: mystery",
+        ),
+        (
+            "reviewDecision",
+            Value::from("REVIEW_REQUIRED"),
+            "approving review",
+        ),
+        (
+            "reviewDecision",
+            Value::from("CHANGES_REQUESTED"),
+            "asked for changes",
+        ),
+        (
+            "isMergeQueueEnabled",
+            Value::from(true),
+            "uses a merge queue",
+        ),
+        (
+            "isInMergeQueue",
+            Value::from(true),
+            "merge this pull request by itself",
+        ),
+        (
+            "autoMergeRequest",
+            json!({ "enabledAt": "2026-01-01T00:00:00Z" }),
+            "merge this pull request by itself",
+        ),
+        (
+            "viewerPermission",
+            Value::from("READ"),
+            "not allowed to merge",
+        ),
+        (
+            "squashMergeAllowed",
+            Value::from(false),
+            "does not allow squash",
+        ),
+    ];
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let clean = fixture.state();
+    for (field, value, expected) in cases {
+        fixture.write_state(&clean);
+        fixture.set_pr(field, value);
+        let (card, problem) = fixture.waiting(task.id).await;
+        let problem = problem.unwrap_or_default();
+        assert!(problem.contains(expected), "{field}: {problem}");
+        assert_eq!(
+            option_ids(&card),
+            [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID],
+            "{field}"
+        );
+        assert!(card.body_html.contains(PR_URL), "{field}");
+    }
+    assert_eq!(fixture.merges_sent(), 0);
     assert_eq!(fixture.gh_commands_named("create").len(), 1);
 }
 
 #[tokio::test]
-async fn status_reads_legacy_status_context_checks_as_typed_data() {
+async fn only_a_cancelled_run_with_a_newer_run_is_left_out() {
+    let run = |workflow: &str, status: &str, conclusion: Option<&str>, started: &str| {
+        let mut check = check_run("build", status, conclusion);
+        check["workflowName"] = Value::from(workflow);
+        check["startedAt"] = Value::from(started);
+        check
+    };
+    let early = "2026-01-01T10:00:00Z";
+    let late = "2026-01-01T10:05:00Z";
+    let not_started = "0001-01-01T00:00:00Z";
+    let done = |conclusion, started| run("CI", "COMPLETED", Some(conclusion), started);
+    let cases = [
+        (
+            vec![done("CANCELLED", early), done("SUCCESS", late)],
+            None,
+            vec!["build: passed"],
+        ),
+        (
+            vec![done("SUCCESS", late), done("FAILURE", early)],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
+        ),
+        (
+            vec![run("CI", "IN_PROGRESS", None, early), done("SUCCESS", late)],
+            Some("still running: build"),
+            vec!["build: passed", "build: pending"],
+        ),
+        (
+            vec![done("SUCCESS", early), done("CANCELLED", late)],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
+        ),
+        (
+            vec![done("SUCCESS", early), done("FAILURE", late)],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
+        ),
+        (
+            vec![
+                done("SUCCESS", early),
+                run("CI", "QUEUED", None, not_started),
+            ],
+            Some("still running: build"),
+            vec!["build: passed", "build: pending"],
+        ),
+        (
+            vec![
+                run("Nightly", "COMPLETED", Some("FAILURE"), early),
+                done("SUCCESS", late),
+            ],
+            Some("These checks failed: build"),
+            vec!["build: failed", "build: passed"],
+        ),
+    ];
     let fixture = Fixture::new();
     let (task, _, _) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![
-        json!({
-            "__typename": "StatusContext",
-            "context": "ci/linux",
-            "state": "SUCCESS",
-            "targetUrl": "https://github.example.test/checks/linux"
-        }),
-        json!({
-            "__typename": "StatusContext",
-            "context": "ci/windows",
-            "state": "FAILURE",
-            "targetUrl": "https://github.example.test/checks/windows"
-        }),
-        json!({
-            "__typename": "StatusContext",
-            "context": "ci/mac",
-            "state": "PENDING",
-            "targetUrl": "https://github.example.test/checks/mac"
-        }),
-    ]);
-
-    let status = fixture.forge.pr_status(task.id).await.unwrap();
-
-    assert_eq!(
-        status
-            .checks
-            .iter()
-            .map(|check| (check.name.as_str(), check.state))
-            .collect::<Vec<_>>(),
-        vec![
-            ("ci/linux", CheckState::Passed),
-            ("ci/windows", CheckState::Failed),
-            ("ci/mac", CheckState::Pending),
-        ]
-    );
-    assert!(!status.is_merge_ready());
+    for (checks, expected, lines) in cases {
+        fixture.set_fake_checks(checks);
+        let (card, problem) = fixture.waiting(task.id).await;
+        match expected {
+            None => assert_eq!(problem, None),
+            Some(expected) => assert!(problem.unwrap().contains(expected), "{expected}"),
+        }
+        let shown = card.body_html.matches("<li>").count();
+        assert_eq!(shown, lines.len(), "{}", card.body_html);
+        for line in lines {
+            assert!(card.body_html.contains(line), "{line}: {}", card.body_html);
+        }
+    }
 }
 
 #[tokio::test]
-async fn merge_card_prepends_the_review_summary_for_the_matching_head() {
+async fn a_pull_request_merged_by_someone_else_finishes_the_task_without_a_merge() {
     let fixture = Fixture::new();
     let (task, head, _) = fixture.open_pr().await;
-    fixture.set_fake_checks(vec![check_run("build", "COMPLETED", Some("SUCCESS"))]);
-    fixture
-        .store
-        .writer()
-        .transition_task(task.id, TaskState::Running, None)
-        .await
-        .unwrap();
-    fixture
-        .store
-        .writer()
-        .record_session(
-            NewAgentSession {
-                id: AgentSessionId::new(),
-                task_id: task.id,
-                agent: AgentKind::Devin,
-                model: Some("swe-2-1-medium".to_owned()),
-                mode: None,
-                acp_session_id: "builder-acp".to_owned(),
-                worktree_path: None,
-                role: SessionRole::Builder,
-                worker_location: crewdeck_types::WorkerLocation::Local,
-            },
-            "opening prompt".to_owned(),
-        )
-        .await
-        .unwrap();
-    let reviewer = fixture
-        .store
-        .writer()
-        .record_review_session(
-            NewAgentSession {
-                id: AgentSessionId::new(),
-                task_id: task.id,
-                agent: AgentKind::Devin,
-                model: Some("opus<review>".to_owned()),
-                mode: None,
-                acp_session_id: "review-acp".to_owned(),
-                worktree_path: None,
-                role: SessionRole::Reviewer,
-                worker_location: crewdeck_types::WorkerLocation::Local,
-            },
-            ReviewRequest {
-                head: head.clone(),
-                base: "base".to_owned(),
-                builder_model: Some("swe-2-1-medium".to_owned()),
-                reviewer_model: "opus<review>".to_owned(),
-            },
-        )
-        .await
-        .unwrap();
-    fixture
-        .store
-        .writer()
-        .record_review(
-            reviewer.id,
-            ReviewVerdict::NeedsChanges,
-            "one <problem> needs fixing".to_owned(),
-            vec![ReviewFinding {
-                file: "feature.txt".to_owned(),
-                line: Some(1),
-                note: "check this".to_owned(),
-            }],
-        )
-        .await
-        .unwrap();
+    fixture.card(task.id).await;
+    fixture.set_pr("state", Value::from("MERGED"));
 
-    let outcome = fixture.forge.merge_card(task.id).await.unwrap();
+    let outcome = fixture.forge.refresh(task.id).await.unwrap();
 
-    let MergeCardOutcome::Posted(card) = outcome else {
-        panic!("expected a posted merge card, got {outcome:?}");
-    };
-    let line = format!(
-        "<p>Review: needs changes (1 finding) · opus&lt;review&gt; on Devin · head {}</p>",
-        &head[..12]
+    assert_eq!(
+        outcome,
+        Some(MergeCardOutcome::Finish(Ending {
+            kind: EndingKind::Merged,
+            url: PR_URL.to_owned(),
+            head: head.clone(),
+            task_head: head,
+            pressed: false,
+        }))
     );
-    assert!(card.body_html.starts_with(&line), "{}", card.body_html);
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn a_merge_of_another_commit_is_not_called_this_tasks_merge() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture.move_pr_to(&"d".repeat(40));
+    fixture.set_pr("state", Value::from("MERGED"));
+
+    let (card, problem) = fixture.waiting(task.id).await;
+
+    let problem = problem.unwrap();
+    assert!(problem.contains("not this task's commit"), "{problem}");
+    assert_eq!(option_ids(&card), [FINISH_OPTION_ID]);
+    assert_eq!(
+        fixture.count(task.id, |kind| matches!(
+            kind,
+            TaskEventKind::PullRequestMerged { .. }
+        )),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_lost_answer_after_a_merge_that_worked_is_read_from_github() {
+    for mode in ["mergesButAnswerIsLost", "mergesLate"] {
+        let fixture = Fixture::new();
+        let (task, _, _) = fixture.open_pr().await;
+        let card = fixture.card(task.id).await;
+        fixture.set("mergeMode", Value::from(mode));
+
+        let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+        assert!(
+            matches!(outcome, MergeOutcome::Merged { .. }),
+            "{mode}: {outcome:?}"
+        );
+        assert_eq!(fixture.merges_sent(), 1, "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn a_merge_that_times_out_is_read_from_github() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+    fixture.set("mergeMode", Value::from("mergesThenHangs"));
+    fixture.answer(card.id, MERGE_OPTION_ID).await;
+    let forge = fixture
+        .forge
+        .clone()
+        .with_gh_timeout(Duration::from_secs(3));
+
+    let outcome = forge.merge_answered(card.id).await.unwrap();
+
+    assert!(
+        matches!(outcome, MergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 1);
+}
+
+#[tokio::test]
+async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_later() {
+    for mode in ["answerIsLost", "acceptsWithoutMerging"] {
+        let fixture = Fixture::new();
+        let (task, head, _) = fixture.open_pr().await;
+        let card = fixture.card(task.id).await;
+        fixture.set("mergeMode", Value::from(mode));
+
+        let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+        let MergeOutcome::Unclear { reason } = &outcome else {
+            panic!("{mode}: expected an unclear outcome, got {outcome:?}");
+        };
+        assert!(reason.contains("will not send the merge again"), "{reason}");
+        fixture.set("mergeMode", Value::from("merges"));
+        let open = fixture.card(task.id).await;
+        assert_eq!(option_ids(&open)[0], CHECK_AGAIN_OPTION_ID, "{mode}");
+        assert!(open.body_html.contains(PR_URL));
+        fixture.forge.merge_answered(card.id).await.unwrap();
+        let unsettled = fixture.card(task.id).await;
+        assert_eq!(
+            fixture.press(unsettled.id, CHECK_AGAIN_OPTION_ID).await,
+            MergeOutcome::CheckedAgain
+        );
+        assert_eq!(
+            option_ids(&fixture.card(task.id).await)[0],
+            CHECK_AGAIN_OPTION_ID
+        );
+        assert_eq!(fixture.merges_sent(), 1, "{mode}");
+
+        fixture.set_pr("state", Value::from("MERGED"));
+        assert_eq!(
+            fixture.forge.refresh(task.id).await.unwrap(),
+            Some(MergeCardOutcome::Finish(Ending {
+                kind: EndingKind::Merged,
+                url: PR_URL.to_owned(),
+                head: head.clone(),
+                task_head: head,
+                pressed: false,
+            }))
+        );
+        assert_eq!(fixture.merges_sent(), 1, "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn a_merge_whose_state_cannot_be_read_stays_unclear() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+    fixture.answer(card.id, MERGE_OPTION_ID).await;
+    fixture
+        .store
+        .writer()
+        .record_pull_request_merge_sent(
+            task.id,
+            card.id,
+            PR_URL.to_owned(),
+            fixture.state()["prs"][0]["headRefOid"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    fixture.set(
+        "fail",
+        json!({ "pr view": "error connecting to api.github.com" }),
+    );
+
+    let outcome = fixture.forge.merge_answered(card.id).await.unwrap();
+
+    assert!(
+        matches!(outcome, MergeOutcome::Unclear { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        fixture.merges_sent(),
+        0,
+        "a stored intent is never sent again"
+    );
+    let open = fixture.card(task.id).await;
+    assert!(open.body_html.contains(PR_URL), "{}", open.body_html);
+    assert_eq!(option_ids(&open)[0], CHECK_AGAIN_OPTION_ID);
+}
+
+#[tokio::test]
+async fn a_definite_refusal_from_github_allows_a_new_card_and_a_new_press() {
+    for message in [
+        "GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)",
+        "GraphQL: Pull Request is not mergeable (mergePullRequest)",
+        "GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)",
+        "GraphQL: Required status check \"test\" is in progress. (mergePullRequest)",
+        "GraphQL: tester does not have the correct permissions to execute `MergePullRequest` (mergePullRequest)",
+        "HTTP 403: Resource not accessible by personal access token",
+        "X Pull request acme/demo#1 is not mergeable: the base branch policy prohibits the merge.",
+    ] {
+        let fixture = Fixture::new();
+        let (task, _, _) = fixture.open_pr().await;
+        let card = fixture.card(task.id).await;
+        fixture.set("fail", json!({ "pr merge": message }));
+
+        let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+        assert!(
+            refused(&outcome).contains("GitHub refused the merge"),
+            "{outcome:?}"
+        );
+        fixture.set("fail", json!({}));
+        let next = fixture.card(task.id).await;
+        assert_ne!(next.id, card.id);
+        assert!(matches!(
+            fixture.press(next.id, MERGE_OPTION_ID).await,
+            MergeOutcome::Merged { .. }
+        ));
+        assert_eq!(fixture.merges_sent(), 2, "one refused, one merged");
+    }
+}
+
+#[tokio::test]
+async fn an_ambiguous_github_error_is_not_taken_as_a_refusal() {
+    for message in [
+        "GraphQL: Something went wrong while executing your query (mergePullRequest)",
+        "GraphQL: Merge already in progress (mergePullRequest)",
+        "GraphQL: Internal server error (mergePullRequest)",
+        "GraphQL: Timeout on validation of query (mergePullRequest)",
+        "GraphQL: A text nobody has seen before (mergePullRequest)",
+        "HTTP 401: Bad credentials",
+        "HTTP 403: Forbidden",
+        "HTTP 403: API rate limit exceeded",
+        "HTTP 405: Method Not Allowed",
+        "HTTP 409: Conflict",
+        "HTTP 422: Validation Failed",
+        "HTTP 500: Internal Server Error",
+        "HTTP 502: Bad Gateway",
+        "HTTP 504: Gateway Timeout",
+        "Post \"https://api.github.com/graphql\": unexpected EOF",
+        "not json at all",
+        "",
+    ] {
+        let fixture = Fixture::new();
+        let (task, head, _) = fixture.open_pr().await;
+        let card = fixture.card(task.id).await;
+        fixture.set("fail", json!({ "pr merge": message }));
+
+        let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+        assert!(
+            matches!(outcome, MergeOutcome::Unclear { .. }),
+            "{message}: {outcome:?}"
+        );
+        fixture.set("fail", json!({}));
+        for _ in 0..2 {
+            let open = fixture.card(task.id).await;
+            assert_eq!(
+                option_ids(&open),
+                [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID],
+                "{message}"
+            );
+            fixture.press(open.id, CHECK_AGAIN_OPTION_ID).await;
+        }
+
+        fixture.set_pr("state", Value::from("MERGED"));
+        let finished = fixture.forge.refresh(task.id).await.unwrap();
+        assert!(
+            matches!(
+                &finished,
+                Some(MergeCardOutcome::Finish(ending))
+                    if ending.kind == EndingKind::Merged && ending.head == head
+            ),
+            "{message}: {finished:?}"
+        );
+        assert_eq!(fixture.merges_sent(), 1, "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_pull_request_shows_the_reason_and_the_address() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+    fixture.set(
+        "fail",
+        json!({ "pr view": "error connecting to api.github.com" }),
+    );
+
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+    assert!(
+        refused(&outcome).contains("GitHub could not be reached"),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+    let open = fixture.card(task.id).await;
+    assert!(open.body_html.contains(PR_URL), "{}", open.body_html);
+}
+
+#[tokio::test]
+async fn a_deleted_remote_branch_does_not_lose_the_pull_request() {
+    let fixture = Fixture::new();
+    let (task, _, pr) = fixture.open_pr().await;
+    git(
+        &fixture.repo,
+        &argv!["push", "-q", "origin", format!(":refs/heads/{}", pr.branch)],
+    );
+    fixture.set_pr("state", Value::from("CLOSED"));
+
+    let (card, problem) = fixture.waiting(task.id).await;
+
+    assert!(problem.unwrap().contains("closed on GitHub"));
+    assert!(card.body_html.contains(PR_URL));
+    assert_eq!(
+        fixture
+            .forge
+            .open_pr(task.id, &pr.head)
+            .await
+            .unwrap()
+            .state,
+        PullRequestState::Closed
+    );
+    assert_eq!(fixture.gh_commands_named("create").len(), 1);
+}
+
+#[tokio::test]
+async fn a_merge_at_the_tasks_own_commit_counts_only_once_that_commit_is_reviewed() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.default_care(&task).await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    fixture.card(task.id).await;
+    git(
+        &worktree.path,
+        &argv![
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "pushed by the worker"
+        ],
+    );
+    let next = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    fixture.move_pr_to(&next);
+    fixture.set_pr("state", Value::from("MERGED"));
+
+    let (card, problem) = fixture.waiting(task.id).await;
+    assert!(problem.unwrap().contains("no matching review"));
+    assert_eq!(option_ids(&card), [FINISH_OPTION_ID]);
+
+    fixture.record_review(&task, &next).await;
+    let outcome = fixture.forge.refresh(task.id).await.unwrap();
+
+    let Some(MergeCardOutcome::Finish(ending)) = outcome else {
+        panic!("expected the task's own merge, got {outcome:?}");
+    };
+    assert_eq!(ending.kind, EndingKind::Merged);
+    assert_eq!((&ending.head, &ending.task_head), (&next, &next));
+}
+
+#[tokio::test]
+async fn merge_is_offered_without_checks_only_a_minute_after_the_push() {
+    let mut fixture = Fixture::new();
+    let path = fixture.state_path.with_file_name("clocked.db");
+    let clock = ManualClock::new(1_000_000);
+    let open = || Arc::new(Store::open_with_clock(&path, Arc::new(clock.clone())).unwrap());
+    fixture.use_store(open());
+    let (task, head, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(Vec::new());
+
+    let (early, problem) = fixture.waiting(task.id).await;
+    assert!(problem.unwrap().contains("No checks are reported"));
+    assert_eq!(option_ids(&early)[0], CHECK_AGAIN_OPTION_ID);
+
+    clock.advance_to(1_059_999);
+    fixture.use_store(open());
+    fixture.forge.refresh(task.id).await.unwrap();
+    assert_eq!(fixture.card(task.id).await.id, early.id);
+
+    clock.advance_to(1_060_000);
+    fixture.use_store(open());
+    fixture.forge.refresh(task.id).await.unwrap();
+    let ready = fixture.card(task.id).await;
+    assert_eq!(option_ids(&ready)[0], MERGE_OPTION_ID);
+    assert!(
+        ready
+            .body_html
+            .contains("This repository reported no checks"),
+        "{}",
+        ready.body_html
+    );
+    assert_eq!(
+        fixture.press(ready.id, MERGE_OPTION_ID).await,
+        MergeOutcome::Merged {
+            url: PR_URL.to_owned(),
+            head
+        }
+    );
+}
+
+fn four_checks(finished: usize) -> Vec<Value> {
+    ["build", "lint", "test", "docs"]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            if index < finished {
+                check_run(name, "COMPLETED", Some("SUCCESS"))
+            } else {
+                check_run(name, "IN_PROGRESS", None)
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn four_checks_finishing_one_by_one_notify_once_when_merge_is_offered() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(Vec::new());
+    fixture.card(task.id).await;
+    assert_eq!(fixture.take_notified().await, 0);
+
+    let mut notified = Vec::new();
+    for finished in 0..=4 {
+        notified.push(
+            fixture
+                .notified_after_checks(task.id, four_checks(finished))
+                .await,
+        );
+    }
+
+    assert_eq!(notified, [0, 0, 0, 0, 1]);
+    assert_eq!(option_ids(&fixture.card(task.id).await)[0], MERGE_OPTION_ID);
+}
+
+#[tokio::test]
+async fn a_failed_check_that_is_fixed_notifies_twice() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    let failed = |other| {
+        vec![
+            check_run("build", "COMPLETED", Some("FAILURE")),
+            check_run("lint", "COMPLETED", Some(other)),
+        ]
+    };
+    fixture.set_fake_checks(failed("SUCCESS"));
+    fixture.card(task.id).await;
+    assert_eq!(fixture.take_notified().await, 1);
+    let same_need = fixture.notified_after_checks(task.id, failed("FAILURE"));
+    assert_eq!(same_need.await, 0);
+    let running = fixture.notified_after_checks(task.id, four_checks(1));
+    assert_eq!(running.await, 0);
+    let fixed = fixture.notified_after_checks(task.id, four_checks(4));
+    assert_eq!(fixed.await, 1);
+}
+
+#[tokio::test]
+async fn a_restart_or_a_passing_wait_does_not_repeat_a_notification() {
+    let mut fixture = Fixture::new();
+    let (task, _, _) = fixture.open_pr().await;
+    fixture.set_fake_checks(four_checks(4));
+    fixture.card(task.id).await;
+    assert_eq!(fixture.take_notified().await, 1);
+
+    fixture.reopen_store();
+    let waiting = fixture.notified_after_checks(task.id, four_checks(3));
+    assert_eq!(waiting.await, 0);
+    fixture.reopen_store();
+    let offered_again = fixture.notified_after_checks(task.id, four_checks(4));
+    assert_eq!(offered_again.await, 0);
+    assert_eq!(option_ids(&fixture.card(task.id).await)[0], MERGE_OPTION_ID);
+}
+
+#[tokio::test]
+async fn a_conflict_a_blocking_review_and_a_closed_pull_request_each_notify_once() {
+    for (field, value) in [
+        ("mergeable", json!("CONFLICTING")),
+        ("reviewDecision", json!("CHANGES_REQUESTED")),
+        ("state", json!("CLOSED")),
+    ] {
+        let fixture = Fixture::new();
+        let (task, _, _) = fixture.open_pr().await;
+        fixture.set_fake_checks(four_checks(1));
+        fixture.card(task.id).await;
+        assert_eq!(fixture.take_notified().await, 0, "{field}");
+        fixture.set_pr(field, value);
+        let blocked = fixture.notified_after_checks(task.id, four_checks(4));
+        assert_eq!(blocked.await, 1, "{field}");
+        fixture.forge.refresh(task.id).await.unwrap();
+        assert_eq!(fixture.take_notified().await, 0, "{field}");
+    }
+}
+
+fn replace_git_link(fixture: &Fixture, worktree: &Path, marker: &Path) {
+    let own = fixture.repo.with_file_name("own.git");
+    git(
+        &fixture.repo,
+        &argv!["clone", "-q", "--bare", fixture.repo.clone(), own.clone()],
+    );
+    git(&own, &argv!["config", "core.bare", "false"]);
+    git(
+        &own,
+        &argv![
+            "config",
+            "core.fsmonitor",
+            format!("touch {}", shown(marker))
+        ],
+    );
+    fs::write(worktree.join(".git"), format!("gitdir: {}\n", shown(&own))).unwrap();
+}
+
+fn shown(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+#[tokio::test]
+async fn a_task_folder_with_a_replaced_git_link_stops_every_pull_request_step() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.with_file_name("ran");
+    let link = worktree.path.join(".git");
+    let own_link = fs::read(&link).unwrap();
+    let expected = "no longer points to its own Git data";
+
+    replace_git_link(&fixture, &worktree.path, &marker);
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    assert!(fixture.gh_commands_named("create").is_empty());
+
+    fs::write(&link, &own_link).unwrap();
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let card = fixture.card(task.id).await;
+    assert!(option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+    fs::write(&link, "gitdir: ../../own.git\n").unwrap();
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+    assert!(refused(&outcome).contains(expected), "{outcome:?}");
+
+    fs::write(&link, &own_link).unwrap();
+    fixture.forge.refresh(task.id).await.unwrap();
+    let card = fixture.card(task.id).await;
+    assert!(option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+    fs::write(&link, "gitdir: ../../own.git\n").unwrap();
+    fixture.forge.refresh(task.id).await.unwrap();
+    let (card, _) = fixture.waiting(task.id).await;
+    assert!(card.body_html.contains(expected), "{}", card.body_html);
+    assert!(!option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+
+    assert_eq!(fixture.merges_sent(), 0);
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn a_program_in_a_task_folder_keeps_gh_from_starting_and_the_merge_can_be_pressed_again() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let card = fixture.card(task.id).await;
+    let started = fixture.gh_commands().len();
+    let own = format!("sh '{}/own'", shown(&worktree.path));
+    git(&fixture.repo, &argv!["config", "core.sshCommand", own]);
+
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+    let reason = refused(&outcome);
+    assert!(
+        reason.contains("Nothing was merged") && reason.contains("core.sshcommand"),
+        "{reason}"
+    );
+    assert_eq!(fixture.gh_commands().len(), started);
+
+    git(
+        &fixture.repo,
+        &argv!["config", "--unset", "core.sshCommand"],
+    );
+    fixture.forge.refresh(task.id).await.unwrap();
+    let card = fixture.card(task.id).await;
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+    assert!(
+        matches!(outcome, MergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 1);
+}
+
+#[tokio::test]
+async fn a_task_with_a_filter_crewdeck_does_not_run_is_not_pushed_or_offered_for_merge() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.with_file_name("ran");
+    let filter = format!("touch '{}'; cat", shown(&marker));
+    let clean = "filter.own.clean";
+    git(&fixture.repo, &argv!["config", clean, filter.clone()]);
+    let attributes = fixture.repo.join(".git/info/attributes");
+    fs::write(&attributes, "feature.txt filter=own\n").unwrap();
+    let expected = "Git filter crewdeck will not run";
+
+    let error = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(error.to_string().contains(expected), "{error}");
+    assert!(fixture.gh_commands().is_empty());
+    let reference = format!("refs/heads/{}", worktree.branch);
+    let pushed = git(&fixture.remote, &argv!["for-each-ref", reference]);
+    assert_eq!(pushed, "");
+
+    fs::remove_file(&attributes).unwrap();
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    fixture.card(task.id).await;
+    fs::write(&attributes, "feature.txt filter=own\n").unwrap();
+    fixture.forge.refresh(task.id).await.unwrap();
+
+    let card = fixture.card(task.id).await;
+    assert!(card.body_html.contains(expected), "{}", card.body_html);
+    assert!(!option_ids(&card).contains(&MERGE_OPTION_ID.to_owned()));
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn open_runs_no_hook_from_the_task_folder() {
+    let fixture = Fixture::new();
+    git(&fixture.repo, &argv!["config", "core.hooksPath", "hooks"]);
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.join("ran");
+    write_file(
+        &worktree.path,
+        "hooks/pre-push",
+        &format!("#!/bin/sh\ntouch '{}'\n", shown(&marker)),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            worktree.path.join("hooks/pre-push"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    write_file(&fixture.repo, ".git/info/exclude", "hooks/\n");
+
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+
+    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn open_starts_no_program_that_the_project_settings_name_in_a_task_folder() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    let marker = fixture.repo.join("ran");
+    for program in ["hooks/pre-push", "hooks/post-index-change", "monitor"] {
+        let program = format!("own/{program}");
+        write_file(
+            &worktree.path,
+            &program,
+            &format!("#!/bin/sh\ntouch '{}'\n", shown(&marker)),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(
+                worktree.path.join(&program),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
+    }
+    write_file(&fixture.repo, ".git/info/exclude", "own/\n");
+    let own = shown(&worktree.path.join("own"));
+    let hooks = format!("{own}/hooks");
+    let monitor = format!("'{own}/monitor'");
+    git(&fixture.repo, &argv!["config", "core.hooksPath", hooks]);
+    git(&fixture.repo, &argv!["config", "core.fsmonitor", monitor]);
+
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+
+    assert!(!marker.exists());
+    git(&fixture.repo, &argv!["config", "--unset", "core.hooksPath"]);
+    git(&fixture.repo, &argv!["config", "--unset", "core.fsmonitor"]);
+    assert_eq!(fixture.remote_branch_head(&worktree.branch), head);
 }

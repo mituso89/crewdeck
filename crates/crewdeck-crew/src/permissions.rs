@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_acp::{
-    PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest, ToolKind,
+    GitHubTokens, PermissionDecision, PermissionHandler, PermissionOptionKind, PermissionRequest,
+    ToolKind,
 };
+use crewdeck_mcp::ShellFolders;
 use crewdeck_store::Store;
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardId, CardShape, DecisionOption, check_rememberable,
@@ -18,6 +20,8 @@ pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdr
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
+
+const GITHUB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitHub sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 
 pub(crate) struct ReviewerPermissions {
     report_status_rule: String,
@@ -143,6 +147,9 @@ pub(crate) struct BuilderPermissions {
     scope: ReadScope,
     cards: CardPermissions,
     agent: AgentKind,
+    github_tokens: GitHubTokens,
+    explained_refusal: AtomicBool,
+    shell_folders: Arc<ShellFolders>,
 }
 
 fn is_shell_tool(
@@ -185,11 +192,36 @@ fn plain_shell_field(
 }
 
 impl BuilderPermissions {
-    pub(crate) fn new(scope: ReadScope, cards: CardPermissions, agent: AgentKind) -> Self {
+    pub(crate) fn new(
+        scope: ReadScope,
+        cards: CardPermissions,
+        agent: AgentKind,
+        github_tokens: GitHubTokens,
+        shell_folders: Arc<ShellFolders>,
+    ) -> Self {
         Self {
             scope,
             cards,
             agent,
+            github_tokens,
+            shell_folders,
+            explained_refusal: AtomicBool::new(false),
+        }
+    }
+
+    async fn explain_sign_in_refusal(&self) {
+        if self.explained_refusal.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Err(error) = self
+            .cards
+            .store
+            .writer()
+            .steer_session(self.cards.session_id, GITHUB_SIGN_IN_REFUSED)
+            .await
+        {
+            self.explained_refusal.store(false, Ordering::SeqCst);
+            tracing::warn!(%error, session_id = %self.cards.session_id, "the sign-in refusal could not be explained to the crewmate");
         }
     }
 
@@ -208,6 +240,11 @@ impl BuilderPermissions {
         let root = self.scope.classify(&self.scope.worktree);
         let in_worktree =
             |path: &Path| root.0 == Access::Inside && self.scope.classify(path) == root;
+        let shell_in_worktree = self.agent != AgentKind::Claude
+            || self
+                .shell_folders
+                .take(&call.tool_call_id)
+                .is_some_and(|folder| in_worktree(&folder));
         let plain = reported
             .iter()
             .all(|(key, value)| plain_shell_field(key, value, &in_worktree));
@@ -216,6 +253,7 @@ impl BuilderPermissions {
             .iter()
             .all(|path| self.scope.classify(path).0 == Access::Inside);
         (exact
+            && shell_in_worktree
             && plain
             && located
             && self.cards.offered_allow(request)
@@ -272,6 +310,15 @@ impl BuilderPermissions {
                 .find(|(access, _)| *access == Access::Secret)
                 .map(|(_, path)| path);
             let commands = shell_commands(&request);
+            if self.github_tokens == GitHubTokens::Withheld
+                && commands
+                    .iter()
+                    .any(|command| prints_github_sign_in(command))
+            {
+                tracing::info!(session_id = %self.cards.session_id, "builder shell command for the GitHub sign-in rejected");
+                self.explain_sign_in_refusal().await;
+                return PermissionDecision::RejectOnce;
+            }
             let secret = secret.or_else(|| {
                 commands.iter().find_map(|command| {
                     if workdirs.is_empty() {
@@ -971,6 +1018,19 @@ fn raw_input_command(call: &crewdeck_acp::ToolCallInfo) -> Option<String> {
     }
 }
 
+fn prints_github_sign_in(command: &str) -> bool {
+    let plain = collapse_whitespace(&command.replace(['"', '\'', '\\'], ""));
+    [
+        "gh auth token",
+        "auth status --show-token",
+        "auth status -t",
+        "git credential fill",
+        "auth git-credential",
+    ]
+    .iter()
+    .any(|mark| plain.contains(mark))
+}
+
 fn collapse_whitespace(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1191,11 +1251,14 @@ mod builder_credential_tests {
     use std::time::Duration;
 
     use crewdeck_acp::{
-        OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind,
+        GitHubTokens, OfferedOption, PermissionDecision, PermissionHandler, PermissionOptionKind,
         PermissionRequest, ToolCallInfo, ToolKind, ToolStatus,
     };
     use crewdeck_store::{NewAgentSession, Store};
-    use crewdeck_types::{AgentKind, AgentSessionId, CardPurpose, SessionRole, TaskId};
+    use crewdeck_types::{
+        AgentKind, AgentSessionId, CardPurpose, InboxMessageBody, InboxRecipient, SessionRole,
+        TaskId,
+    };
 
     use super::{BuilderPermissions, CardPermissions};
     use crate::read_scope::ReadScope;
@@ -1209,6 +1272,7 @@ mod builder_credential_tests {
         home: PathBuf,
         data_container: PathBuf,
         permissions: BuilderPermissions,
+        session_id: AgentSessionId,
     }
 
     impl Fixture {
@@ -1285,7 +1349,14 @@ mod builder_credential_tests {
                 #[cfg(unix)]
                 home,
                 data_container,
-                permissions: BuilderPermissions::new(scope, cards, AgentKind::Devin),
+                permissions: BuilderPermissions::new(
+                    scope,
+                    cards,
+                    AgentKind::Devin,
+                    GitHubTokens::Inherited,
+                    Arc::default(),
+                ),
+                session_id,
             }
         }
     }
@@ -1509,6 +1580,83 @@ mod builder_credential_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_prints_the_github_sign_in_is_rejected_and_explained_once() {
+        let mut fixture = Fixture::new(None).await;
+        fixture.permissions.github_tokens = GitHubTokens::Withheld;
+        for command in [
+            "gh auth token",
+            "echo hi && gh  auth 'token'",
+            "gh auth status --show-token",
+            "printf 'host=github.com' | git credential fill",
+            "gh auth git-credential get",
+        ] {
+            assert_rejected_without_card(&fixture, command_request(command)).await;
+        }
+
+        let told = fixture
+            .store
+            .reader()
+            .expect("reader")
+            .unacknowledged_inbox_messages(&InboxRecipient::CrewSession {
+                session_id: fixture.session_id,
+            })
+            .expect("crew inbox")
+            .into_iter()
+            .filter(|message| {
+                matches!(&message.body, InboxMessageBody::UserText { text, .. } if text.contains("GitHub sign-in"))
+            })
+            .count();
+        assert_eq!(told, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_project_that_lands_here_asks_about_a_github_sign_in_command() {
+        let fixture = Fixture::new(None).await;
+
+        assert_posts_card(
+            &fixture,
+            command_request("gh auth token"),
+            Path::new("gh auth token"),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remembered_command_does_not_open_the_github_sign_in_in_a_pull_request_project() {
+        let mut fixture = remembering_fixture().await;
+        fixture.permissions.github_tokens = GitHubTokens::Withheld;
+
+        assert_allowed_without_card(
+            &fixture,
+            shell_request(serde_json::json!({"command":REMEMBERED})),
+        )
+        .await;
+        for command in [
+            "gh auth token",
+            "gh auth status --show-token",
+            "git credential fill",
+        ] {
+            assert!(
+                crewdeck_types::check_rememberable(command).is_err(),
+                "{command}"
+            );
+            assert_rejected_without_card(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+        }
+    }
+
+    fn command_request(command: &str) -> PermissionRequest {
+        let mut request = read_request("README.md");
+        let call = request.tool_call.as_mut().expect("tool call");
+        call.kind = ToolKind::Execute;
+        call.raw_input = Some(serde_json::json!({ "command": command }));
+        request
+    }
+
+    #[tokio::test]
     async fn a_home_secret_in_any_reported_command_is_rejected_without_a_card() {
         let fixture = Fixture::new(None).await;
         let secret = "cat ~/.ssh/id_rsa";
@@ -1762,6 +1910,58 @@ mod builder_credential_tests {
         let mut same_in_both = shell_request(serde_json::json!({"command":REMEMBERED}));
         same_in_both.command = Some(REMEMBERED.to_owned());
         assert_allowed_without_card(&fixture, same_in_both).await;
+    }
+
+    fn claude_shell_request(command: &str) -> PermissionRequest {
+        let mut request = shell_request(serde_json::json!({"command":command}));
+        request.rule = None;
+        request.tool_call.as_mut().expect("call").name = Some("Bash".to_owned());
+        request
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claude_command_needs_a_report_that_names_the_task_folder() {
+        let mut fixture = remembering_fixture().await;
+        fixture.permissions.agent = AgentKind::Claude;
+        let report = |id: &str, folder: PathBuf| {
+            fixture
+                .permissions
+                .shell_folders
+                .report(id.to_owned(), folder);
+        };
+        let top = fixture.worktree.clone();
+
+        report("exec-1", top.clone());
+        assert_allowed_without_card(&fixture, claude_shell_request(REMEMBERED)).await;
+
+        let reported: [&[(&str, PathBuf)]; 5] = [
+            &[],
+            &[("exec-2", top.clone())],
+            &[("exec-1", top.join("sub"))],
+            &[("exec-1", fixture.data_container.clone())],
+            &[("exec-1", top.clone()), ("exec-1", top.join("sub"))],
+        ];
+        for reports in reported {
+            for (id, folder) in reports {
+                report(id, folder.clone());
+            }
+            let offered = remember_offer_on_card(&fixture, claude_shell_request(REMEMBERED)).await;
+            assert_eq!(offered, None, "{reports:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_report_never_replaces_the_exact_match() {
+        let mut fixture = remembering_fixture().await;
+        fixture.permissions.agent = AgentKind::Claude;
+        for command in ["cargo test", "cargo test --locked -p x", "id"] {
+            fixture
+                .permissions
+                .shell_folders
+                .report("exec-1".to_owned(), fixture.worktree.clone());
+            let offered = remember_offer_on_card(&fixture, claude_shell_request(command)).await;
+            assert_eq!(offered.is_some(), command != "id", "{command}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

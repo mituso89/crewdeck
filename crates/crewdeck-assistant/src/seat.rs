@@ -22,6 +22,7 @@ use crate::directions;
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
 use crate::prompt::{self, LocalMergeOutcome, RenderContext};
+use crate::pull_request::PullRequestAnswer;
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
 use crate::{AssistantConfig, AssistantEvent, Error, Result};
 
@@ -104,6 +105,7 @@ where
         crew.clone(),
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
+        config.gh_search_path.clone(),
     ));
     let first = match open_session(&store, &runtime, &config, &mcp, &backend, &events).await {
         Ok(running) => Ok(running),
@@ -119,10 +121,17 @@ where
     let fallback_down = Arc::clone(&down);
     let (stop, shutdown) = watch::channel(Stop::No);
     let fallback_shutdown = shutdown.clone();
+    let watcher = {
+        let backend = Arc::clone(&backend);
+        let every = config.pull_request_poll;
+        let stop = shutdown.clone();
+        async move { backend.watch_pull_requests(every, stop).await }
+    };
     let fallback_terminal = Arc::clone(&terminal);
     let fallback_store = Arc::clone(&store);
     let loop_events = events.clone();
     let task = tokio::spawn(async move {
+        let watcher = tokio::spawn(watcher);
         let Some(error) = seat_loop(
             store,
             mcp,
@@ -137,6 +146,7 @@ where
         )
         .await
         else {
+            let _ = watcher.await;
             return;
         };
         let reason = stop_reason(&error);
@@ -144,6 +154,7 @@ where
         fallback_down.store(true, Ordering::SeqCst);
         report_while_unavailable(fallback_store, reason, fallback_shutdown, fallback_terminal)
             .await;
+        let _ = watcher.await;
     });
     Ok(SeatParts {
         initial_resumed,
@@ -189,9 +200,11 @@ where
             url: grant.url.clone(),
             headers: grant.headers(),
         }],
+        shell_report: None,
         built_in_tools: BuiltInTools::Disabled,
         review_only: false,
         placement: crewdeck_acp::Placement::Local,
+        github_tokens: crewdeck_acp::GitHubTokens::Inherited,
         sandbox: crewdeck_acp::SandboxPaths::default(),
     };
     let agent = runtime.profile().agent;
@@ -451,6 +464,9 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingOnLocalMerge => {
             "Posted the merge question; the task is waiting for your answer.".to_owned()
         }
+        ActionKind::WaitingOnPullRequest => {
+            "The pull request has a card that shows its state.".to_owned()
+        }
         ActionKind::WaitedForReview { started: true } => {
             "Started the independent review.".to_owned()
         }
@@ -612,6 +628,7 @@ where
 
         let mut local_merge_failure = None;
         let mut local_merge_outcome = None;
+        let mut pull_request_answer = None;
         let mut overtaken_tasks = Vec::new();
         let mut cloud_reload_answer = None;
         if let InboxMessageBody::DecisionAnswered {
@@ -623,7 +640,28 @@ where
         {
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
             crewdeck_types::crash_point("assistant.answer.before-act");
-            let answered = backend.answer_local_merge(*card_id).await;
+            match backend.answer_pull_request(*card_id).await {
+                Ok(PullRequestAnswer::NotPullRequest) => {}
+                Ok(
+                    answer @ (PullRequestAnswer::Refused { .. } | PullRequestAnswer::Held { .. }),
+                ) => pull_request_answer = Some(answer),
+                Ok(answer) if has_note => pull_request_answer = Some(answer),
+                Ok(_) => {
+                    if let Err(error) = inbox.acknowledge(message.id).await {
+                        return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                    }
+                    continue;
+                }
+                Err(
+                    crewdeck_mcp::AssistantToolError::Refused(reason)
+                    | crewdeck_mcp::AssistantToolError::Internal(reason),
+                ) => pull_request_answer = Some(PullRequestAnswer::Refused { reason }),
+            }
+            let answered = if pull_request_answer.is_some() {
+                Ok(LocalMergeAnswer::NotLocal)
+            } else {
+                backend.answer_local_merge(*card_id).await
+            };
             overtaken_tasks = backend.tasks_overtaken_by(*card_id).await;
             match answered {
                 Ok(answer) => {
@@ -691,6 +729,7 @@ where
         context.redelivered = redelivered;
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
+        context.pull_request_answer = pull_request_answer;
         context.overtaken_tasks = overtaken_tasks;
         context.cloud_reload_answer = cloud_reload_answer;
         match &message.body {
@@ -1197,6 +1236,7 @@ async fn gather_context(
             local_merge_refusal,
             local_merge_failure: None,
             local_merge_outcome: None,
+            pull_request_answer: None,
             overtaken_tasks: Vec::new(),
             cloud_reload_answer: None,
             prior_tasks,
