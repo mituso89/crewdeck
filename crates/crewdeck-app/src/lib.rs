@@ -1300,33 +1300,35 @@ fn end_work(app: &AppHandle) {
     if let Some(quit) = app.try_state::<AssistantQuit>() {
         quit.0.send_replace(true);
     }
-    tauri::async_runtime::block_on(async {
-        if let Some(state) = app.try_state::<AppState>() {
-            state.checks.stop().await;
+    tauri::async_runtime::block_on(end_agents(app));
+}
+
+async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.checks.stop().await;
+    }
+    if let Some(startups) = app.try_state::<StartupTaskSlot>()
+        && let Some(startup) = startups.0.lock().await.take()
+    {
+        let _ = startup.quit.send(());
+        if let Err(error) = startup.task.await {
+            eprintln!("crewdeck: startup stopped with an error: {error}");
         }
-        if let Some(startups) = app.try_state::<StartupTaskSlot>()
-            && let Some(startup) = startups.0.lock().await.take()
-        {
-            let _ = startup.quit.send(());
-            if let Err(error) = startup.task.await {
-                eprintln!("crewdeck: startup stopped with an error: {error}");
-            }
-        }
-        if let Some(timers) = app.try_state::<TimerSlot>()
-            && let Some(driver) = timers.0.lock().await.take()
-            && let Err(error) = driver.shutdown().await
-        {
-            eprintln!("crewdeck: the timer driver stopped with an error: {error}");
-        }
-        if let Some(seats) = app.try_state::<SeatSlot>()
-            && let Some(seat) = seats.0.lock().await.take()
-        {
-            seat.shutdown().await;
-        }
-        if let Some(state) = app.try_state::<AppState>() {
-            state.store.close().await;
-        }
-    });
+    }
+    if let Some(timers) = app.try_state::<TimerSlot>()
+        && let Some(driver) = timers.0.lock().await.take()
+        && let Err(error) = driver.shutdown().await
+    {
+        eprintln!("crewdeck: the timer driver stopped with an error: {error}");
+    }
+    if let Some(seats) = app.try_state::<SeatSlot>()
+        && let Some(seat) = seats.0.lock().await.take()
+    {
+        seat.shutdown().await;
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.store.close().await;
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1865,5 +1867,202 @@ mod tests {
                 .map(|_| ())
         })
         .await;
+    }
+
+    fn git(folder: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .args(["-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn partial_clone_with_a_missing_file(dir: &Path, base: &str) -> PathBuf {
+        let source = dir.join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q", "-b", "main"]);
+        std::fs::write(source.join("here.txt"), "here\n").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-q", "-m", "first"]);
+        git(&source, &["switch", "-q", "-c", "next"]);
+        std::fs::write(source.join("missing.txt"), "missing\n").unwrap();
+        git(&source, &["add", "."]);
+        git(&source, &["commit", "-q", "-m", "second"]);
+        git(&source, &["switch", "-q", "main"]);
+        git(dir, &["clone", "-q", "--bare", "source", "origin.git"]);
+        for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
+            git(&dir.join("origin.git"), &["config", key, "true"]);
+        }
+        let options = ["clone", "-q", "--no-local", "--filter=blob:none"];
+        git(dir, &[&options[..], &["origin.git", "project"]].concat());
+        let repo = dir.join("project");
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        git(&repo, &["branch", "-q", base, "origin/next"]);
+        repo
+    }
+
+    fn lasting_turn(steps: &[serde_json::Value]) -> serde_json::Value {
+        let sleep = serde_json::json!({"type":"sleepMs","ms":600_000});
+        let steps = [steps, &[sleep]].concat();
+        serde_json::json!([{
+            "steps": steps,
+            "response": {"stopReason":"end_turn","usage":null}
+        }])
+    }
+
+    async fn seat_with_scripts(
+        store: &Arc<Store>,
+        dir: &Path,
+        run: &str,
+        assistant: &serde_json::Value,
+    ) -> AssistantSeat {
+        let agent = |name: &str, turns| {
+            let folder = dir.join(run).join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let profile = scripted(AgentProfile::devin(), &folder, "swe-2-1-medium", turns);
+            let script = folder.join("devin.json");
+            let written = std::fs::read_to_string(&script).unwrap();
+            std::fs::write(&script, written.replace("devin-session", run)).unwrap();
+            profile
+        };
+        let profiles = AgentProfiles {
+            devin_assistant: agent("assistant", assistant),
+            claude_assistant: AgentProfile::claude(),
+            claude_program: fake_agent::fake_agent_path(),
+            crew: vec![agent("crew", &lasting_turn(&[]))],
+        };
+        let seat = start_assistant(
+            Arc::clone(store),
+            &dir.join("data"),
+            profiles.assistant_runtime(AgentKind::Devin),
+            profiles.crew_runtimes(),
+        )
+        .await;
+        assert_eq!(seat.down_reason(), None);
+        seat
+    }
+
+    async fn wait_until(what: &str, mut check: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while !check() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    fn working(store: &Store, task: TaskId) -> bool {
+        let sessions = store.reader().unwrap().sessions(task).unwrap();
+        sessions
+            .iter()
+            .any(|session| session.state == crewdeck_types::SessionState::Active)
+    }
+
+    async fn install_an_update_during_a_file_fetch(base: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = partial_clone_with_a_missing_file(dir.path(), base);
+        let origin = git(&repo, &["config", "remote.origin.url"]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("git://{}/project.git", listener.local_addr().unwrap());
+        git(&repo, &["config", "remote.origin.url", &silent]);
+        let database = dir.path().join("crewdeck.db");
+        let state = AppState::open_with_parts(
+            &database,
+            Arc::new(MemorySecretStore::default()),
+            HashMap::new(),
+            dir.path().to_path_buf(),
+        )
+        .unwrap();
+        let store = Arc::clone(&state.store);
+        let project = store
+            .writer()
+            .create_project("demo", repo.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let start = |title: &str, base: &str| {
+            [
+                serde_json::json!({"type":"mcpCall","tool":"create_task","saveAs":title,
+                    "arguments":{"title":title,"brief":title}}),
+                serde_json::json!({"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                    "taskId":format!("{{{{{title}.task.id}}}}"),"prompt":title,"base":base}}),
+            ]
+        };
+        let steps = [start("working", "main"), start("fetching", base)].concat();
+        let seat = seat_with_scripts(&store, dir.path(), "before", &lasting_turn(&steps)).await;
+        crewdeck_core::submit_text(
+            &store,
+            SubmitText {
+                project_id: project.id,
+                text: "do both".to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        let accepted = tokio::task::spawn_blocking(move || listener.accept());
+        let (mut fetch, _) = tokio::time::timeout(Duration::from_secs(60), accepted)
+            .await
+            .expect("the file fetch starts")
+            .unwrap()
+            .unwrap();
+        let tasks = store.reader().unwrap().tasks(project.id).unwrap();
+        let task = |title: &str| tasks.iter().find(|task| task.title == title).unwrap().id;
+        let (working_task, fetching_task) = (task("working"), task("fetching"));
+        assert!(working(&store, working_task));
+        assert!(!working(&store, fetching_task));
+
+        let app = tauri::test::mock_app();
+        app.manage(state);
+        app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
+        tokio::time::timeout(Duration::from_secs(30), end_agents(app.handle()))
+            .await
+            .expect("the update does not wait for the file fetch");
+
+        if cfg!(unix) {
+            fetch
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            std::io::copy(&mut fetch, &mut std::io::sink()).expect("the file fetch ended");
+        }
+        drop(app);
+        drop(store);
+
+        git(&repo, &["config", "remote.origin.url", &origin]);
+        let store = Arc::new(Store::open(&database).unwrap());
+        let again = [start("fetching", base)[1].clone()];
+        let mut again = lasting_turn(&again);
+        again[0]["steps"][0]["arguments"]["taskId"] = serde_json::json!(fetching_task);
+        let seat = seat_with_scripts(&store, dir.path(), "after", &again).await;
+
+        let crew_log = dir.path().join("after/crew/devin.jsonl");
+        wait_until("the working task goes on", || {
+            let log = std::fs::read_to_string(&crew_log).unwrap_or_default();
+            log.contains("\"session/load\"") && working(&store, working_task)
+        })
+        .await;
+        wait_until("the waiting task starts", || working(&store, fetching_task)).await;
+        let sessions = store.reader().unwrap().sessions(fetching_task).unwrap();
+        let folder = PathBuf::from(sessions[0].worktree_path.as_ref().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("missing.txt")).unwrap(),
+            "missing\n"
+        );
+        seat.shutdown().await;
+        store.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn installing_an_update_ends_a_file_fetch_and_the_tasks_go_on_after_the_restart() {
+        install_an_update_during_a_file_fetch("next").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn installing_an_update_ends_a_fetch_for_another_tasks_branch() {
+        install_an_update_during_a_file_fetch(&format!("crewdeck/task/{}", TaskId::new())).await;
     }
 }
