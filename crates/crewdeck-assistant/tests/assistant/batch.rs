@@ -151,12 +151,12 @@ impl Shelf {
             .expect("close session");
     }
 
-    fn signal(&self) -> PathBuf {
-        self.fixture.dir.path().join("go-on")
+    fn signal(&self, name: &str) -> PathBuf {
+        self.fixture.dir.path().join(name)
     }
 
-    fn give_signal(&self) {
-        std::fs::write(self.signal(), "").expect("signal");
+    fn give_signal(&self, name: &str) {
+        std::fs::write(self.signal(name), "").expect("signal");
     }
 
     fn script(&self, turns: &[Value]) {
@@ -254,9 +254,9 @@ fn settle(outcome: &str, tasks: &[&Finished]) -> Value {
     json!({"steps":steps,"response":{"stopReason":"end_turn","usage":null}})
 }
 
-fn after_signal(shelf: &Shelf, mut turn: Value) -> Value {
+fn after_signal(shelf: &Shelf, name: &str, mut turn: Value) -> Value {
     let steps = turn["steps"].as_array_mut().expect("steps");
-    steps.insert(0, json!({"type":"waitForFile","path":shelf.signal()}));
+    steps.insert(0, json!({"type":"waitForFile","path":shelf.signal(name)}));
     turn
 }
 
@@ -859,7 +859,7 @@ async fn an_answered_shared_card_lands_although_another_task_became_ready_first(
     let three = shelf.finished("Add three", "three.txt", "three\n").await;
     shelf.script(&[
         settle("done", &[&one, &two]),
-        after_signal(&shelf, settle("done", &[&three])),
+        after_signal(&shelf, "go-on", settle("done", &[&three])),
     ]);
     let (assistant, crew) = shelf.fixture.start().await;
     shelf.fixture.post_user("settle them").await;
@@ -868,7 +868,7 @@ async fn an_answered_shared_card_lands_although_another_task_became_ready_first(
     wait_for_prompt(&shelf.fixture, "settle the third").await;
     answer(&shelf.fixture, &card, "land").await;
     assert_eq!(settle_results(&shelf.fixture).len(), 2);
-    shelf.give_signal();
+    shelf.give_signal("go-on");
 
     shelf.wait_for_done(&[&one, &two]).await;
     shelf.fixture.wait_for_assistant_empty().await;
@@ -893,6 +893,7 @@ async fn a_shared_land_after_the_first_task_was_discarded_is_refused_with_its_re
         settle("done", &[&one, &two, &three]),
         after_signal(
             &shelf,
+            "go-on",
             json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}}),
         ),
     ]);
@@ -914,7 +915,7 @@ async fn a_shared_land_after_the_first_task_was_discarded_is_refused_with_its_re
     wait_for_prompt(&shelf.fixture, "think for a while").await;
     answer(&shelf.fixture, &single, "discard").await;
     answer(&shelf.fixture, &card, "land").await;
-    shelf.give_signal();
+    shelf.give_signal("go-on");
 
     let note = shelf
         .wait_for_note(one.id, "Could not land 3 tasks together")
@@ -955,6 +956,7 @@ async fn a_change_to_a_left_out_task_keeps_the_running_combined_review() {
         "opus",
         &json!([after_signal(
             &shelf,
+            "go-on",
             reviewer_turn("looksGood", "they fit", &json!([]))
         )]),
         &[BUILDER, "opus"],
@@ -969,7 +971,7 @@ async fn a_change_to_a_left_out_task_keeps_the_running_combined_review() {
     )
     .await;
     assert!(shelf.batch_cards().is_empty());
-    shelf.give_signal();
+    shelf.give_signal("go-on");
 
     let card = shelf.wait_for_batch_card().await;
     assert!(
@@ -1002,7 +1004,7 @@ async fn discard_first_then_land_together(settle_the_discarded_one: bool) {
     let settled = if settle_the_discarded_one { &two } else { &one };
     shelf.script(&[
         settle("done", &[&one, &two, &three]),
-        after_signal(&shelf, settle("done", &[settled])),
+        after_signal(&shelf, "go-on", settle("done", &[settled])),
     ]);
     let (assistant, crew) = shelf.fixture.start().await;
     shelf.fixture.post_user("settle them").await;
@@ -1021,7 +1023,7 @@ async fn discard_first_then_land_together(settle_the_discarded_one: bool) {
     wait_for_prompt(&shelf.fixture, "settle one again").await;
     answer(&shelf.fixture, &shelf.single_card(two.id), "discard").await;
     answer(&shelf.fixture, &card, "land").await;
-    shelf.give_signal();
+    shelf.give_signal("go-on");
 
     let note = shelf
         .wait_for_note(one.id, "Could not land 3 tasks together")
@@ -1095,4 +1097,126 @@ async fn an_oldest_task_that_fits_with_no_other_is_left_out_and_the_others_land(
     shelf.fixture.wait_for_assistant_empty().await;
     assert_eq!(task(&shelf.fixture, oldest.id).state, TaskState::Waiting);
     shelf.fixture.stop(assistant, crew).await;
+}
+
+struct LateDiscard {
+    shelf: Shelf,
+    one: Finished,
+    two: Finished,
+    stray: PathBuf,
+}
+
+impl LateDiscard {
+    async fn new() -> Self {
+        let (shelf, one, two) = quick_pair().await;
+        let stray = two.worktree.join("stray.txt");
+        let hooks = shelf.repo.join(".git").join("hooks");
+        std::fs::create_dir_all(&hooks).expect("hooks folder");
+        let hook = hooks.join("post-merge");
+        std::fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\necho stray > '{}'\n",
+                stray.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .expect("hook");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+                .expect("hook mode");
+        }
+        Self {
+            shelf,
+            one,
+            two,
+            stray,
+        }
+    }
+
+    async fn run(self, after_the_failure: Value, settles_before_the_file_is_gone: usize) {
+        let Self {
+            shelf,
+            one,
+            two,
+            stray,
+        } = self;
+        shelf.script(&[
+            settle("done", &[&one, &two]),
+            after_signal(
+                &shelf,
+                "pressed",
+                json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}}),
+            ),
+            after_the_failure,
+        ]);
+        let (assistant, crew) = shelf.fixture.start().await;
+        shelf.fixture.post_user("settle them").await;
+        let card = shelf.wait_for_batch_card().await;
+        shelf.fixture.post_user("think for a while").await;
+        wait_for_prompt(&shelf.fixture, "think for a while").await;
+        answer(&shelf.fixture, &card, "land").await;
+        answer(&shelf.fixture, &shelf.single_card(two.id), "discard").await;
+        shelf.give_signal("pressed");
+
+        let told = wait_for_prompt(&shelf.fixture, "crewdeck could not finish it").await;
+        assert!(
+            told.contains(&format!("{}: worktree for task", two.key)),
+            "{told}"
+        );
+        let settles = 2 + settles_before_the_file_is_gone;
+        wait_until(
+            || settle_results(&shelf.fixture).len() == settles,
+            "the settles before the file is gone",
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(&stray).expect("stray file").trim(),
+            "stray"
+        );
+        assert_eq!(task(&shelf.fixture, two.id).state, TaskState::Waiting);
+        std::fs::remove_file(&stray).expect("remove stray file");
+        shelf.give_signal("cleaned");
+
+        shelf.wait_for_done(&[&one, &two]).await;
+        shelf.fixture.wait_for_assistant_empty().await;
+        assert_eq!(
+            merged_with(&shelf.fixture, two.id),
+            [(card.id, two.head.clone())]
+        );
+        assert!(
+            !events(&shelf.fixture, two.id)
+                .iter()
+                .any(|event| matches!(event.kind, TaskEventKind::LocalDiscarded { .. }))
+        );
+        shelf.wait_for_note(two.id, "Merged: ").await;
+        assert!(!two.worktree.exists());
+        run_git(
+            &shelf.repo,
+            &["merge-base", "--is-ancestor", &two.head, "main"],
+        );
+        shelf.fixture.stop(assistant, crew).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_discard_finishes_a_landed_task_whose_clean_up_failed_as_merged() {
+    let late = LateDiscard::new().await;
+    let wait = after_signal(
+        &late.shelf,
+        "cleaned",
+        json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}}),
+    );
+    late.run(wait, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settling_a_landed_task_with_a_late_discard_never_discards_it() {
+    let late = LateDiscard::new().await;
+    let mut turn = after_signal(&late.shelf, "cleaned", settle("done", &[&late.two]));
+    let steps = turn["steps"].as_array_mut().expect("steps");
+    let settle_again = steps[1].clone();
+    steps.insert(0, settle_again);
+    late.run(turn, 1).await;
 }

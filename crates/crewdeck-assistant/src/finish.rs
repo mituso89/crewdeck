@@ -419,10 +419,12 @@ where
                 "local merge card {card_id} has not been answered"
             )));
         };
-        if is_finished(state.task.state)
-            && !has_local_merged(&state.events, card_id)
+        if !has_local_merged(&state.events, card_id)
             && latest_local_merged_head(&state.events).as_deref() == Some(record.head.as_str())
         {
+            if !is_finished(state.task.state) {
+                self.finish_landed(&state, &record.head).await?;
+            }
             return Ok(LocalMergeAnswer::Landed);
         }
         match answer {
@@ -553,8 +555,18 @@ where
         }
         self.refresh_overtaken_cards(&state.task, &record.base)
             .await?;
+        self.finish_landed(&state, &record.head).await?;
+        Ok(LocalMergeAnswer::Landed)
+    }
+
+    async fn finish_landed(
+        &self,
+        state: &LocalState,
+        head: &str,
+    ) -> Result<(), AssistantToolError> {
         self.close_crew(&state.sessions).await?;
-        git.discard_task(state.task.id, &record.head, DiscardUncommitted::No)
+        self.git(&state.project)
+            .discard_task(state.task.id, head, DiscardUncommitted::No)
             .await
             .map_err(|error| {
                 AssistantToolError::Internal(format!(
@@ -562,8 +574,7 @@ where
                     error_chain(&error)
                 ))
             })?;
-        self.settle_land(state.task.id).await?;
-        Ok(LocalMergeAnswer::Landed)
+        self.settle_land(state.task.id).await
     }
 
     async fn refresh_overtaken_cards(
