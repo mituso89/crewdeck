@@ -936,7 +936,7 @@ Without `--data-dir`, these commands use the normal desktop data folder.
 `crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
 The setting commands need a running `crewdeck-cli run` core on that same data folder.
 They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
-`crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
+`builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
 See [the CLI guide](cli.md) for the full process model.
