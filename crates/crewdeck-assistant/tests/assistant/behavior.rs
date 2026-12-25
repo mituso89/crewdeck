@@ -625,11 +625,7 @@ async fn a_permission_card_round_trips_from_the_crew_through_the_assistant_and_u
             return false;
         }
         !fixture
-            .store
-            .reader()
-            .expect("reader")
-            .open_decisions(fixture_tasks[0].id)
-            .expect("open decisions")
+            .read(|reader| reader.open_decisions(fixture_tasks[0].id))
             .is_empty()
     })
     .await;

@@ -149,14 +149,10 @@ pub(crate) fn install_crew_script(
 }
 
 async fn wait_for_task_state(fixture: &Fixture, task_id: TaskId, state: TaskState) {
-    let store = std::sync::Arc::clone(&fixture.store);
-    tokio::time::timeout(WAIT, async move {
+    tokio::time::timeout(WAIT, async {
         loop {
-            let current = store
-                .reader()
-                .expect("reader")
-                .task(task_id)
-                .expect("task")
+            let current = fixture
+                .read(|reader| reader.task(task_id))
                 .expect("task row")
                 .state;
             if current == state {
@@ -174,14 +170,10 @@ async fn land_local_merge(fixture: &Fixture, task_id: TaskId) {
 }
 
 async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: usize) {
-    let store = std::sync::Arc::clone(&fixture.store);
-    let card_id = tokio::time::timeout(WAIT, async move {
+    let card_id = tokio::time::timeout(WAIT, async {
         loop {
-            let cards = store
-                .reader()
-                .expect("reader")
-                .events(task_id)
-                .expect("events")
+            let cards = fixture
+                .read(|reader| reader.events(task_id))
                 .iter()
                 .filter_map(|event| match event.kind {
                     TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(card_id),
@@ -206,14 +198,10 @@ async fn land_local_merge_card_count(fixture: &Fixture, task_id: TaskId, count: 
 }
 
 pub(crate) async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) {
-    let store = std::sync::Arc::clone(&fixture.store);
-    tokio::time::timeout(WAIT, async move {
+    tokio::time::timeout(WAIT, async {
         loop {
-            let requested = store
-                .reader()
-                .expect("reader")
-                .events(task_id)
-                .expect("events")
+            let requested = fixture
+                .read(|reader| reader.events(task_id))
                 .iter()
                 .any(|event| matches!(event.kind, TaskEventKind::ReviewRequested { .. }));
             if requested {
@@ -227,12 +215,7 @@ pub(crate) async fn wait_for_review_request(fixture: &Fixture, task_id: TaskId) 
 }
 
 fn task_events(fixture: &Fixture, task_id: TaskId) -> Vec<crewdeck_types::TaskEvent> {
-    fixture
-        .store
-        .reader()
-        .expect("reader")
-        .events(task_id)
-        .expect("events")
+    fixture.read(|reader| reader.events(task_id))
 }
 
 fn review_events(fixture: &Fixture, task_id: TaskId) -> Vec<crewdeck_types::Review> {
@@ -1523,14 +1506,10 @@ async fn a_builder_commit_after_the_merge_card_gets_a_fresh_review_before_done()
     );
     let new_head = git_output(&builder_worktree, &["rev-parse", "HEAD"]);
 
-    let store = std::sync::Arc::clone(&fixture.store);
-    let first_card = tokio::time::timeout(WAIT, async move {
+    let first_card = tokio::time::timeout(WAIT, async {
         loop {
-            if let Some(card_id) = store
-                .reader()
-                .expect("reader")
-                .events(task.id)
-                .expect("events")
+            if let Some(card_id) = fixture
+                .read(|reader| reader.events(task.id))
                 .iter()
                 .find_map(|event| match event.kind {
                     TaskEventKind::LocalMergeCardPosted { card_id, .. } => Some(card_id),

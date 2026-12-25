@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor};
 use crewdeck_mcp::McpServer;
-use crewdeck_store::Store;
+use crewdeck_store::{Reader, Store};
 use crewdeck_types::{AgentKind, InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -16,6 +16,7 @@ pub const TEST_START_MS: i64 = 10_000;
 pub const WAIT: Duration = Duration::from_secs(60);
 
 pub struct Fixture {
+    reader: Mutex<Reader>,
     pub dir: TempDir,
     pub assistant_log: PathBuf,
     pub crew_log: PathBuf,
@@ -48,6 +49,7 @@ impl Fixture {
             Store::open_with_clock(dir.path().join("crewdeck.db"), Arc::new(clock.clone()))
                 .expect("store"),
         );
+        let reader = Mutex::new(store.reader().expect("reader"));
         let project = store
             .writer()
             .create_project("demo", repo.to_string_lossy().into_owned())
@@ -55,6 +57,7 @@ impl Fixture {
             .expect("project");
         let mcp = Arc::new(McpServer::start(Arc::clone(&store)).await.expect("mcp"));
         Self {
+            reader,
             dir,
             assistant_log,
             crew_log,
@@ -185,28 +188,21 @@ impl Fixture {
             .expect("post user message")
     }
 
+    pub fn read<T>(&self, query: impl FnOnce(&Reader) -> crewdeck_store::Result<T>) -> T {
+        let result = query(&self.reader.lock().expect("reader lock"));
+        result.expect("read the store")
+    }
+
     pub fn assistant_messages(&self) -> Vec<InboxMessage> {
-        self.store
-            .reader()
-            .expect("reader")
-            .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
-            .expect("assistant inbox")
+        self.read(|reader| reader.unacknowledged_inbox_messages(&InboxRecipient::Assistant))
     }
 
     pub fn tasks(&self) -> Vec<Task> {
-        self.store
-            .reader()
-            .expect("reader")
-            .tasks(self.project.id)
-            .expect("tasks")
+        self.read(|reader| reader.tasks(self.project.id))
     }
 
     pub fn sessions(&self, task_id: TaskId) -> Vec<crewdeck_types::AgentSession> {
-        self.store
-            .reader()
-            .expect("reader")
-            .sessions(task_id)
-            .expect("sessions")
+        self.read(|reader| reader.sessions(task_id))
     }
 
     pub async fn wait_for_assistant_log(
@@ -226,8 +222,8 @@ impl Fixture {
     pub async fn wait_for_crew_reports(&self, count: usize) {
         let db = self.dir.path().join("crewdeck.db");
         tokio::time::timeout(WAIT, async move {
+            let connection = rusqlite::Connection::open(&db).expect("open db");
             loop {
-                let connection = rusqlite::Connection::open(&db).expect("open db");
                 let found: i64 = connection
                     .query_row(
                         "SELECT COUNT(*) FROM inbox_messages
@@ -248,15 +244,9 @@ impl Fixture {
     }
 
     pub async fn wait_for_assistant_empty(&self) {
-        let store = Arc::clone(&self.store);
-        tokio::time::timeout(WAIT, async move {
+        tokio::time::timeout(WAIT, async {
             loop {
-                let pending = store
-                    .reader()
-                    .expect("reader")
-                    .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
-                    .expect("assistant inbox");
-                if pending.is_empty() {
+                if self.assistant_messages().is_empty() {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(2)).await;
