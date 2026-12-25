@@ -86,7 +86,9 @@ After fixing that cause, send the task again or restart crewdeck.
 crewdeck first looks for each agent program on the `PATH` it inherited when the app started.
 On Linux and macOS, it then starts the user's shell as an interactive login shell and reads its `PATH` when a program is still missing.
 A shell that has not answered after two seconds is ended together with the programs its startup files started, and a quit in that time does the same.
-A startup program that detaches itself can keep running; so can one that the shell puts in a process group of its own, as zsh does when crewdeck was started from a terminal.
+The shell runs in a session of its own, so its startup files cannot use the terminal crewdeck was started from.
+A startup program that detaches itself can keep running; so can one from a startup file that turns on job control itself, for example with `set -m` in `.bash_profile`.
+When the desktop app was started from a terminal, a hanging startup program can also keep running if that terminal is closed, or Ctrl-C is pressed in it, during those two seconds.
 A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
@@ -479,6 +481,48 @@ A schedule therefore still needs the computer to be on and awake at its time; a 
 Cloud workers do not need this computer to be awake for their own work, so they do not keep it awake.
 On Linux this needs systemd's login service, and choosing Suspend yourself can be refused while a crewmate works.
 Inside WSL, crewdeck cannot keep Windows awake: Windows can go to sleep while a crewmate works, and Settings says so under the switch.
+
+## Updating crewdeck
+
+Open Settings > General.
+The `Version and updates` row shows the installed version.
+crewdeck looks for a newer version only when you press `Check for updates`; it never checks, downloads or installs by itself.
+
+When there is a newer version, the row names it and shows `Update and restart`.
+Nothing is downloaded before you press that button.
+crewdeck then:
+
+1. downloads the update over HTTPS,
+2. checks that the file is signed with crewdeck's update key for exactly that version,
+3. puts the new version in place, quits in the normal way and opens again.
+
+Running agents stop with the quit and go on after the restart, as after any other quit; see [What happens after a crash](#what-happens-after-a-crash) for what is kept.
+A review that is running has to start again, and an open permission card expires until the crewmate asks again.
+Finish or answer those first if you do not want to repeat them.
+
+If there is no connection, the download is cut off, the signature is wrong or the disk is full, the row says so and the installed version stays.
+crewdeck accepts an update only over HTTPS and only with crewdeck's signature, and neither check can be turned off.
+It never updates to an older version.
+
+### Which installs can update themselves
+
+| Install | In-app update |
+| --- | --- |
+| Linux AppImage | Yes. The `.AppImage` file is replaced where it is, under the same file name, so its folder must be writable for you. |
+| Windows installer | Yes. crewdeck closes, the installer runs with a progress bar, and crewdeck opens again. |
+| macOS app | Yes, when crewdeck is in a folder that can be changed, such as Applications. Opened straight from the `.dmg`, it cannot update. |
+| Debian package | No. The row says so and shows no button. Download the new `.deb` and install it with `apt`. |
+| Unpacked AppImage, or a program that does not come from one of these packages, such as a plain `cargo build` | No. The row says so and shows no button. |
+
+crewdeck v0.2.0 has no updater, so the step from v0.2.0 to the next version is a normal download and install.
+
+On macOS, crewdeck is not signed with an Apple developer certificate.
+The update does not need one: it is checked with crewdeck's own update key.
+But macOS cannot tell that the new version is the same app as the old one, so it can ask again for permissions you already gave, such as access to a folder or the keychain.
+It can also ask whether crewdeck may change apps on this Mac.
+If macOS refuses the update or does not open the new version, install the new `.dmg` by hand as described in [the install guide](install.md#macos).
+
+On Windows, stop any running `crewdeck-cli` first, because the installer cannot replace a program that is in use.
 
 ## Cards and how to answer them
 
@@ -1169,7 +1213,7 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   In a partial clone with a sparse checkout, a review needs the network when files outside the checked-out folders are missing.
   If the project also has a Git filter of its own, the same holds for Start again and for starting from another task's branch.
   On Windows, programs that Git started for the fetch can keep running after a quit.
-  If crewdeck does not quit but is ended by the system, crashes, or loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
+  If crewdeck does not quit but is ended by the system or crashes, or on Windows loses the terminal that `crewdeck-cli run` was started in, the fetch can go on until it is done.
   If your target branch itself has missing files, Git fetches them while it makes a new task folder; that fetch has no time limit.
   An SSH key that asks for a passphrase in the terminal gets a message instead of the question, as with crewdeck's other fetches.
   In a partial clone, a quit ends the making of a new task folder at once and removes the folder; a hook of your project that runs at that moment ends too.
@@ -1519,6 +1563,9 @@ A second `crewdeck-cli run` exits with an already-running error.
 - The packages are not signed with a developer certificate yet.
 - The macOS app is ad-hoc signed but not Developer-ID signed or notarized.
 - The Windows installer is unsigned, so SmartScreen can warn.
+- The Debian package cannot update itself from the app; see [Updating crewdeck](#updating-crewdeck).
+- Updating from the app has been tried from start to end on Linux only, with the AppImage and a test release; macOS and Windows have not been tried yet.
+- After an update on macOS, the system can ask again for permissions you already gave, because the app has no Apple developer signature.
 - The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
 - A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.

@@ -4,6 +4,8 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+#[cfg(unix)]
+mod hangup;
 mod processes;
 mod support;
 

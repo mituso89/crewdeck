@@ -540,10 +540,27 @@ export interface Timer {
 
 export type TimerId = string;
 
+export type UpdateBlock = "debianPackage" | "unpackedAppImage" | "notInstalled";
+
 export interface UpdateDirection {
   directionId: DirectionId;
   projectId?: ProjectId | null;
   text: string;
+}
+
+export type UpdateStep =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "upToDate" }
+  | { kind: "available"; version: string }
+  | { kind: "downloading"; version: string; percent?: number | null }
+  | { kind: "installing"; version: string }
+  | { kind: "failed"; message: string };
+
+export interface UpdateView {
+  version: string;
+  block?: UpdateBlock | null;
+  step: UpdateStep;
 }
 
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";

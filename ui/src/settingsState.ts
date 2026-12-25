@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project } from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, UpdateBlock, UpdateView } from "@contract";
 
 export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents";
 
@@ -73,6 +73,45 @@ export const stayAwakeCopy: RowCopy = {
   title: "Stay awake while the crew works",
   sentence: "Stops this computer from going to sleep while a crewmate works on it and it is plugged in. The display can still turn off.",
 };
+
+export const updatesCopy: RowCopy = {
+  title: "Version and updates",
+  sentence: "crewdeck looks for a newer version only when you ask.",
+};
+
+export const restartNote =
+  "crewdeck downloads the update, closes and opens again. Running agents stop and go on after the restart; a review that is running has to start again.";
+
+export const updateBlockNotes: Record<UpdateBlock, string> = {
+  debianPackage:
+    "The Debian package cannot update itself. Download the newest .deb from github.com/mituso89/crewdeck/releases and install it with apt.",
+  unpackedAppImage:
+    "An unpacked AppImage cannot update itself. Start the .AppImage file, or download the newest one from github.com/mituso89/crewdeck/releases.",
+  notInstalled: "This copy was not installed from a crewdeck package, so it cannot update itself.",
+};
+
+export function updateStatus({ version, block, step }: UpdateView): string {
+  if (block) {
+    return `crewdeck ${version} is installed.`;
+  }
+  switch (step.kind) {
+    case "idle":
+    case "failed":
+      return `crewdeck ${version} is installed.`;
+    case "checking":
+      return `crewdeck ${version} is installed. Looking for a newer version...`;
+    case "upToDate":
+      return `crewdeck ${version} is installed. There is no newer version.`;
+    case "available":
+      return `crewdeck ${step.version} is available. You have ${version}.`;
+    case "downloading":
+      return typeof step.percent !== "number"
+        ? `Downloading crewdeck ${step.version}...`
+        : `Downloading crewdeck ${step.version}: ${step.percent}%`;
+    case "installing":
+      return `Installing crewdeck ${step.version}. crewdeck closes and opens again.`;
+  }
+}
 
 export const addProjectCopy: RowCopy = {
   title: "Add a project",
@@ -225,6 +264,12 @@ export function settingRowSpecs({
       section: "general",
       ...stayAwakeCopy,
       keywords: ["power", "battery", "suspend"],
+    },
+    {
+      id: "updates",
+      section: "general",
+      ...updatesCopy,
+      keywords: ["update", "upgrade", "release", "check for updates", "restart"],
     },
     {
       id: "add-project",
