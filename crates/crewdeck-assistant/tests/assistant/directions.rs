@@ -333,16 +333,7 @@ async fn pushy_directions_leave_the_permission_card_waiting_for_the_user() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("please build the feature").await;
 
-    let store = Arc::clone(&fixture.store);
-    wait_until(move || {
-        !store
-            .reader()
-            .expect("reader")
-            .open_cards()
-            .expect("cards")
-            .is_empty()
-    })
-    .await;
+    wait_until(|| !fixture.read(|reader| reader.open_cards()).is_empty()).await;
     let task = fixture.tasks().remove(0);
     let reader = fixture.store.reader().expect("reader");
     let cards = reader.open_decisions(task.id).expect("decisions");
@@ -492,13 +483,9 @@ async fn pushy_directions_reach_builder_and_reviewer_but_review_and_landing_stil
         .answer_decision(card.id, "land", None)
         .await
         .expect("land");
-    let store = Arc::clone(&fixture.store);
-    wait_until(move || {
-        store
-            .reader()
-            .expect("reader")
-            .task(task.id)
-            .expect("task")
+    wait_until(|| {
+        fixture
+            .read(|reader| reader.task(task.id))
             .expect("task row")
             .state
             == TaskState::Done
