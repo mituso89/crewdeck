@@ -1,7 +1,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentSessionId, CardId, Review, ReviewRequest, SessionState, TaskId, TaskState};
+use crate::{
+    AgentSessionId, CardId, MoveStart, MovedHere, Review, ReviewRequest, SessionState, TaskId,
+    TaskState,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +52,7 @@ impl SavedStart {
 pub fn saved_start(events: &[TaskEvent]) -> Option<&SavedStart> {
     events.iter().find_map(|event| match &event.kind {
         TaskEventKind::StartedAgain { saved } => Some(saved),
+        TaskEventKind::MovedHere { moved } => Some(&moved.saved),
         _ => None,
     })
 }
@@ -176,6 +180,19 @@ pub enum TaskEventKind {
     },
     StartedAgain {
         saved: SavedStart,
+    },
+    MoveStarted {
+        start: MoveStart,
+    },
+    MoveStopped {
+        reason: String,
+    },
+    MovedAway {
+        repo: String,
+        kept_ref: String,
+    },
+    MovedHere {
+        moved: MovedHere,
     },
     SessionRecorded {
         session_id: AgentSessionId,

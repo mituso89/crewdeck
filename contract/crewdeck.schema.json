@@ -691,6 +691,21 @@
         }
       ]
     },
+    "FileLeftOut": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "reason"
+      ]
+    },
     "FileNote": {
       "type": "string",
       "enum": [
@@ -1250,6 +1265,331 @@
         "findings"
       ]
     },
+    "MovePreview": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/RepoVisibility"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedAnswer"
+          }
+        },
+        "commits": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unfinished": {
+          "type": "boolean"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedFile"
+          }
+        },
+        "leftOut": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileLeftOut"
+          }
+        },
+        "ignoredFiles": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "repo",
+        "visibility",
+        "reference",
+        "base",
+        "title",
+        "brief",
+        "answers",
+        "commits",
+        "files",
+        "unfinished",
+        "attachments",
+        "leftOut",
+        "ignoredFiles"
+      ]
+    },
+    "MoveStart": {
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "base",
+        "head",
+        "start",
+        "commit"
+      ]
+    },
+    "MoveTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId"
+      ]
+    },
+    "MoveView": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            },
+            "preview": {
+              "$ref": "#/$defs/MovePreview"
+            }
+          },
+          "required": [
+            "kind",
+            "preview"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sent"
+            },
+            "repo": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "repo"
+          ]
+        }
+      ]
+    },
+    "MovedAnswer": {
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "question",
+        "answer"
+      ]
+    },
+    "MovedFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "name",
+        "sizeBytes"
+      ]
+    },
+    "MovedHere": {
+      "type": "object",
+      "properties": {
+        "saved": {
+          "$ref": "#/$defs/SavedStart"
+        },
+        "key": {
+          "type": "string"
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedAnswer"
+          }
+        }
+      },
+      "required": [
+        "saved",
+        "key",
+        "answers"
+      ]
+    },
+    "MovedTask": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "sentAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "brief": {
+          "type": "string"
+        },
+        "report": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedAnswer"
+          }
+        },
+        "unfinished": {
+          "type": "boolean"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedFile"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "repo",
+        "base",
+        "sentAtMs",
+        "key",
+        "title",
+        "brief",
+        "answers",
+        "unfinished",
+        "attachments"
+      ]
+    },
+    "MovedTasks": {
+      "type": "object",
+      "properties": {
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedTask"
+          }
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MovedTasksProblem"
+          }
+        }
+      },
+      "required": [
+        "tasks",
+        "problems"
+      ]
+    },
+    "MovedTasksProblem": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "message"
+      ]
+    },
     "NewAttachment": {
       "type": "object",
       "properties": {
@@ -1290,6 +1630,21 @@
           ]
         }
       }
+    },
+    "OpenMovedTask": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "id": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "projectId",
+        "id"
+      ]
     },
     "PictureSupport": {
       "oneOf": [
@@ -1458,6 +1813,15 @@
       },
       "required": [
         "projectId"
+      ]
+    },
+    "RepoVisibility": {
+      "type": "string",
+      "enum": [
+        "public",
+        "private",
+        "internal",
+        "unknown"
       ]
     },
     "Review": {
@@ -2657,6 +3021,74 @@
           "required": [
             "type",
             "saved"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "moveStarted"
+            },
+            "start": {
+              "$ref": "#/$defs/MoveStart"
+            }
+          },
+          "required": [
+            "type",
+            "start"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "moveStopped"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "movedAway"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "keptRef": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "repo",
+            "keptRef"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "movedHere"
+            },
+            "moved": {
+              "$ref": "#/$defs/MovedHere"
+            }
+          },
+          "required": [
+            "type",
+            "moved"
           ]
         },
         {

@@ -213,6 +213,7 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
         StoreError::AlreadyExists(_) => "already exists",
         StoreError::ProjectHasOpenTasks(_) => "project has open tasks",
         StoreError::ProjectAlreadyAdded(_) => "project already added",
+        StoreError::TaskMoving(_) => "task moving",
         StoreError::Corrupt(_) => "corrupt",
         StoreError::Spawn(_) => "spawn",
         StoreError::Closed => "closed",

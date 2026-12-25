@@ -8,13 +8,13 @@ use crewdeck_types::{
     AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
     AllowAndRemember, AnswerCard, AttachmentContent, Card, ClipboardPicture, CommandError,
     Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage, KeyBinding,
-    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, NotificationsChanged,
-    PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject, Schedule,
-    SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings, SetProjectAgent,
-    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
-    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer,
-    UpdateDirection, UpdateView,
+    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveTask, MoveView,
+    MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project, ProjectCommand,
+    RememberedCommand, RemoveProject, Schedule, SetAppSwitch, SetAssistantAgent, SetFinishMode,
+    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
+    TaskStartedAgain, Timer, UpdateDirection, UpdateView,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -99,6 +99,10 @@ fn schema_document() -> Value {
     generator.subschema_for::<TaskRecord>();
     generator.subschema_for::<SteerTask>();
     generator.subschema_for::<TaskStartedAgain>();
+    generator.subschema_for::<MoveView>();
+    generator.subschema_for::<MoveTask>();
+    generator.subschema_for::<MovedTasks>();
+    generator.subschema_for::<OpenMovedTask>();
     generator.subschema_for::<StartupView>();
     generator.subschema_for::<StoreChanged>();
     generator.subschema_for::<NotificationsChanged>();
