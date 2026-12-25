@@ -26,6 +26,7 @@ dirs.workspace = true
 crewdeck-store.workspace = true
 glob.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 toml.workspace = true
 
 [lints]

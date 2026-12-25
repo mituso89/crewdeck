@@ -279,7 +279,13 @@ async fn cached_login_shell_path() -> Option<OsString> {
             .unwrap_or_else(default_login_shell);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let inherited = std::env::var_os("PATH");
-        read_login_shell_path(&shell, home.as_deref(), inherited.as_deref()).await
+        read_login_shell_path(
+            &shell,
+            home.as_deref(),
+            inherited.as_deref(),
+            LOGIN_SHELL_TIMEOUT,
+        )
+        .await
     })
     .await
 }
@@ -316,6 +322,7 @@ async fn read_login_shell_path(
     shell: &Path,
     home: Option<&Path>,
     inherited: Option<&OsStr>,
+    limit: Duration,
 ) -> Option<OsString> {
     let mut command = tokio::process::Command::new(shell);
     command.arg("-lic").arg(format!(
@@ -327,7 +334,7 @@ async fn read_login_shell_path(
     if let Some(inherited) = inherited {
         command.env("PATH", inherited);
     }
-    let output = tokio::time::timeout(LOGIN_SHELL_TIMEOUT, session_output(command))
+    let output = tokio::time::timeout(limit, session_output(command))
         .await
         .ok()?
         .ok()?;
@@ -347,6 +354,9 @@ mod tests {
     #[cfg(windows)]
     use super::search_path;
     use super::{launch_path, resolve_programs_from};
+
+    #[cfg(unix)]
+    const START_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
     #[cfg(unix)]
     fn write_executable(path: &Path) {
@@ -632,10 +642,14 @@ mod tests {
         .expect("profile");
         let inherited = OsString::from("/usr/bin:/bin");
 
-        let path =
-            super::read_login_shell_path(Path::new("/bin/sh"), Some(home.path()), Some(&inherited))
-                .await
-                .expect("login shell path");
+        let path = super::read_login_shell_path(
+            Path::new("/bin/sh"),
+            Some(home.path()),
+            Some(&inherited),
+            START_LIMIT,
+        )
+        .await
+        .expect("login shell path");
 
         assert!(std::env::split_paths(&path).any(|dir| dir == bin));
     }
@@ -656,10 +670,14 @@ mod tests {
         .expect("profile");
         let inherited = OsString::from("/usr/bin:/bin");
 
-        let path =
-            super::read_login_shell_path(Path::new("/bin/sh"), Some(home.path()), Some(&inherited))
-                .await
-                .expect("login shell path");
+        let path = super::read_login_shell_path(
+            Path::new("/bin/sh"),
+            Some(home.path()),
+            Some(&inherited),
+            START_LIMIT,
+        )
+        .await
+        .expect("login shell path");
         let entries = std::env::split_paths(&path).collect::<Vec<_>>();
 
         assert!(entries.contains(&bin), "{entries:?}");
@@ -689,9 +707,10 @@ mod tests {
         );
         let inherited = OsString::from("/usr/bin:/bin");
 
-        let path = super::read_login_shell_path(&shell, Some(home.path()), Some(&inherited))
-            .await
-            .expect("login shell path");
+        let path =
+            super::read_login_shell_path(&shell, Some(home.path()), Some(&inherited), START_LIMIT)
+                .await
+                .expect("login shell path");
 
         assert!(
             std::env::split_paths(&path).any(|dir| dir == interactive_bin),
@@ -756,6 +775,26 @@ mod tests {
         [("/bin/bash", ".bash_profile"), ("/bin/zsh", ".zshrc")];
 
     #[cfg(unix)]
+    async fn run_past_the_limit(
+        probe: impl Future<Output = Option<OsString>>,
+        pid_file: &Path,
+    ) -> (Option<OsString>, String) {
+        let started = async {
+            let pid = tokio::time::timeout(
+                START_LIMIT,
+                crate::group_output::tests::child_pid(pid_file),
+            )
+            .await
+            .expect("the shell starts its program");
+            tokio::time::pause();
+            pid
+        };
+        let result = tokio::join!(probe, started);
+        tokio::time::resume();
+        result
+    }
+
+    #[cfg(unix)]
     async fn assert_hanging_startup_leaves_nothing(quit: bool) {
         use crate::group_output::tests::{assert_ends, child_pid};
 
@@ -769,21 +808,26 @@ mod tests {
             .expect("startup file");
             let inherited = OsString::from("/usr/bin:/bin");
             let probe = || {
-                super::read_login_shell_path(Path::new(shell), Some(home.path()), Some(&inherited))
+                super::read_login_shell_path(
+                    Path::new(shell),
+                    Some(home.path()),
+                    Some(&inherited),
+                    START_LIMIT,
+                )
             };
 
-            if quit {
+            let pid = if quit {
                 tokio::select! {
                     path = probe() => panic!("{shell} must hang: {path:?}"),
-                    _ = child_pid(&file) => {}
+                    pid = child_pid(&file) => pid,
                 }
             } else {
-                assert_eq!(probe().await, None, "{shell}");
-            }
+                let (path, pid) = run_past_the_limit(probe(), &file).await;
+                assert_eq!(path, None, "{shell}");
+                pid
+            };
 
-            let pid = std::fs::read_to_string(&file)
-                .unwrap_or_else(|error| panic!("{shell} did not start its child: {error}"));
-            assert_ends(pid.trim()).await;
+            assert_ends(&pid).await;
         }
     }
 
@@ -834,7 +878,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_probe_timeout_leaves_the_callers_own_group_running() {
-        use crate::group_output::tests::{assert_ends, child_pid};
+        use crate::group_output::tests::assert_ends;
 
         if std::env::var_os(IN_SESSION).is_none() {
             return run_with_terminal(
@@ -849,10 +893,14 @@ mod tests {
             .spawn()
             .expect("start a neighbour in the same group");
 
-        let path = super::read_login_shell_path(&shell, Some(home.path()), None).await;
+        let (path, pid) = run_past_the_limit(
+            super::read_login_shell_path(&shell, Some(home.path()), None, START_LIMIT),
+            &home.path().join("shell"),
+        )
+        .await;
 
         assert_eq!(path, None);
-        assert_ends(&child_pid(&home.path().join("shell")).await).await;
+        assert_ends(&pid).await;
         let ended = neighbour.try_wait().expect("neighbour state");
         neighbour.kill().expect("stop the neighbour");
         neighbour.wait().expect("reap the neighbour");
@@ -875,9 +923,14 @@ mod tests {
             )
             .expect("startup file");
 
-            let path = super::read_login_shell_path(Path::new(shell), Some(home.path()), None)
-                .await
-                .unwrap_or_else(|| panic!("{shell} gave no path"));
+            let path = super::read_login_shell_path(
+                Path::new(shell),
+                Some(home.path()),
+                None,
+                START_LIMIT,
+            )
+            .await
+            .unwrap_or_else(|| panic!("{shell} gave no path"));
 
             assert!(
                 std::env::split_paths(&path).any(|dir| dir == Path::new("/login-bin")),
