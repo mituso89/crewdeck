@@ -88,7 +88,7 @@ const preview: MovePreview = {
   brief: "Sync must survive sleep.",
   report: "Half of it works",
   answers: [{ question: "Which store?", answer: "SQLite", note: "keep it small" }],
-  commits: ["fix(sync): wake up"],
+  commits: ["fix(sync): wake up\n\nTested on two laptops."],
   files: ["src/sync.rs"],
   unfinished: true,
   attachments: [{ name: "notes.txt", sizeBytes: 1200 }],
@@ -164,7 +164,7 @@ beforeEach(() => {
   vi.mocked(onStoreChanged).mockResolvedValue(() => {});
   vi.mocked(taskRecord).mockResolvedValue(record);
   vi.mocked(movePreview).mockResolvedValue({ kind: "ready", preview });
-  vi.mocked(moveTask).mockResolvedValue({ ...task, state: "done" });
+  vi.mocked(moveTask).mockResolvedValue({ kind: "moved", task: { ...task, state: "done" } });
   vi.mocked(movedTasks).mockResolvedValue({ tasks: [waiting], problems: [] });
 });
 
@@ -190,7 +190,8 @@ describe("moving a task away", () => {
       "Sync must survive sleep.",
       "Half of it works",
       "Which store?: SQLite (keep it small)",
-      "fix(sync): wake up",
+      "fix(sync): wake up\n\nTested on two laptops.",
+      "Moving stops the crewmate, sends the following to GitHub",
       "Edits that are not committed are sent too",
       "src/sync.rs",
       "notes.txt (1 KB)",
@@ -215,6 +216,41 @@ describe("moving a task away", () => {
 
     expect(button(container, "Move")).toBeDefined();
     expect(moveTask).not.toHaveBeenCalled();
+  });
+
+  it("shows the changed work after the press and sends only what was read last", async () => {
+    const newer = { ...preview, version: "tree-2", files: ["src/late.rs"] };
+    vi.mocked(moveTask).mockResolvedValueOnce({ kind: "changed", preview: newer });
+    const container = await renderApp();
+    await openRecordOfTask(container);
+    await press(container, "Move");
+    await press(container, "Move to GitHub");
+
+    const notice = container.querySelector('[role="alert"]')?.textContent;
+    expect(notice).toContain("Nothing was sent, and the crewmate is now stopped.");
+    const text = container.querySelector(".record-body.move")?.textContent;
+    expect(text).toContain("src/late.rs");
+    expect(text).toContain("it stays stopped if you press Not now");
+    expect(container.querySelector(".receipt")?.textContent ?? "").not.toContain("waiting on GitHub");
+
+    await press(container, "Move to GitHub");
+
+    expect(moveTask).toHaveBeenLastCalledWith({ taskId: "task-1", version: "tree-2" });
+    expect(container.querySelector(".receipt")?.textContent).toContain("DE-4 is waiting on GitHub");
+  });
+
+  it("says that the crewmate is already stopped when an earlier press stopped it", async () => {
+    vi.mocked(taskRecord).mockResolvedValue({
+      ...record,
+      sessions: [{ ...record.sessions[0], state: "closed" }],
+    });
+    const container = await renderApp();
+    await openRecordOfTask(container);
+    await press(container, "Move");
+
+    const text = container.querySelector(".record-body.move")?.textContent;
+    expect(text).toContain("The crewmate is stopped, and it stays stopped if you press Not now");
+    expect(text).not.toContain("Moving stops the crewmate");
   });
 
   it("shows a refusal and asks for a fresh look", async () => {

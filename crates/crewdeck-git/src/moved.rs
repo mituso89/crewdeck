@@ -6,7 +6,8 @@ use crewdeck_types::TaskId;
 
 use crate::process::argv;
 use crate::{
-    Error, Git, REMOTE_HEADS_PREFIX, REPO_FETCHES, Result, SNAPSHOT_MESSAGE, git_path, stdout_line,
+    Error, Git, REMOTE_HEADS_PREFIX, REPO_FETCHES, Result, SNAPSHOT_MESSAGE, git_path,
+    parse_devin_repo_id, stdout_line,
 };
 
 const MOVED_PREFIX: &str = "refs/crewdeck/moved/";
@@ -21,13 +22,19 @@ const MARKER_MESSAGE: &str = "crewdeck: this task was opened on another computer
 const LISTING_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovingCommit {
+    pub id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovingWork {
     pub base: String,
     pub fork: String,
     pub head: String,
     pub start: String,
     pub tree: String,
-    pub commits: Vec<String>,
+    pub commits: Vec<MovingCommit>,
     pub files: Vec<String>,
     pub pushed_files: Vec<String>,
     pub ignored_files: bool,
@@ -65,6 +72,36 @@ impl Git {
         format!("{MOVED_PREFIX}{task_id}")
     }
 
+    pub async fn moving_repo_id(&self) -> Result<String> {
+        let repo = self.remote_repo_id().await?;
+        let configured = self
+            .lines_of(argv!["config", "--get-all", "remote.origin.url"])
+            .await?;
+        let fetched = self.lines_of(argv!["remote", "get-url", "origin"]).await?;
+        let pushed = self
+            .lines_of(argv!["remote", "get-url", "--push", "--all", "origin"])
+            .await?;
+        let named =
+            |url: &String| parse_devin_repo_id(url).map(|named| named.eq_ignore_ascii_case(&repo));
+        let one_repo = configured.iter().all(|url| named(url) == Some(true))
+            && fetched
+                .iter()
+                .chain(&pushed)
+                .all(|url| named(url).unwrap_or_else(|| fetched.contains(url)));
+        if !one_repo {
+            return Err(Error::OriginPushesElsewhere { repo });
+        }
+        Ok(repo)
+    }
+
+    async fn lines_of(&self, args: Vec<OsString>) -> Result<Vec<String>> {
+        let listed = self.run(&self.repo, args).await?;
+        Ok(String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub async fn moving_work(&self, task_id: TaskId) -> Result<MovingWork> {
         let worktree = self.open_worktree(task_id).await?;
         let inspection = self.inspect(&worktree).await?;
@@ -88,7 +125,7 @@ impl Git {
             self.run(&self.repo, argv!["merge-base", remote_base, start.clone()])
                 .await?,
         )?;
-        let mut log = argv!["log", "--no-show-signature", "-z", "--format=%s"];
+        let mut log = argv!["log", "--no-show-signature", "-z", "--format=%h %B"];
         log.extend(not_on_origin(&head));
         let mut touched = argv![
             "log",
@@ -113,7 +150,14 @@ impl Git {
         Ok(MovingWork {
             tree: self.tree_of(&start).await?,
             commits: fields(&self.run(&self.repo, log).await?.stdout)
-                .map(|subject| String::from_utf8_lossy(subject).into_owned())
+                .map(|commit| {
+                    let commit = String::from_utf8_lossy(commit);
+                    let (id, message) = commit.split_once(' ').unwrap_or((&commit, ""));
+                    MovingCommit {
+                        id: id.to_owned(),
+                        message: message.trim_end().to_owned(),
+                    }
+                })
                 .collect(),
             files: names(&self.run(&self.repo, changed).await?.stdout),
             pushed_files: names(&self.run(&self.repo, touched).await?.stdout),
@@ -146,25 +190,6 @@ impl Git {
             .require_success()?;
         patch.seek(SeekFrom::Start(0))?;
         Ok(patch)
-    }
-
-    pub async fn is_work_unchanged(
-        &self,
-        task_id: TaskId,
-        head: &str,
-        start: &str,
-    ) -> Result<bool> {
-        let worktree = self.open_worktree(task_id).await?;
-        let inspection = self.inspect(&worktree).await?;
-        if inspection.head != head {
-            return Ok(false);
-        }
-        if inspection.dirty_files.is_empty() {
-            return Ok(start == head);
-        }
-        let _writing = self.lock_writes().await?;
-        let now = self.snapshot(&worktree, head).await?;
-        Ok(self.tree_of(&now).await? == self.tree_of(start).await?)
     }
 
     pub async fn write_move(
@@ -203,7 +228,7 @@ impl Git {
 
     async fn replace_moved(&self, task_id: TaskId, expected: &str, commit: &str) -> Result<()> {
         let reference = Self::moved_ref(task_id);
-        self.run_push(argv![
+        self.run_transfer(argv![
             "push",
             "--quiet",
             "--no-follow-tags",
@@ -218,7 +243,7 @@ impl Git {
 
     pub async fn arrived_tasks(&self) -> Result<Vec<ArrivedTask>> {
         let fetching = self.lock_repo(&REPO_FETCHES).await?;
-        self.run_network(argv![
+        self.run_transfer(argv![
             "fetch",
             "--quiet",
             "--prune",
@@ -270,15 +295,18 @@ impl Git {
             )
             .await?;
         let shown = stdout_line(shown)?;
-        let (start, sent_at_ms) = shown
+        let (start, seconds) = shown
             .split_once('\0')
-            .and_then(|(parents, seconds)| {
-                let start = Some(parents).filter(|parent| {
-                    !parent.is_empty() && parent.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })?;
-                Some((start.to_owned(), seconds.parse::<i64>().ok()? * 1_000))
+            .filter(|(parent, _)| {
+                !parent.is_empty() && parent.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
             .ok_or_else(|| unreadable("it does not hang on one commit"))?;
+        let start = start.to_owned();
+        let sent_at_ms = seconds
+            .parse::<i64>()
+            .ok()
+            .and_then(|seconds| seconds.checked_mul(1_000))
+            .ok_or_else(|| unreadable("its time is not valid"))?;
         let mut details_size = None;
         let mut file_sizes = Vec::new();
         for (name, size) in self.moved_entries(commit).await? {
@@ -331,7 +359,7 @@ impl Git {
                 };
                 let index = name
                     .strip_prefix(FILES_FOLDER)
-                    .map_or(Some(0), |index| Some(index.parse::<usize>().ok()? + 1))?;
+                    .map_or(Some(0), |index| index.parse::<usize>().ok()?.checked_add(1))?;
                 Some((index, name.to_owned(), size.parse::<u64>().ok()?))
             })
             .collect::<Option<Vec<_>>>()

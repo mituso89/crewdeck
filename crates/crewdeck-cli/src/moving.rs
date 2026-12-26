@@ -6,8 +6,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use crewdeck_types::{
-    CommandError, MovePreview, MoveTask, MoveView, MovedAnswer, MovedFile, MovedTasks,
-    RepoVisibility, Task, TaskId, TaskStartedAgain, attachment_size,
+    CommandError, MovePreview, MoveResult, MoveTask, MoveView, MovedAnswer, MovedFile, MovedTasks,
+    RepoVisibility, TaskId, TaskStartedAgain, attachment_size,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use crate::{
     late_request_error, require_running_core,
 };
 
+const WORK_CHANGED: &str = "The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped.\nTo keep the task here instead, ask the assistant to go on with it.";
 const MOVE_ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Serialize, Deserialize)]
@@ -49,12 +50,12 @@ pub(crate) async fn move_handler(
     State(state): State<ControlState>,
     headers: HeaderMap,
     Json(input): Json<MoveTask>,
-) -> Result<Json<Task>, ApiError> {
+) -> Result<Json<MoveResult>, ApiError> {
     control_auth(&headers, &state.token)?;
     let crew = state.crew.borrow().clone();
     unless_client_leaves(async move {
-        let (task, _) = state.mover.move_task(crew, &input).await?;
-        Ok(task)
+        let (result, _) = state.mover.move_task(crew, &input).await?;
+        Ok(result)
     })
     .await
 }
@@ -121,7 +122,17 @@ pub(crate) async fn move_task(
             MoveView::Sent { .. } => None,
         },
     };
-    let task: Task = ask(data_dir, "/move", &MoveTask { task_id, version }).await?;
+    let task = match ask(data_dir, "/move", &MoveTask { task_id, version }).await? {
+        MoveResult::Moved { task } => task,
+        MoveResult::Changed { preview } => {
+            println!("{WORK_CHANGED}\n");
+            print!("{}", preview_text(task_id, &preview));
+            return Err(
+                "nothing was sent, because the work changed after the last look at it; read the updated preview and run the command at its end"
+                    .to_owned(),
+            );
+        }
+    };
     println!(
         "moved task {} ({}); on the other computer, run crewdeck-cli moved",
         task.id,
@@ -215,7 +226,13 @@ fn preview_text(task_id: TaskId, preview: &MovePreview) -> String {
         "Your answers",
         preview.answers.iter().map(answer_text),
     );
-    list(&mut text, "Commits", preview.commits.iter().cloned());
+    if !preview.commits.is_empty() {
+        text.push_str("\nCommits:\n");
+        for message in &preview.commits {
+            let message = clean_text(message).replace('\n', "\n  ");
+            let _ = writeln!(text, "- {message}");
+        }
+    }
     list(&mut text, "Changed files", preview.files.iter().cloned());
     if preview.unfinished {
         text.push_str("\nEdits that are not committed are sent too, as one extra commit.\n");

@@ -21,6 +21,7 @@ import type {
   MergeFileDiff,
   MergeFiles,
   MergeReview,
+  MoveResult,
   MoveTask,
   MoveView,
   MovedTasks,
@@ -47,7 +48,6 @@ import type {
   SteerTask,
   StoreChanged,
   SubmitText,
-  Task,
   TaskRecord,
   TaskStartedAgain,
   UpdateDirection,
@@ -161,8 +161,8 @@ export function movePreview(taskId: string): Promise<MoveView> {
   return invoke<MoveView>("move_preview", { taskId });
 }
 
-export function moveTask(input: MoveTask): Promise<Task> {
-  return invoke<Task>("move_task", { input });
+export function moveTask(input: MoveTask): Promise<MoveResult> {
+  return invoke<MoveResult>("move_task", { input });
 }
 
 export function movedTasks(): Promise<MovedTasks> {

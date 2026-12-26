@@ -276,6 +276,10 @@ export interface MovePreview {
   ignoredFiles: boolean;
 }
 
+export type MoveResult =
+  | { kind: "moved"; task: Task }
+  | { kind: "changed"; preview: MovePreview };
+
 export interface MoveStart {
   base: string;
   head: string;

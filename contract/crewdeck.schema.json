@@ -1349,6 +1349,42 @@
         "ignoredFiles"
       ]
     },
+    "MoveResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "moved"
+            },
+            "task": {
+              "$ref": "#/$defs/Task"
+            }
+          },
+          "required": [
+            "kind",
+            "task"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed"
+            },
+            "preview": {
+              "$ref": "#/$defs/MovePreview"
+            }
+          },
+          "required": [
+            "kind",
+            "preview"
+          ]
+        }
+      ]
+    },
     "MoveStart": {
       "type": "object",
       "properties": {

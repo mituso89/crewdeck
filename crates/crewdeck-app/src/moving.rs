@@ -1,5 +1,6 @@
 use crewdeck_types::{
-    CommandError, MoveTask, MoveView, MovedTasks, OpenMovedTask, Task, TaskId, TaskStartedAgain,
+    CommandError, MoveResult, MoveTask, MoveView, MovedTasks, OpenMovedTask, TaskId,
+    TaskStartedAgain,
 };
 use tauri::AppHandle;
 
@@ -19,16 +20,16 @@ pub(crate) async fn move_task_command(
     state: tauri::State<'_, AppState>,
     seats: tauri::State<'_, SeatSlot>,
     input: MoveTask,
-) -> Result<Task, CommandError> {
+) -> Result<MoveResult, CommandError> {
     let crew = seats
         .0
         .lock()
         .await
         .as_ref()
         .and_then(crewdeck_core::AssistantSeat::crew);
-    let (task, last_seq) = state.mover.move_task(crew, &input).await?;
+    let (result, last_seq) = state.mover.move_task(crew, &input).await?;
     emit_changed(&app, last_seq);
-    Ok(task)
+    Ok(result)
 }
 
 #[tauri::command(rename = "moved_tasks")]

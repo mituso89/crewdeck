@@ -47,8 +47,8 @@ pub use ipc::{
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use moving::{
-    FileLeftOut, MovePreview, MoveStart, MoveTask, MoveView, MovedAnswer, MovedFile, MovedHere,
-    MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility, moved_here,
+    FileLeftOut, MovePreview, MoveResult, MoveStart, MoveTask, MoveView, MovedAnswer, MovedFile,
+    MovedHere, MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility, moved_here,
     unsettled_move,
 };
 pub use project::{CareLevel, FinishMode, Project, WorkerLocation};

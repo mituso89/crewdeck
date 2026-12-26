@@ -150,7 +150,7 @@ function render(
         onOpenTask={handlers.onOpenTask}
         onStartAgain={handlers.onStartAgain}
         onMovePreview={() => new Promise(() => {})}
-        onMove={() => Promise.resolve()}
+        onMove={() => Promise.resolve(null)}
       />,
     );
   });

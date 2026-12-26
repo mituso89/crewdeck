@@ -8,10 +8,10 @@ use crewdeck_types::{
     AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
     AllowAndRemember, AnswerCard, AttachmentContent, Card, ClipboardPicture, CommandError,
     Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage, KeyBinding,
-    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveTask, MoveView,
-    MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project, ProjectCommand,
-    RememberedCommand, RemoveProject, Schedule, SetAppSwitch, SetAssistantAgent, SetFinishMode,
-    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveResult, MoveTask,
+    MoveView, MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project,
+    ProjectCommand, RememberedCommand, RemoveProject, Schedule, SetAppSwitch, SetAssistantAgent,
+    SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
     SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView,
     Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
     TaskStartedAgain, Timer, UpdateDirection, UpdateView,
@@ -101,6 +101,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<TaskStartedAgain>();
     generator.subschema_for::<MoveView>();
     generator.subschema_for::<MoveTask>();
+    generator.subschema_for::<MoveResult>();
     generator.subschema_for::<MovedTasks>();
     generator.subschema_for::<OpenMovedTask>();
     generator.subschema_for::<StartupView>();

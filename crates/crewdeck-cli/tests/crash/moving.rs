@@ -239,27 +239,106 @@ fn a_codex_task_moves_to_the_other_computer() {
 }
 
 #[test]
-fn a_wrong_or_old_version_moves_nothing_and_keeps_the_crewmate() {
+fn a_busy_crewmate_is_stopped_first_and_the_changed_work_is_shown_again() {
     let here = CrashFixture::with_pull_requests();
-    let (_core, task) = here.work_on_a_task(None, "devin");
-    let old = version_in(&succeed(&here.data, &["move", &task]));
-    std::fs::write(
-        here.data.join("worktrees").join(&task).join("late.txt"),
-        "late\n",
-    )
-    .expect("late edit");
-
-    let refused = run_cli(&here.data, &["move", &task, "--confirm", &old]);
-
-    assert!(!refused.status.success());
-    assert!(
-        text(&refused).contains("nothing was sent"),
-        "{}",
-        text(&refused)
+    let mut turn = crew_commit_turn();
+    let steps = turn["steps"].as_array_mut().expect("steps");
+    for tick in 0..600 {
+        steps.push(json!({"type":"writeFile","path":format!("tick-{tick}.txt"),"contents":"x\n"}));
+        steps.push(json!({"type":"sleepMs","ms":100}));
+    }
+    let _core = here.start(
+        None,
+        &json!([create_spawn_turn(), immediate_turn(), immediate_turn()]),
+        &json!([turn]),
+        "devin",
     );
-    let record = record(&here.data, &task);
-    assert_eq!(record.sessions[0].state, SessionState::Active);
+    say(&here.data, &here.repo, "add hello.txt");
+    let ticks = |task: &str| {
+        std::fs::read_dir(here.data.join("worktrees").join(task)).map_or(0, |files| {
+            files
+                .filter_map(Result::ok)
+                .filter(|file| file.file_name().to_string_lossy().starts_with("tick-"))
+                .count()
+        })
+    };
+    wait_for(
+        || {
+            tasks_json(&here.data)
+                .first()
+                .is_some_and(|task| ticks(task["id"].as_str().expect("task id")) > 0)
+        },
+        "the crewmate's first edits",
+    );
+    let task = task_id(&here.data);
+    let old = version_in(&succeed(&here.data, &["move", &task]));
+    let seen = ticks(&task);
+    wait_for(|| ticks(&task) > seen, "an edit after the preview");
+    assert_eq!(
+        record(&here.data, &task).sessions[0].state,
+        SessionState::Active
+    );
+
+    let changed = run_cli(&here.data, &["move", &task, "--confirm", &old]);
+
+    assert_eq!(changed.status.code(), Some(1), "{}", text(&changed));
+    let shown = String::from_utf8_lossy(&changed.stdout).into_owned();
+    assert!(
+        shown.contains("Nothing was sent, and the crewmate is now stopped"),
+        "{}",
+        text(&changed)
+    );
+    let stopped = record(&here.data, &task);
+    assert_eq!(stopped.sessions[0].state, SessionState::Closed);
+    assert!(unsettled_move(&stopped.events).is_none());
     assert_eq!(moved(&here.data)["tasks"], json!([]));
+
+    let new = version_in(&shown);
+    assert_ne!(new, old);
+    let said = succeed(&here.data, &["move", &task, "--confirm", &new]);
+    assert!(said.starts_with("moved task "), "{said}");
+    here.assert_moved(&task);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_advice_after_a_failed_move_fits_whether_the_task_is_still_locked() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (loses_github, still_locked) in [(true, true), (false, false)] {
+        let here = CrashFixture::with_pull_requests();
+        let (_core, task) = here.work_on_a_task(None, "devin");
+        let remote = here.gh().state()["remote"]
+            .as_str()
+            .expect("remote")
+            .to_owned();
+        let hook = Path::new(&remote).join("hooks/pre-receive");
+        std::fs::create_dir_all(hook.parent().expect("hooks")).expect("hooks folder");
+        let lose = if loses_github {
+            format!("mv '{remote}' '{remote}.away'\n")
+        } else {
+            String::new()
+        };
+        std::fs::write(&hook, format!("#!/bin/sh\n{lose}exit 1\n")).expect("hook");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("hook mode");
+        let version = version_in(&succeed(&here.data, &["move", &task]));
+
+        let failed = run_cli(&here.data, &["move", &task, "--confirm", &version]);
+
+        let said = text(&failed);
+        assert!(!failed.status.success(), "{said}");
+        assert_eq!(
+            unsettled_move(&record(&here.data, &task).events).is_some(),
+            still_locked,
+            "{said}"
+        );
+        assert_eq!(said.contains("stays locked here"), still_locked, "{said}");
+        assert_eq!(
+            said.contains("ask the assistant to go on"),
+            !still_locked,
+            "{said}"
+        );
+    }
 }
 
 fn crash_during_a_move(point: &str) {

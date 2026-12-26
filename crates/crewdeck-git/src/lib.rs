@@ -29,7 +29,7 @@ pub use fetches::{
     allow_fetching_missing_files, end_fetching_missing_files, stop_fetching_missing_files,
 };
 pub use file_diff::DiffLimits;
-pub use moved::{ArrivedTask, Claim, MovedContent, MovingWork, WrittenMove};
+pub use moved::{ArrivedTask, Claim, MovedContent, MovingCommit, MovingWork, WrittenMove};
 
 const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
@@ -2117,7 +2117,7 @@ impl Git {
                 });
             }
         }
-        self.run_push(argv![
+        self.run_transfer(argv![
             "push",
             "--quiet",
             "--no-follow-tags",

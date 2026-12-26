@@ -98,7 +98,19 @@ function PreviewRows({ preview }: { preview: MovePreview }) {
         </Row>
       )}
       <Row name="Commits">
-        {preview.commits.length > 0 ? <Lines lines={preview.commits} /> : <span className="faint">None yet</span>}
+        {preview.commits.length > 0 ? (
+          <ul className="move-list">
+            {preview.commits.map((message, index) => (
+              <li key={index}>
+                <div className="move-text">
+                  <VisibleText text={message} keep={"\n\t"} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span className="faint">None yet</span>
+        )}
         {preview.unfinished && (
           <div className="unfinished">Edits that are not committed are sent too, as one extra commit.</div>
         )}
@@ -131,15 +143,17 @@ function PreviewRows({ preview }: { preview: MovePreview }) {
 }
 
 interface MovePanelProps {
+  crewStopped: boolean;
   load: () => Promise<MoveView>;
-  onMove: (version: string | null) => Promise<void>;
+  onMove: (version: string | null) => Promise<MovePreview | null>;
   onCancel: () => void;
 }
 
-export function MovePanel({ load, onMove, onCancel }: MovePanelProps) {
+export function MovePanel({ crewStopped, load, onMove, onCancel }: MovePanelProps) {
   const [view, setView] = useState<MoveView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  const [changed, setChanged] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -162,6 +176,7 @@ export function MovePanel({ load, onMove, onCancel }: MovePanelProps) {
 
   const lookAgain = () => {
     setView(null);
+    setChanged(false);
     setError(null);
     setAttempt((count) => count + 1);
   };
@@ -172,6 +187,12 @@ export function MovePanel({ load, onMove, onCancel }: MovePanelProps) {
     setMoving(true);
     setError(null);
     onMove(view.kind === "ready" ? view.preview.version : null)
+      .then((preview) => {
+        if (preview) {
+          setView({ kind: "ready", preview });
+          setChanged(true);
+        }
+      })
       .catch((cause: unknown) => {
         setView(null);
         setError(errorText(cause));
@@ -179,9 +200,15 @@ export function MovePanel({ load, onMove, onCancel }: MovePanelProps) {
       .finally(() => setMoving(false));
   };
 
+  const stopped = changed || crewStopped;
+
   return (
     <>
-      <div className="record-body move" aria-busy={view === null && error === null}>
+      <div
+        key={view?.kind === "ready" ? view.preview.version : ""}
+        className="record-body move"
+        aria-busy={view === null && error === null}
+      >
         {error && (
           <div className="move-error" role="alert">
             {error}
@@ -196,9 +223,17 @@ export function MovePanel({ load, onMove, onCancel }: MovePanelProps) {
         )}
         {view?.kind === "ready" && (
           <>
+            {changed && (
+              <p className="move-changed" role="alert">
+                The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped. Read what
+                would be sent now, then press Move to GitHub again.
+              </p>
+            )}
             <p className="move-lead">
-              Nothing has been sent yet. Moving stops the crewmate, sends the following to GitHub and closes the task on
-              this computer. You then open it from Moved tasks on the other one.
+              Nothing has been sent yet. Moving {!stopped && "stops the crewmate, "}sends the following to GitHub and
+              closes the task on this computer. You then open it from Moved tasks on the other one.
+              {stopped &&
+                " The crewmate is stopped, and it stays stopped if you press Not now; ask the assistant to go on with the task here."}
             </p>
             <PreviewRows preview={view.preview} />
           </>

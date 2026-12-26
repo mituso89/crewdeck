@@ -191,6 +191,10 @@ pub enum Error {
         "the origin remote `{url}` is not a GitHub repository; cloud workers need a GitHub repository connected to your Devin organization"
     )]
     UnsupportedOrigin { url: String },
+    #[error(
+        "origin fetches from {repo} but also uses another address, for example a separate push URL, so a moved task could end up in another repository; make `git remote get-url origin` and `git remote get-url --push --all origin` name the same repository, then try again"
+    )]
+    OriginPushesElsewhere { repo: String },
     #[error("the target branch `{base}` is not on origin; push it first")]
     BaseNotOnOrigin { base: String },
     #[error(

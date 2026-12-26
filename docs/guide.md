@@ -1169,9 +1169,12 @@ Both computers need:
 2. crewdeck shows everything it would send, and who can read the repository. Nothing has been sent yet.
 3. Read it, then press `Move to GitHub`, or press `Not now` to go back.
 
-crewdeck stops the task's crewmate, sends the task, and closes it here as done.
+Looking at the preview stops nothing: the crewmate goes on until you press `Move to GitHub`.
+After that press, crewdeck stops the task's crewmate, checks that the work is still what you read, sends the task, and closes it here as done.
 The task folder is removed, and the work is also kept here at `refs/crewdeck/kept/<task-id>`.
-If the work changed after you looked at it, nothing is sent and you are asked to look again.
+If the work changed after you looked at it, nothing is sent, and crewdeck shows what it would send now.
+The crewmate is stopped by then, so the work no longer changes under you: read it and press `Move to GitHub` again.
+If you press `Not now` at that point, the task stays here with its crewmate stopped; ask the assistant to go on with it.
 
 **On the other computer.**
 
@@ -1187,7 +1190,7 @@ To take the task back, open it from `Moved tasks` on the first computer.
 
 **What is sent.**
 
-- the task's commits that `origin` does not have yet, and edits that are not committed, as one extra commit
+- the task's commits that `origin` does not have yet, with their full messages, and edits that are not committed, as one extra commit
 - the title and the brief
 - the last report of the crewmate
 - your answers on decision cards, with your notes
@@ -1209,7 +1212,8 @@ GitHub can keep the replaced content for a while for someone who knows its exact
 
 **Secrets.**
 crewdeck refuses to move a task when one of its commits or unfinished edits adds a file with a well-known secret name, such as `.env`, or a token in a well-known format, and it names the files.
-A file that only looks like a secret is refused too; finish such a task on this computer.
+It also refuses when the message of one of those commits holds such a token, and it names the commits without showing the token.
+A file or message that only looks like a secret is refused too; finish such a task on this computer.
 In the title, brief, report and answers, such tokens and your home folder path are replaced with `[removed]`, and the preview shows the result.
 An attached text file that holds a token is left out, and so is a file that crewdeck no longer keeps; the preview names them.
 These checks know common names and formats only, so read the preview yourself.
@@ -1221,6 +1225,7 @@ These checks know common names and formats only, so read the preview yourself.
 - the crewmate runs in Devin's cloud, which does not depend on this computer
 - the target branch is not on `origin`, or `origin` misses commits that the task started from
 - your GitHub account may not push to the repository
+- `origin` pushes to another repository than the one it fetches from, for example through a separate push URL; `Moved tasks` and `Open here` say so too
 
 `Open here` explains why and changes nothing when the target branch on that computer does not exist or is older than the one the task started from; pull it and press `Open here` again.
 

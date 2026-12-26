@@ -7,14 +7,16 @@ use crewdeck_crew::CrewSupervisor;
 use crewdeck_forge::{Forge, MoveStep};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    CommandError, MoveTask, MoveView, MovedTasks, OpenMovedTask, SessionState, Task, TaskId,
-    TaskStartedAgain,
+    CommandError, MoveResult, MoveTask, MoveView, MovedTasks, OpenMovedTask, SessionState, TaskId,
+    TaskStartedAgain, unsettled_move,
 };
 use tokio::sync::Mutex;
 
 use crate::{command_error, read, worktrees_dir};
 
-const CREW_STOPPED: &str = "Its crewmate was stopped for the move. Press Move to try again, or ask the assistant to go on with the task here.";
+const STOPPED_AND_OPEN: &str = "Its crewmate is now stopped. Press Move to try again, or ask the assistant to go on with the task here.";
+const STOPPED_AND_LOCKED: &str =
+    "Its crewmate is now stopped. Press Move again to finish the move.";
 
 #[derive(Clone)]
 pub struct TaskMover {
@@ -51,7 +53,7 @@ impl TaskMover {
         &self,
         crew: Option<CrewSupervisor<R>>,
         input: &MoveTask,
-    ) -> Result<(Task, i64), CommandError>
+    ) -> Result<(MoveResult, i64), CommandError>
     where
         R: AgentRuntime + 'static,
         R::Session: Clone + 'static,
@@ -65,11 +67,11 @@ impl TaskMover {
         let _moving = self.one_at_a_time.lock().await;
         let step = self
             .forge
-            .lock_for_move(task_id, input.version.as_deref())
+            .lock_for_move(task_id, input.version.is_some())
             .await
             .map_err(|error| shown(&error))?;
         if let Err(error) = self.stop_crew(&crew, task_id).await {
-            if step == MoveStep::Locked {
+            if matches!(step, MoveStep::Locked { .. }) {
                 self.forge
                     .unlock_move(task_id, "its crewmate could not be stopped")
                     .await
@@ -77,15 +79,23 @@ impl TaskMover {
             }
             return Err(error);
         }
-        let task = self
-            .forge
-            .send_move(task_id, step)
-            .await
-            .map_err(|error| CommandError {
-                message: format!("{}. {CREW_STOPPED}", shown(&error).message),
-            })?;
+        let version = input.version.as_deref();
+        let result = match self.forge.send_move(task_id, step, version).await {
+            Ok(result) => result,
+            Err(error) => {
+                let events = read(&self.store, move |reader| reader.events(task_id)).await?;
+                let advice = if unsettled_move(&events).is_some() {
+                    STOPPED_AND_LOCKED
+                } else {
+                    STOPPED_AND_OPEN
+                };
+                return Err(CommandError {
+                    message: format!("{}. {advice}", shown(&error).message),
+                });
+            }
+        };
         let last_seq = read(&self.store, Reader::last_seq).await?;
-        Ok((task, last_seq))
+        Ok((result, last_seq))
     }
 
     async fn stop_crew<R>(

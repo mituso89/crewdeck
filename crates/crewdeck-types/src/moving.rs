@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, SavedStart, TaskEvent, TaskEventKind, TaskId};
+use crate::{ProjectId, SavedStart, Task, TaskEvent, TaskEventKind, TaskId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +81,17 @@ pub struct MovePreview {
 pub enum MoveView {
     Ready { preview: Box<MovePreview> },
     Sent { repo: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MoveResult {
+    Moved { task: Box<Task> },
+    Changed { preview: Box<MovePreview> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

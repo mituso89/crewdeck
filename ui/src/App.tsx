@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, CreateSchedule, OpenMovedTask, Schedule, Snapshot, Task, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, MovePreview, OpenMovedTask, Schedule, Snapshot, Task, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -417,11 +417,16 @@ export function App() {
   const previewMove = useCallback(() => movePreview(recordTaskId ?? ""), [recordTaskId]);
 
   const move = useCallback(
-    (task: Task, version: string | null): Promise<void> =>
-      moveTask({ taskId: task.id, version }).then(() => {
-        setReceipt({ text: movedReceipt(keyOfTask(task)), error: false, atMs: Date.now() });
-        refresh();
-      }),
+    (task: Task, version: string | null): Promise<MovePreview | null> =>
+      moveTask({ taskId: task.id, version })
+        .then((result) => {
+          if (result.kind === "changed") {
+            return result.preview;
+          }
+          setReceipt({ text: movedReceipt(keyOfTask(task)), error: false, atMs: Date.now() });
+          return null;
+        })
+        .finally(refresh),
     [keyOfTask, refresh],
   );
 

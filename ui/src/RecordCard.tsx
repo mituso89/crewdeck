@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { MoveView, TaskRecord } from "@contract";
+import type { MovePreview, MoveView, TaskRecord } from "@contract";
 
 import { SentAttachments } from "./AttachmentViewer";
 import { eventDot, eventWords, formatAge } from "./events";
@@ -45,7 +45,7 @@ interface RecordCardProps {
   onOpenTask: (taskId: string) => void;
   onStartAgain: () => Promise<void>;
   onMovePreview: () => Promise<MoveView>;
-  onMove: (version: string | null) => Promise<void>;
+  onMove: (version: string | null) => Promise<MovePreview | null>;
 }
 
 const TABS: { id: RecordTab; label: string }[] = [
@@ -486,7 +486,12 @@ export function RecordCard({
         </div>
         <h3>{task.title}</h3>
         {moving && !finished ? (
-          <MovePanel load={onMovePreview} onMove={onMove} onCancel={() => setMoving(false)} />
+          <MovePanel
+            crewStopped={record.sessions.every((session) => session.state === "closed")}
+            load={onMovePreview}
+            onMove={onMove}
+            onCancel={() => setMoving(false)}
+          />
         ) : (
           <>
             <div className="tabs" role="tablist" aria-label="Task record">

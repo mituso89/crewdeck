@@ -313,9 +313,11 @@ crewdeck-cli --data-dir ./data move 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012 --confi
 ```
 
 `move` sends a task to your other computer through the project's GitHub repository; see [Moving a task to another computer](guide.md#moving-a-task-to-another-computer).
-Without `--confirm` it prints everything that would be sent and sends nothing.
+Without `--confirm` it prints everything that would be sent, with the full commit messages, and sends nothing; the crewmate goes on.
 The last line of that output is the command that sends exactly this content.
-If the work changed since then, that command sends nothing and exits with status 1; run `move` without `--confirm` again.
+With `--confirm`, crewdeck first stops the task's crewmate and then checks the work again.
+If the work changed since the preview, the command sends nothing, prints the updated preview with its new `--confirm` command, and exits with status 1.
+The crewmate stays stopped then; run the new command, or ask the assistant to go on with the task here.
 If an earlier move had reached GitHub but crewdeck was stopped before it closed the task, `move` without `--confirm` finishes that move.
 The success output is:
 

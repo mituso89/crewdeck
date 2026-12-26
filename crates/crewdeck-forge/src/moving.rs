@@ -5,10 +5,11 @@ use std::path::Path;
 use crewdeck_git::{Claim, DiscardUncommitted, Git, MovingWork};
 use crewdeck_store::{AttachmentFile, NewMovedTask, check_attachment};
 use crewdeck_types::{
-    AgentSession, CardPurpose, FileLeftOut, InboxMessage, InboxMessageBody, MovePreview, MoveStart,
-    MoveView, MovedAnswer, MovedFile, MovedHere, MovedTask, MovedTasks, MovedTasksProblem, Project,
-    ProjectId, RepoVisibility, SavedStart, TASK_MAX_BYTES, Task, TaskEventKind, TaskId, TaskState,
-    WorkerLocation, attachment_name, builder_session, crash_point, moved_here, unsettled_move,
+    AgentSession, CardPurpose, FileLeftOut, InboxMessage, InboxMessageBody, MovePreview,
+    MoveResult, MoveStart, MoveView, MovedAnswer, MovedFile, MovedHere, MovedTask, MovedTasks,
+    MovedTasksProblem, Project, ProjectId, RepoVisibility, SavedStart, TASK_MAX_BYTES, Task,
+    TaskEventKind, TaskId, TaskState, WorkerLocation, attachment_name, builder_session,
+    crash_point, moved_here, unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
@@ -25,9 +26,9 @@ const KEY_LIMIT: usize = 40;
 const NAMED_FILES: usize = 5;
 const LINE_PART: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveStep {
-    Locked,
+    Locked { found: String },
     AlreadySent,
 }
 
@@ -44,6 +45,7 @@ struct Details {
     fork: String,
     head: String,
     tree: String,
+    repo: String,
     files: Vec<String>,
 }
 
@@ -77,19 +79,8 @@ impl Forge {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let repo = github_repo(&git).await?;
-        if unsettled_move(&state.events).is_some() {
-            if git
-                .moved_tip(task_id)
-                .await
-                .map_err(Error::from_push)?
-                .is_some()
-            {
-                return Ok(MoveView::Sent { repo });
-            }
-            self.store
-                .writer()
-                .stop_move(task_id, "the earlier attempt never reached GitHub")
-                .await?;
+        if self.earlier_move_arrived(&state, &git).await? {
+            return Ok(MoveView::Sent { repo });
         }
         let built = self.build_move(&state, &git, repo).await?;
         Ok(MoveView::Ready {
@@ -97,26 +88,35 @@ impl Forge {
         })
     }
 
-    pub async fn lock_for_move(&self, task_id: TaskId, version: Option<&str>) -> Result<MoveStep> {
+    pub async fn lock_for_move(&self, task_id: TaskId, confirmed: bool) -> Result<MoveStep> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let repo = github_repo(&git).await?;
-        if unsettled_move(&state.events).is_some()
-            && git
-                .moved_tip(task_id)
-                .await
-                .map_err(Error::from_push)?
-                .is_some()
-        {
+        if self.earlier_move_arrived(&state, &git).await? {
             return Ok(MoveStep::AlreadySent);
         }
-        let built = self.build_move(&state, &git, repo).await?;
-        if version != Some(built.preview.version.as_str()) {
+        if !confirmed {
             return Err(Error::MoveChanged);
         }
+        let built = self.build_move(&state, &git, repo).await?;
         self.store.writer().start_move(task_id, built.start).await?;
         crash_point("forge.move.after-lock");
-        Ok(MoveStep::Locked)
+        Ok(MoveStep::Locked {
+            found: built.preview.version,
+        })
+    }
+
+    async fn earlier_move_arrived(&self, state: &TaskFacts, git: &Git) -> Result<bool> {
+        if unsettled_move(&state.events).is_none() {
+            return Ok(false);
+        }
+        let task_id = state.task.id;
+        let tip = git.moved_tip(task_id).await.map_err(Error::from_push)?;
+        if tip.is_none() {
+            self.unlock_move(task_id, "the earlier attempt never reached GitHub")
+                .await?;
+        }
+        Ok(tip.is_some())
     }
 
     pub async fn unlock_move(&self, task_id: TaskId, reason: &str) -> Result<()> {
@@ -124,25 +124,35 @@ impl Forge {
         Ok(())
     }
 
-    pub async fn send_move(&self, task_id: TaskId, step: MoveStep) -> Result<Task> {
+    pub async fn send_move(
+        &self,
+        task_id: TaskId,
+        step: MoveStep,
+        version: Option<&str>,
+    ) -> Result<MoveResult> {
+        if let MoveStep::Locked { found } = step {
+            match self.look_again(task_id, &found, version).await {
+                Ok(None) => {}
+                Ok(Some(preview)) => {
+                    self.unlock_move(task_id, "the work changed after the last look at it")
+                        .await?;
+                    return Ok(MoveResult::Changed { preview });
+                }
+                Err(error) => {
+                    self.unlock_move(task_id, "the work could not be checked again")
+                        .await?;
+                    return Err(error);
+                }
+            }
+            self.push_move(task_id).await?;
+        }
+        crash_point("forge.move.after-push");
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let repo = github_repo(&git).await?;
         let start = unsettled_move(&state.events)
             .cloned()
             .ok_or(Error::MoveChanged)?;
-        if step == MoveStep::Locked {
-            let unchanged = git
-                .is_work_unchanged(task_id, &start.head, &start.start)
-                .await;
-            if !matches!(unchanged, Ok(true)) {
-                self.unlock_move(task_id, "the work changed before it was sent")
-                    .await?;
-                return Err(unchanged.err().map_or(Error::MoveChanged, Error::from));
-            }
-            self.push_move(&git, task_id, &start.commit).await?;
-        }
-        crash_point("forge.move.after-push");
         let kept_ref = Git::kept_ref(task_id);
         let left_behind = match git
             .discard_task(task_id, &start.head, DiscardUncommitted::Yes)
@@ -170,11 +180,35 @@ impl Forge {
                 body,
             )
             .await?;
-        Ok(task)
+        Ok(MoveResult::Moved {
+            task: Box::new(task),
+        })
     }
 
-    async fn push_move(&self, git: &Git, task_id: TaskId, commit: &str) -> Result<()> {
-        let Err(error) = git.push_move(task_id, commit).await else {
+    async fn look_again(
+        &self,
+        task_id: TaskId,
+        found: &str,
+        version: Option<&str>,
+    ) -> Result<Option<Box<MovePreview>>> {
+        let state = self.state(task_id).await?;
+        let git = self.git(&state.project);
+        let repo = github_repo(&git).await?;
+        let built = self.build_move(&state, &git, repo).await?;
+        if version != Some(built.preview.version.as_str()) {
+            return Ok(Some(Box::new(built.preview)));
+        }
+        if found != built.preview.version {
+            self.store.writer().start_move(task_id, built.start).await?;
+        }
+        Ok(None)
+    }
+
+    async fn push_move(&self, task_id: TaskId) -> Result<()> {
+        let state = self.state(task_id).await?;
+        let git = self.git(&state.project);
+        let start = unsettled_move(&state.events).ok_or(Error::MoveChanged)?;
+        let Err(error) = git.push_move(task_id, &start.commit).await else {
             return Ok(());
         };
         let error = Error::from_push(error);
@@ -234,6 +268,7 @@ impl Forge {
             fork: work.fork.clone(),
             head: work.head.clone(),
             tree: work.tree.clone(),
+            repo: repo.clone(),
             files: carried
                 .files
                 .iter()
@@ -268,7 +303,11 @@ impl Forge {
                 brief: details.brief,
                 report: details.report,
                 answers: details.answers,
-                commits: work.commits,
+                commits: work
+                    .commits
+                    .into_iter()
+                    .map(|commit| commit.message)
+                    .collect(),
                 files: work.files,
                 unfinished: work.start != work.head,
                 attachments,
@@ -392,7 +431,7 @@ impl Forge {
             });
         };
         let git = self.git(project);
-        let repo = match git.remote_repo_id().await {
+        let repo = match git.moving_repo_id().await {
             Ok(repo) => repo,
             Err(
                 crewdeck_git::Error::NoOriginRemote | crewdeck_git::Error::UnsupportedOrigin { .. },
@@ -510,12 +549,15 @@ fn already_taken() -> Error {
 }
 
 async fn github_repo(git: &Git) -> Result<String> {
-    git.remote_repo_id().await.map_err(|error| match error {
+    git.moving_repo_id().await.map_err(|error| match error {
         crewdeck_git::Error::NoOriginRemote | crewdeck_git::Error::UnsupportedOrigin { .. } => {
             Error::MoveRefused(
                 "tasks move through GitHub, and this project's origin remote is not a repository on github.com"
                     .to_owned(),
             )
+        }
+        error @ crewdeck_git::Error::OriginPushesElsewhere { .. } => {
+            Error::MoveRefused(error.to_string())
         }
         error => Error::Worktree(error),
     })
@@ -555,9 +597,28 @@ async fn refuse_secrets(key: &str, git: &Git, work: &MovingWork) -> Result<()> {
     found.extend(with_tokens);
     found.sort_unstable();
     found.dedup();
-    if found.is_empty() {
-        return Ok(());
+    if !found.is_empty() {
+        return Err(Error::MoveRefused(format!(
+            "{key} cannot move: crewdeck never sends secrets to GitHub, and these files of its commits or unfinished edits look like they hold one: {}. Nothing was sent; have the crewmate take them out of the work and its commits, or finish the task on this computer",
+            first_names(found)
+        )));
     }
+    let messages = work
+        .commits
+        .iter()
+        .filter(|commit| holds_token(commit.message.as_bytes()))
+        .map(|commit| commit.id.clone())
+        .collect::<Vec<_>>();
+    if !messages.is_empty() {
+        return Err(Error::MoveRefused(format!(
+            "{key} cannot move: crewdeck never sends secrets to GitHub, and the messages of these commits look like they hold one: {}. Nothing was sent; have the crewmate write those commits again without it, or finish the task on this computer",
+            first_names(messages)
+        )));
+    }
+    Ok(())
+}
+
+fn first_names(mut found: Vec<String>) -> String {
     let more = found.len().saturating_sub(NAMED_FILES);
     found.truncate(NAMED_FILES);
     let more = if more == 0 {
@@ -565,10 +626,7 @@ async fn refuse_secrets(key: &str, git: &Git, work: &MovingWork) -> Result<()> {
     } else {
         format!(" and {more} more")
     };
-    Err(Error::MoveRefused(format!(
-        "{key} cannot move: crewdeck never sends secrets to GitHub, and these files of its commits or unfinished edits look like they hold one: {}{more}. Nothing was sent; have the crewmate take them out of the work and its commits, or finish the task on this computer",
-        found.join(", ")
-    )))
+    format!("{}{more}", found.join(", "))
 }
 
 fn files_with_tokens(patch: impl Read) -> std::io::Result<Vec<String>> {
@@ -776,7 +834,7 @@ mod tests {
         let mut details = serde_json::json!({
             "format": 1, "key": "DE-1", "title": "Fix", "brief": "brief", "report": null,
             "answers": [], "base": "main", "fork": "a".repeat(40), "head": "b".repeat(40),
-            "tree": "c".repeat(40), "files": ["notes.txt"],
+            "tree": "c".repeat(40), "repo": "acme/demo", "files": ["notes.txt"],
         });
         change(&mut details);
         serde_json::to_vec(&details).unwrap()
