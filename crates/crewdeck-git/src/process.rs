@@ -64,7 +64,7 @@ macro_rules! argv {
     }};
 }
 
-const REPOSITORY_ENV: [&str; 15] = [
+const REPOSITORY_ENV: [&str; 16] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
     "GIT_CONFIG_PARAMETERS",
@@ -80,6 +80,7 @@ const REPOSITORY_ENV: [&str; 15] = [
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+    "GIT_OPTIONAL_LOCKS",
 ];
 
 const STDERR_LIMIT: usize = 64 * 1024;
