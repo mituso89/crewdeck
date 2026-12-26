@@ -1218,7 +1218,7 @@ crewdeck refuses to move a task when one of its commits or unfinished edits adds
 It also refuses when the message of one of those commits holds such a token, and it names the commits without showing the token.
 A file or message that only looks like a secret is refused too; finish such a task on this computer.
 In the title, brief, report and answers, such tokens and your home folder path are replaced with `[removed]`, and the preview shows the result.
-An attached text file that holds a token is left out, and so is a file that crewdeck no longer keeps; the preview names them.
+An attached file with a well-known secret name, such as `.env`, is left out, and so is an attached text file that holds a token or a file that crewdeck no longer keeps; the preview names each one with the reason.
 These checks know common names and formats only, so read the preview yourself.
 
 `Move` explains why and sends nothing when:

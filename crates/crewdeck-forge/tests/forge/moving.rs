@@ -3,7 +3,8 @@ use crewdeck_git::{Claim, TaskWorktree};
 use crewdeck_store::AttachmentFile;
 use crewdeck_types::{
     InboxMessageBody, InboxRecipient, MovePreview, MoveResult, MoveView, MovedTasks, Project,
-    RepoVisibility, TaskState, WorkerLocation, moved_here, saved_start, unsettled_move,
+    RepoVisibility, SessionState, TaskState, WorkerLocation, moved_here, saved_start,
+    unsettled_move,
 };
 
 use super::*;
@@ -714,6 +715,7 @@ async fn private_words_and_files_stay_on_this_computer() {
         .unwrap();
     let files = [
         ("keys.txt", format!("key {TOKEN}\n")),
+        (".env", "DB_PASSWORD=hunter2\n".to_owned()),
         ("plan.txt", "a plan\n".to_owned()),
     ];
     let message = writer
@@ -755,13 +757,26 @@ async fn private_words_and_files_stay_on_this_computer() {
     );
     assert_eq!(preview.attachments.len(), 1);
     assert_eq!(preview.attachments[0].name, "plan.txt");
-    assert_eq!(preview.left_out[0].name, "keys.txt");
+    let left_out = preview
+        .left_out
+        .iter()
+        .map(|file| (file.name.as_str(), file.reason.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        left_out,
+        [
+            ("keys.txt", "it seems to hold a key or token"),
+            (".env", "its name suggests that it holds secrets"),
+        ]
+    );
     fixture.send(task.id).await;
     let sent = git(
         &fixture.remote,
         &argv!["log", "-p", "--format=%B", preview.reference],
     );
     assert!(!sent.contains(TOKEN) && !sent.contains(&home), "{sent}");
+    assert!(sent.contains("a plan"), "{sent}");
+    assert!(!sent.contains("hunter2"), "{sent}");
 }
 
 #[tokio::test]
@@ -998,7 +1013,7 @@ async fn a_moving_task_takes_no_new_crewmate_no_card_answer_and_no_other_ending(
     let sessions = fixture.store.reader().unwrap().sessions(task.id).unwrap();
     for session in sessions {
         writer
-            .set_session_state(session.id, crewdeck_types::SessionState::Closed, None)
+            .set_session_state(session.id, SessionState::Closed, None)
             .await
             .unwrap();
     }
@@ -1265,6 +1280,86 @@ async fn a_task_can_be_taken_back_and_keeps_its_earlier_words() {
     assert_eq!(
         fixture.ready(back.id).await.report.as_deref(),
         Some("first report")
+    );
+}
+
+#[tokio::test]
+async fn the_newest_report_of_any_builder_moves_and_never_one_of_a_reviewer() {
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let (task, _, head) = fixture.task_with_worktree().await;
+    let first = fixture.start_builder(task.id, WorkerLocation::Local).await;
+    writer
+        .report_session_status(first, TaskState::Running, "parser done".to_owned())
+        .await
+        .unwrap();
+    writer
+        .set_session_state(first, SessionState::Closed, None)
+        .await
+        .unwrap();
+    fixture.start_builder(task.id, WorkerLocation::Local).await;
+    let reviewer = writer
+        .record_review_session(
+            NewAgentSession {
+                agent: AgentKind::Devin,
+                model: Some("swe".to_owned()),
+                role: SessionRole::Reviewer,
+                ..builder(task.id, WorkerLocation::Local)
+            },
+            ReviewRequest {
+                head,
+                base: "main".to_owned(),
+                builder_model: Some("opus".to_owned()),
+                reviewer_model: "swe".to_owned(),
+                asked_model: None,
+            },
+        )
+        .await
+        .unwrap();
+    writer
+        .post_crew_report(InboxRecipient::Assistant, reviewer.id, "words of a review")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fixture.ready(task.id).await.report.as_deref(),
+        Some("parser done")
+    );
+
+    fixture.send(task.id).await;
+    let (back, _) = fixture
+        .forge
+        .open_moved(task.project_id, task.id)
+        .await
+        .unwrap();
+    let events = fixture.store.reader().unwrap().events(back.id).unwrap();
+    Git::new(fixture.repo.clone(), fixture.worktrees.clone())
+        .create_worktree_from_saved(back.id, saved_start(&events).unwrap())
+        .await
+        .unwrap();
+    let third = fixture.start_builder(back.id, WorkerLocation::Local).await;
+    writer
+        .report_session_status(third, TaskState::Running, "tests pass".to_owned())
+        .await
+        .unwrap();
+    writer
+        .set_session_state(third, SessionState::Closed, None)
+        .await
+        .unwrap();
+    let fourth = fixture.start_builder(back.id, WorkerLocation::Local).await;
+
+    assert_eq!(
+        fixture.ready(back.id).await.report.as_deref(),
+        Some("tests pass")
+    );
+
+    writer
+        .post_crew_report(InboxRecipient::Assistant, fourth, "docs written")
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.ready(back.id).await.report.as_deref(),
+        Some("docs written")
     );
 }
 

@@ -5,11 +5,11 @@ use std::path::Path;
 use crewdeck_git::{Claim, DiscardUncommitted, Git, MovingWork};
 use crewdeck_store::{AttachmentFile, NewMovedTask, check_attachment};
 use crewdeck_types::{
-    AgentSession, CardPurpose, FileLeftOut, InboxMessage, InboxMessageBody, MovePreview,
-    MoveResult, MoveStart, MoveView, MovedAnswer, MovedFile, MovedHere, MovedTask, MovedTasks,
-    MovedTasksProblem, Project, ProjectId, RepoVisibility, SavedStart, TASK_MAX_BYTES, Task,
-    TaskEventKind, TaskId, TaskState, WorkerLocation, attachment_name, builder_session,
-    crash_point, moved_here, unsettled_move,
+    AgentSession, AgentSessionId, CardPurpose, FileLeftOut, InboxMessage, InboxMessageBody,
+    MovePreview, MoveResult, MoveStart, MoveView, MovedAnswer, MovedFile, MovedHere, MovedTask,
+    MovedTasks, MovedTasksProblem, Project, ProjectId, RepoVisibility, SavedStart, SessionRole,
+    TASK_MAX_BYTES, Task, TaskEventKind, TaskId, TaskState, WorkerLocation, attachment_name,
+    builder_session, crash_point, moved_here, unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
@@ -384,6 +384,9 @@ impl Forge {
         for (content, file) in stored {
             let reason = match &content {
                 None => Some("crewdeck no longer has its content"),
+                Some(_) if crewdeck_git::is_secret_file_name(Path::new(&file.name)) => {
+                    Some("its name suggests that it holds secrets")
+                }
                 Some(content) if !file.media_type.is_picture() && holds_token(content) => {
                     Some("it seems to hold a key or token")
                 }
@@ -698,17 +701,21 @@ fn holds_token(content: &[u8]) -> bool {
 }
 
 fn latest_report<'a>(sessions: &[AgentSession], messages: &'a [InboxMessage]) -> Option<&'a str> {
-    let builder = builder_session(sessions)?.id;
+    let from_builder = |id: AgentSessionId| {
+        sessions
+            .iter()
+            .any(|session| session.id == id && session.role == SessionRole::Builder)
+    };
     messages
         .iter()
         .rev()
         .find_map(|message| match &message.body {
-            InboxMessageBody::CrewReport { session_id, report } if *session_id == builder => {
+            InboxMessageBody::CrewReport { session_id, report } if from_builder(*session_id) => {
                 Some(report.as_str())
             }
             InboxMessageBody::StatusReported {
                 session_id, reason, ..
-            } if *session_id == builder => Some(reason.as_str()),
+            } if from_builder(*session_id) => Some(reason.as_str()),
             _ => None,
         })
 }
