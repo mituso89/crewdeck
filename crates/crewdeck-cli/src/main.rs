@@ -1,3 +1,5 @@
+mod moving;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
@@ -16,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
-use crewdeck_core::{AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock};
+use crewdeck_core::{AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock, TaskMover};
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
@@ -110,6 +112,18 @@ enum Command {
     Answer {
         card_id: String,
         choice: String,
+    },
+    Move {
+        task_id: String,
+        #[arg(long, value_name = "VERSION")]
+        confirm: Option<String>,
+    },
+    Moved {
+        #[arg(long)]
+        json: bool,
+    },
+    OpenMoved {
+        moved_id: String,
     },
     Schedule {
         #[command(subcommand)]
@@ -223,9 +237,13 @@ struct AppSettingRequest {
     value: String,
 }
 
+type Crew = crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>;
+
 #[derive(Clone)]
 struct ControlState {
     assistant_changed: Arc<Notify>,
+    crew: watch::Receiver<Option<Crew>>,
+    mover: TaskMover,
     store: Arc<Store>,
     token: Arc<str>,
 }
@@ -294,6 +312,9 @@ impl Command {
             | Self::ReviewerModel { .. }
             | Self::BuilderModel { model: Some(_) }
             | Self::Answer { .. }
+            | Self::Move { .. }
+            | Self::Moved { .. }
+            | Self::OpenMoved { .. }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
@@ -347,6 +368,9 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::ReviewerAgent { agent } => reviewer_agent(&data_dir, agent.as_deref()).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
+        Command::Move { task_id, confirm } => moving::move_task(&data_dir, &task_id, confirm).await,
+        Command::Moved { json } => moving::moved(&data_dir, json).await,
+        Command::OpenMoved { moved_id } => moving::open_moved(&data_dir, &moved_id).await,
         Command::Schedule { command } => schedule(&data_dir, cli.project, command).await,
     }
 }
@@ -396,10 +420,15 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         token,
     };
     let assistant_changed = Arc::new(Notify::new());
+    let (crew, crew_of_seat) = watch::channel(None);
     let app = Router::new()
         .route("/ping", get(ping_handler))
         .route("/say", post(say_handler))
         .route("/answer", post(answer_handler))
+        .route("/move/preview", post(moving::preview_handler))
+        .route("/move", post(moving::move_handler))
+        .route("/moved", post(moving::moved_handler))
+        .route("/moved/open", post(moving::open_handler))
         .route("/care", post(care_handler))
         .route("/worker-location", post(worker_location_handler))
         .route("/finish-mode", post(finish_mode_handler))
@@ -414,6 +443,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/reviewer-agent", post(reviewer_agent_handler))
         .with_state(ControlState {
             assistant_changed: Arc::clone(&assistant_changed),
+            crew: crew_of_seat,
+            mover: TaskMover::new(Arc::clone(&store), data_dir),
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
         });
@@ -448,6 +479,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             Arc::clone(&store),
             profiles,
             assistant_changed,
+            crew,
             quit_requested,
         )));
         print_line!(
@@ -553,12 +585,14 @@ async fn follow_assistant_setting(
     store: Arc<Store>,
     profiles: AgentProfiles,
     changed: Arc<Notify>,
+    crew: watch::Sender<Option<Crew>>,
     mut quit: watch::Receiver<bool>,
 ) {
     let mut printer = seat
         .subscribe()
         .map(|events| tokio::spawn(print_events(events)));
     loop {
+        crew.send_replace(seat.crew());
         tokio::select! {
             biased;
             _ = quit.wait_for(|quit| *quit) => break,
@@ -582,6 +616,7 @@ async fn follow_assistant_setting(
             ),
         }
     }
+    crew.send_replace(None);
     seat.shutdown().await;
     if let Some(printer) = printer {
         printer.abort();
@@ -1779,10 +1814,14 @@ fn client() -> Result<reqwest::Client, String> {
 }
 
 fn request_error(error: &reqwest::Error) -> String {
+    late_request_error(error, CONTROL_ANSWER_WAIT)
+}
+
+fn late_request_error(error: &reqwest::Error, wait: Duration) -> String {
     if error.is_timeout() {
         return format!(
             "the crewdeck core did not answer within {} seconds; the request may still have been carried out, so check before you repeat it",
-            CONTROL_ANSWER_WAIT.as_secs()
+            wait.as_secs()
         );
     }
     if let Some(cause) = std::error::Error::source(error)

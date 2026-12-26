@@ -3,6 +3,7 @@ mod attachments;
 mod awake;
 mod directions;
 mod merge_change;
+mod moving;
 mod notices;
 mod secrets;
 mod updates;
@@ -17,7 +18,7 @@ use crewdeck_acp::{
     AgentProfile, AgentRuntime, CheckRequest, DevinAuthStatus, Error as AcpError, LaunchResolution,
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
-use crewdeck_core::{AgentProfiles, DataDirLock, command_error, read};
+use crewdeck_core::{AgentProfiles, DataDirLock, TaskMover, command_error, read};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AllowAndRemember,
@@ -58,6 +59,7 @@ pub struct AppState {
     pub notices: Arc<Notices>,
     pub inside_wsl: bool,
     pub checks: AgentChecks,
+    pub mover: TaskMover,
 }
 
 impl AppState {
@@ -78,8 +80,11 @@ impl AppState {
         check_root: PathBuf,
     ) -> Result<Self, StoreError> {
         let inside_wsl = inside_wsl();
+        let store = Arc::new(Store::open(path)?);
+        let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
-            store: Arc::new(Store::open(path)?),
+            mover: TaskMover::new(Arc::clone(&store), data_dir),
+            store,
             secrets,
             agent_profiles,
             check_root,
@@ -1429,6 +1434,10 @@ pub fn run() -> Result<(), StartupError> {
             task_record_command,
             start_task_again_command,
             steer_task_command,
+            moving::move_preview_command,
+            moving::move_task_command,
+            moving::moved_tasks_command,
+            moving::open_moved_task_command,
             schedules_command,
             create_schedule_command,
             set_schedule_paused_command,

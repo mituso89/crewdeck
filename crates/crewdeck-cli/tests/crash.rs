@@ -6,6 +6,8 @@
 
 #[cfg(unix)]
 mod hangup;
+#[path = "crash/moving.rs"]
+mod moving;
 mod processes;
 mod support;
 

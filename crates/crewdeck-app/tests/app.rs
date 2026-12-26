@@ -11,7 +11,7 @@ use crewdeck_core::{CrewRuntime, CrewRuntimes};
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
     AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
-    InboxMessage, InboxMessageBody, InboxRecipient, ProjectId, SessionRole, SessionState,
+    InboxMessage, InboxMessageBody, InboxRecipient, MoveView, ProjectId, SessionRole, SessionState,
     SteerTask, SubmitText, Task, TaskEventKind, TaskId, TaskState,
 };
 use tempfile::TempDir;
@@ -1293,4 +1293,51 @@ fn startup_attempt_reports_busy_then_ready_when_the_folder_lock_is_released() {
     drop(held);
     let ready = attempt_startup(&data).unwrap();
     assert!(matches!(ready, StartupAttempt::Ready(_)));
+}
+
+#[tokio::test]
+async fn a_move_finds_the_task_folder_when_the_cache_folder_is_somewhere_else() {
+    const ORIGIN: &str = "https://github.com/acme/demo.git";
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    let remote = dir.path().join("remote.git");
+    std::fs::create_dir(&data).unwrap();
+    init_repo(&repo);
+    git(
+        dir.path(),
+        &["init", "-q", "--bare", &remote.to_string_lossy()],
+    );
+    git(&repo, &["remote", "add", "origin", ORIGIN]);
+    let instead = format!("url.{}.insteadOf", remote.display());
+    git(&repo, &["config", &instead, ORIGIN]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let mut state = AppState::open_with_parts(
+        &data.join("crewdeck.db"),
+        Arc::new(crewdeck_app::MemorySecretStore::default()),
+        std::collections::HashMap::new(),
+        dir.path().join("cache"),
+    )
+    .unwrap();
+    state.mover = state.mover.with_gh_search_path("".into());
+    let project = crewdeck_core::ensure_project(&state.store, &repo)
+        .await
+        .unwrap();
+    let task = state
+        .store
+        .writer()
+        .create_task(project.id, "Fix it", "brief")
+        .await
+        .unwrap();
+    crewdeck_git::Git::new(repo, data.join("worktrees"))
+        .create_worktree(task.id, "main")
+        .await
+        .unwrap();
+
+    let view = state.mover.preview(task.id).await.unwrap();
+
+    assert!(
+        matches!(&view, MoveView::Ready { preview } if preview.title == "Fix it"),
+        "{view:?}"
+    );
 }

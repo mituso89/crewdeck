@@ -1,4 +1,4 @@
-import type { AgentSession, Card, Task, TaskRecord, TaskState } from "@contract";
+import type { AgentSession, Card, MovedHere, Task, TaskRecord, TaskState } from "@contract";
 
 export type RecordTab = "info" | "timeline" | "cards" | "activity" | "worker";
 
@@ -77,6 +77,28 @@ export function savedStart(record: TaskRecord): { fromTaskId: string; base: stri
     if (kind.type === "startedAgain") {
       const { fromTaskId, base, head, start } = kind.saved;
       return { fromTaskId, base, unfinished: head !== start };
+    }
+  }
+  return null;
+}
+
+export function canMove(record: TaskRecord): boolean {
+  return !isFinished(record.task.state) && builderSession(record) !== null;
+}
+
+export function movedAway(record: TaskRecord): { repo: string; keptRef: string } | null {
+  for (const { kind } of record.events) {
+    if (kind.type === "movedAway") {
+      return kind;
+    }
+  }
+  return null;
+}
+
+export function movedHere(record: TaskRecord): MovedHere | null {
+  for (const { kind } of record.events) {
+    if (kind.type === "movedHere") {
+      return kind.moved;
     }
   }
   return null;

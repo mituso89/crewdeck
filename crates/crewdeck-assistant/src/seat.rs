@@ -10,7 +10,9 @@ use crewdeck_crew::{AttachmentReader, CloudReloadAnswer, attachment_parts};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
-use crewdeck_types::{InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, saved_start};
+use crewdeck_types::{
+    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, moved_here, saved_start,
+};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -1110,6 +1112,7 @@ async fn gather_context(
         let mut local_merge_refusal = None;
         let mut saved = None;
         let mut saved_from = None;
+        let mut moved = None;
         let mut unplaced_attachments = Vec::new();
         match &message.body {
             InboxMessageBody::UserMessage { project_id, .. } => {
@@ -1184,7 +1187,9 @@ async fn gather_context(
             }
             InboxMessageBody::TaskStartedAgain { task_id } => {
                 task = reader.task(*task_id)?;
-                saved = saved_start(&reader.events(*task_id)?).cloned();
+                let events = reader.events(*task_id)?;
+                saved = saved_start(&events).cloned();
+                moved = moved_here(&events).cloned();
                 if let Some(saved) = &saved {
                     saved_from = reader
                         .task(saved.from_task_id)?
@@ -1240,6 +1245,7 @@ async fn gather_context(
             session,
             saved,
             saved_from,
+            moved,
             in_cloud,
             review_recorded,
             pinned_reviewer_refused,

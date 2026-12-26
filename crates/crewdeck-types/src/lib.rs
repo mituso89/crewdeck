@@ -8,6 +8,7 @@ mod ids;
 mod inbox;
 mod ipc;
 mod keyboard;
+mod moving;
 mod project;
 mod remembered;
 mod review;
@@ -45,6 +46,11 @@ pub use ipc::{
     SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
+pub use moving::{
+    FileLeftOut, MovePreview, MoveResult, MoveStart, MoveTask, MoveView, MovedAnswer, MovedFile,
+    MovedHere, MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility, moved_here,
+    unsettled_move,
+};
 pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,

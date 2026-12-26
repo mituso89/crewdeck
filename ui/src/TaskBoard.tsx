@@ -74,9 +74,10 @@ function Group({ label, counted = true, tasks, ...row }: GroupProps) {
 interface TaskBoardProps extends RowContext {
   tasks: Task[];
   onClose: (event: { detail: number }) => void;
+  onMoved: () => void;
 }
 
-export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onOpen }: TaskBoardProps) {
+export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onMoved, onOpen }: TaskBoardProps) {
   const groups = groupTasks(tasks);
   const row = { keyOf, projectNameOf, now, onOpen };
   return (
@@ -85,6 +86,9 @@ export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onOpen }:
         <div className="row">
           <span className="board-heading">Task board</span>
           <span style={{ flex: 1 }} />
+          <button type="button" className="btn ghost small" onClick={onMoved}>
+            Moved tasks
+          </button>
           <div className="card-tools">
             <button type="button" className="tool-btn" aria-label="Close task board" onClick={onClose}>
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">

@@ -2122,6 +2122,23 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   scrollbar-width: thin;
 }
 .unfinished { color: var(--hot); }
+.record-body.move { padding-right: 16px; }
+.move-lead { margin: 0 0 14px; color: var(--muted); }
+.move-changed { margin: 0 0 10px; color: var(--hot); }
+.move-error { color: var(--danger); overflow-wrap: anywhere; }
+.move-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 11em;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.move-list { margin: 0; padding-left: 16px; overflow-wrap: anywhere; }
+.move-list.long { max-height: 11em; overflow-y: auto; scrollbar-width: thin; }
+.move-list.messages { white-space: pre-wrap; }
+.moved-details { margin-top: 6px; }
+.moved-details summary { cursor: pointer; }
+.moved-details > div, .moved-details > ul { margin-top: 6px; }
 .record-links { display: flex; flex-wrap: wrap; gap: 6px; }
 .record-age {
   margin-left: 10px;

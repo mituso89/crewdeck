@@ -2,20 +2,24 @@ mod card;
 mod ending;
 mod error;
 mod gh;
+mod moving;
 mod pr;
 mod process;
 mod text;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, PoisonError};
 use std::time::Duration;
 
 use crewdeck_git::{Git, TaskWorktree};
 use crewdeck_store::{AssistantAction, PullRequestCardDetails, Store};
 use crewdeck_types::{
-    Card, CardId, Project, Task, TaskEvent, TaskId, crash_point, unsettled_pull_request_merge,
+    Card, CardId, Project, Task, TaskEvent, TaskEventKind, TaskId, crash_point, unsettled_move,
+    unsettled_pull_request_merge,
 };
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
 use ending::{Ended, Standing, TaskWork};
@@ -23,6 +27,7 @@ use ending::{Ended, Standing, TaskWork};
 pub use card::address_html;
 pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
+pub use moving::MoveStep;
 pub use pr::{
     CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,
     ReviewDecision,
@@ -35,6 +40,21 @@ pub const FINISH_OPTION_ID: &str = "finish";
 
 const READ_ATTEMPTS: u32 = 4;
 const READ_DELAY: Duration = Duration::from_secs(1);
+
+type TaskLocks = LazyLock<std::sync::Mutex<HashMap<TaskId, Arc<Mutex<()>>>>>;
+
+static TASK_DEPARTURES: TaskLocks = LazyLock::new(Default::default);
+
+async fn lock_departure(task_id: TaskId) -> OwnedMutexGuard<()> {
+    let lock = Arc::clone(
+        TASK_DEPARTURES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(task_id)
+            .or_default(),
+    );
+    lock.lock_owned().await
+}
 
 #[derive(Debug, Clone)]
 pub struct Forge {
@@ -106,7 +126,21 @@ impl Forge {
     }
 
     pub async fn open_pr(&self, task_id: TaskId, reviewed_head: &str) -> Result<PullRequest> {
+        let _departing = lock_departure(task_id).await;
         let state = self.state(task_id).await?;
+        if unsettled_move(&state.events).is_some() {
+            return Err(crewdeck_store::Error::TaskMoving(task_id).into());
+        }
+        if state
+            .events
+            .iter()
+            .any(|event| matches!(event.kind, TaskEventKind::MovedAway { .. }))
+        {
+            return Err(crewdeck_store::Error::Invalid(
+                "the task already moved to another computer".to_owned(),
+            )
+            .into());
+        }
         let git = self.git(&state.project);
         let dir = git.repo().to_path_buf();
         let recorded = card::latest_pull_request(&state.events);

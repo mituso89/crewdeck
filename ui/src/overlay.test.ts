@@ -37,6 +37,7 @@ describe("coversDeck", () => {
   it("is true only for the centred board and task record", () => {
     expect(coversDeck("board")).toBe(true);
     expect(coversDeck("record")).toBe(true);
+    expect(coversDeck("moved")).toBe(true);
     expect(coversDeck("none")).toBe(false);
     expect(coversDeck("maximized")).toBe(false);
     expect(coversDeck("tasks")).toBe(false);

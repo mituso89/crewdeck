@@ -168,6 +168,11 @@ export type FileDrag =
   | { type: "left" }
   | { type: "dropped" };
 
+export interface FileLeftOut {
+  name: string;
+  reason: string;
+}
+
 export type FileNote = "nowExecutable" | "noLongerExecutable" | "symbolicLink" | "submodule";
 
 export type FinishMode = "land" | "pullRequest";
@@ -253,6 +258,88 @@ export interface MergeReview {
   findings: ReviewFinding[];
 }
 
+export interface MovePreview {
+  version: string;
+  repo: string;
+  visibility: RepoVisibility;
+  reference: string;
+  base: string;
+  title: string;
+  brief: string;
+  report?: string | null;
+  answers: MovedAnswer[];
+  commits: string[];
+  files: string[];
+  earlierFiles: string[];
+  unfinished: boolean;
+  attachments: MovedFile[];
+  leftOut: FileLeftOut[];
+  ignoredFiles: boolean;
+}
+
+export type MoveResult =
+  | { kind: "moved"; task: Task }
+  | { kind: "changed"; preview: MovePreview };
+
+export interface MoveStart {
+  base: string;
+  head: string;
+  start: string;
+  commit: string;
+}
+
+export interface MoveTask {
+  taskId: TaskId;
+  version?: string | null;
+}
+
+export type MoveView =
+  | { kind: "ready"; preview: MovePreview }
+  | { kind: "sent"; repo: string };
+
+export interface MovedAnswer {
+  question: string;
+  answer: string;
+  note?: string | null;
+}
+
+export interface MovedFile {
+  name: string;
+  sizeBytes: number;
+}
+
+export interface MovedHere {
+  saved: SavedStart;
+  key: string;
+  report?: string | null;
+  answers: MovedAnswer[];
+}
+
+export interface MovedTask {
+  id: TaskId;
+  projectId: ProjectId;
+  repo: string;
+  base: string;
+  sentAtMs: number;
+  key: string;
+  title: string;
+  brief: string;
+  report?: string | null;
+  answers: MovedAnswer[];
+  unfinished: boolean;
+  attachments: MovedFile[];
+}
+
+export interface MovedTasks {
+  tasks: MovedTask[];
+  problems: MovedTasksProblem[];
+}
+
+export interface MovedTasksProblem {
+  projectId: ProjectId;
+  message: string;
+}
+
 export interface NewAttachment {
   name: string;
   base64: string;
@@ -262,6 +349,11 @@ export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMiss
 
 export interface NotificationsChanged {
   problem?: NotificationProblem | null;
+}
+
+export interface OpenMovedTask {
+  projectId: ProjectId;
+  id: TaskId;
 }
 
 export type PictureSupport =
@@ -302,6 +394,8 @@ export interface RememberedCommand {
 export interface RemoveProject {
   projectId: ProjectId;
 }
+
+export type RepoVisibility = "public" | "private" | "internal" | "unknown";
 
 export interface Review {
   head: string;
@@ -492,6 +586,10 @@ export type TaskEventKind =
   | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }
   | { type: "localDiscarded"; cardId: CardId; branch: string; base: string; head: string; keptRef: string; savedHead?: string | null }
   | { type: "startedAgain"; saved: SavedStart }
+  | { type: "moveStarted"; start: MoveStart }
+  | { type: "moveStopped"; reason: string }
+  | { type: "movedAway"; repo: string; keptRef: string }
+  | { type: "movedHere"; moved: MovedHere }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "agentSelfApprovalConfigured" }
   | { type: "rememberedCommandAllowed"; sessionId: AgentSessionId; command: string }

@@ -191,6 +191,10 @@ pub enum Error {
         "the origin remote `{url}` is not a GitHub repository; cloud workers need a GitHub repository connected to your Devin organization"
     )]
     UnsupportedOrigin { url: String },
+    #[error(
+        "origin fetches from {repo} but also uses another address, for example a separate push URL, so a moved task could end up in another repository; make `git remote get-url origin` and `git remote get-url --push --all origin` name the same repository, then try again"
+    )]
+    OriginPushesElsewhere { repo: String },
     #[error("the target branch `{base}` is not on origin; push it first")]
     BaseNotOnOrigin { base: String },
     #[error(
@@ -201,6 +205,16 @@ pub enum Error {
         "the task branch `{branch}` on origin has commits that this computer does not have; crewdeck never force pushes, so nothing was pushed"
     )]
     TaskBranchDiverged { branch: String },
+    #[error(
+        "the work was built on newer commits of `{base}` than this computer has; pull `{base}` here first, then try again"
+    )]
+    BaseBehindMovedTask { base: String },
+    #[error(
+        "the work lands on `{base}`, which is not a local branch on this computer; create it first, for example with `git branch {base} origin/{base}`, then try again"
+    )]
+    MovedTaskBaseMissing { base: String },
+    #[error("the moved task on origin cannot be read: {reason}")]
+    MovedTaskUnreadable { reason: String },
     #[error("HEAD is detached")]
     DetachedHead,
 }

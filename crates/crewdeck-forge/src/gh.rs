@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewdeck_git::Git;
+use crewdeck_types::RepoVisibility;
 use serde::Deserialize;
 
 use crate::pr::{
@@ -122,6 +123,32 @@ impl Gh {
         Ok(())
     }
 
+    pub(crate) async fn repository(&self, dir: &Path, repo: &str) -> Result<Repository> {
+        let output = self
+            .execute(
+                dir,
+                argv![
+                    "repo",
+                    "view",
+                    host_repo(repo),
+                    "--json",
+                    "visibility,viewerPermission",
+                ],
+            )
+            .await?;
+        let raw: RawRepository = serde_json::from_slice(&output.stdout)
+            .map_err(|error| Error::MalformedOutput(format!("repository JSON: {error}")))?;
+        Ok(Repository {
+            visibility: match raw.visibility.to_ascii_uppercase().as_str() {
+                "PUBLIC" => RepoVisibility::Public,
+                "PRIVATE" => RepoVisibility::Private,
+                "INTERNAL" => RepoVisibility::Internal,
+                _ => RepoVisibility::Unknown,
+            },
+            read_only: matches!(raw.viewer_permission.as_deref(), Some("READ" | "TRIAGE")),
+        })
+    }
+
     async fn rules(&self, dir: &Path, pr: &str) -> Result<MergeRules> {
         let output = self
             .execute(
@@ -215,6 +242,18 @@ struct RawPullRequest {
     base_ref_name: String,
     is_cross_repository: bool,
     status_check_rollup: Option<Vec<RawCheck>>,
+}
+
+pub(crate) struct Repository {
+    pub(crate) visibility: RepoVisibility,
+    pub(crate) read_only: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRepository {
+    visibility: String,
+    viewer_permission: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

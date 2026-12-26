@@ -266,6 +266,20 @@ pub fn tasks_started_from(conn: &Connection, from: TaskId) -> Result<Vec<Task>> 
     collect(conn, &sql, [from.to_string()], task_row)
 }
 
+pub fn tasks_moved_from(conn: &Connection, from: TaskId) -> Result<Vec<Task>> {
+    let sql = format!(
+        "SELECT {TASK_COLUMNS} FROM tasks
+         WHERE EXISTS (
+             SELECT 1 FROM task_events
+             WHERE task_events.task_id = tasks.id
+               AND json_extract(task_events.body, '$.type') = 'movedHere'
+               AND json_extract(task_events.body, '$.moved.saved.fromTaskId') = ?1
+         )
+         ORDER BY created_at_ms"
+    );
+    collect(conn, &sql, [from.to_string()], task_row)
+}
+
 pub fn task_from_message_title(
     conn: &Connection,
     origin: InboxMessageId,

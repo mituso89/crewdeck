@@ -85,7 +85,7 @@ const REPOSITORY_ENV: [&str; 16] = [
 
 const STDERR_LIMIT: usize = 64 * 1024;
 pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
-pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) const MISSING_FILES_TIMEOUT: Duration = Duration::from_mins(30);
 
 pub(crate) struct HeldFolder {

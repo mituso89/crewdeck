@@ -563,7 +563,7 @@ pub(crate) fn short_head(head: &str) -> String {
     head.chars().take(SHORT_HEAD_CHARS).collect()
 }
 
-fn escape_html(text: &str) -> String {
+pub(crate) fn escape_html(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
