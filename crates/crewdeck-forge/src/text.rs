@@ -142,7 +142,7 @@ pub(crate) fn has_token(word: &str) -> bool {
         })
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+pub(crate) fn shorten(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }

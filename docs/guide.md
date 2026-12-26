@@ -1194,7 +1194,7 @@ To take the task back, open it from `Moved tasks` on the first computer.
 - the task's commits that `origin` does not have yet, with their full messages, and edits that are not committed, as one extra commit
 - every file in those commits, also one that a later commit removed or changed back; the preview lists such files separately
 - the title and the brief
-- the last report of the crewmate
+- the last status report of a crewmate, and the last message of a crewmate when it came later; when both together are too long, the start of the message is cut
 - your answers on decision cards, with your notes
 - the task's attached files
 
@@ -1210,7 +1210,7 @@ Everything that is sent can be read by everyone who can read the repository.
 In a public repository, that is everyone on the internet, and the preview says so.
 crewdeck asks the [GitHub CLI](https://cli.github.com) `gh` whether the repository is public; without `gh`, or when it is signed out, you can still move the task, but the preview says that crewdeck could not find out.
 crewdeck stores the task at `refs/crewdeck/moved/<task-id>`, which is not a branch: it does not appear in GitHub's list of branches and never touches your own branches.
-When the other computer opens the task, crewdeck replaces what is stored there with a small marker without your texts.
+When the other computer opens the task, crewdeck replaces what is stored there with a small marker without your texts; a fingerprint in it lets the first computer see which version was opened.
 GitHub can keep the replaced content for a while for someone who knows its exact commit id, so do not count on it being gone.
 
 **Secrets.**
@@ -1240,6 +1240,12 @@ Open its record and press `Move` again: crewdeck asks GitHub whether the task ar
 If you want to keep the task here instead, press `Move`, then `Not now` when the preview appears, and ask the assistant to go on.
 If crewdeck stops while it opens a task, open it again on the same computer.
 
+An upload may take ten minutes; then crewdeck stops it, together with the programs that Git started for it.
+On Windows, or when crewdeck itself is ended during the upload, such a program can keep running and still finish the upload later.
+GitHub then holds an earlier version of the task, and `Move` refuses to send a newer one: it says so and keeps the task open here.
+Look first whether another computer opened the earlier version.
+To send the newer version instead, delete the earlier one with the command below and move the task again.
+
 The markers stay on GitHub and are a few bytes each.
 To delete the one of a task that was opened, run this in the project folder:
 
@@ -1247,7 +1253,7 @@ To delete the one of a task that was opened, run this in the project folder:
 git push origin --delete refs/crewdeck/moved/<task-id>
 ```
 
-Do not delete one for a task that is still waiting: that removes the sent task from GitHub.
+Do not delete one for a task that is still waiting, unless you want to replace that version: it removes the sent task from GitHub.
 The first computer still has the work at `refs/crewdeck/kept/<task-id>`.
 
 ### Reaching saved work with git

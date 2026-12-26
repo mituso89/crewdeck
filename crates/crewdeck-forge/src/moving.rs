@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
-use crewdeck_git::{Claim, DiscardUncommitted, Git, MovingWork};
+use crewdeck_git::{Claim, Delivery, DiscardUncommitted, Git, MovingWork};
 use crewdeck_store::{AttachmentFile, NewMovedTask, check_attachment};
 use crewdeck_types::{
     AgentSession, AgentSessionId, CardPurpose, FileLeftOut, InboxMessage, InboxMessageBody,
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::card::{escape_html, latest_pull_request};
-use crate::text::{has_token, without_private_text};
+use crate::text::{has_token, shorten, without_private_text};
 use crate::{Error, Forge, Result, TaskState as TaskFacts, lock_departure};
 
 const FORMAT: u32 = 1;
@@ -24,6 +24,8 @@ const FILE_LIMIT: usize = 64;
 const TITLE_LIMIT: usize = 500;
 const KEY_LIMIT: usize = 40;
 const NAMED_FILES: usize = 5;
+const REPORT_LIMIT: usize = 8_000;
+const CUT_START: &str = "...(start of this message cut)\n";
 const LINE_PART: u64 = 1024 * 1024;
 const PART_OVERLAP: usize = 256;
 
@@ -109,16 +111,32 @@ impl Forge {
     }
 
     async fn earlier_move_arrived(&self, state: &TaskFacts, git: &Git) -> Result<bool> {
-        if unsettled_move(&state.events).is_none() {
+        let Some(start) = unsettled_move(&state.events) else {
             return Ok(false);
-        }
+        };
         let task_id = state.task.id;
-        let tip = git.moved_tip(task_id).await.map_err(Error::from_push)?;
-        if tip.is_none() {
-            self.unlock_move(task_id, "the earlier attempt never reached GitHub")
-                .await?;
+        match git
+            .delivery(task_id, &start.commit)
+            .await
+            .map_err(Error::from_push)?
+        {
+            Delivery::Arrived => Ok(true),
+            Delivery::Missing => {
+                self.unlock_move(task_id, "the earlier attempt never reached GitHub")
+                    .await?;
+                Ok(false)
+            }
+            Delivery::OtherVersion => Err(self.refuse_other_version(task_id).await?),
         }
-        Ok(tip.is_some())
+    }
+
+    async fn refuse_other_version(&self, task_id: TaskId) -> Result<Error> {
+        self.unlock_move(task_id, "GitHub already holds an earlier version of it")
+            .await?;
+        Ok(Error::MoveRefused(format!(
+            "GitHub already holds an earlier version of this task, from a move that did not finish, so this version was not sent and the task stays open here. Another computer may have opened the earlier version, so look there first. To send this version instead, run `git push origin --delete {}` in the project folder and move the task again",
+            Git::moved_ref(task_id)
+        )))
     }
 
     pub async fn unlock_move(&self, task_id: TaskId, reason: &str) -> Result<()> {
@@ -214,9 +232,10 @@ impl Forge {
             return Ok(());
         };
         let error = Error::from_push(error);
-        match git.moved_tip(task_id).await {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => {
+        match git.delivery(task_id, &start.commit).await {
+            Ok(Delivery::Arrived) => Ok(()),
+            Ok(Delivery::OtherVersion) => Err(self.refuse_other_version(task_id).await?),
+            Ok(Delivery::Missing) => {
                 self.unlock_move(task_id, "GitHub did not take the task")
                     .await?;
                 Err(error)
@@ -354,9 +373,11 @@ impl Forge {
                 });
             }
         }
-        let report = latest_report(sessions, messages)
-            .map(without_private_text)
-            .or_else(|| earlier.and_then(|moved| moved.report.clone()));
+        let report = last_report(
+            sessions,
+            messages,
+            earlier.and_then(|moved| moved.report.as_deref()),
+        );
         let (files, left_out) = self.carried_files(state.task.id).await?;
         Ok(Carried {
             report,
@@ -700,24 +721,58 @@ fn holds_token(content: &[u8]) -> bool {
         .any(has_token)
 }
 
-fn latest_report<'a>(sessions: &[AgentSession], messages: &'a [InboxMessage]) -> Option<&'a str> {
+fn last_report(
+    sessions: &[AgentSession],
+    messages: &[InboxMessage],
+    earlier: Option<&str>,
+) -> Option<String> {
     let from_builder = |id: AgentSessionId| {
         sessions
             .iter()
             .any(|session| session.id == id && session.role == SessionRole::Builder)
     };
-    messages
-        .iter()
-        .rev()
-        .find_map(|message| match &message.body {
-            InboxMessageBody::CrewReport { session_id, report } if from_builder(*session_id) => {
-                Some(report.as_str())
-            }
+    let mut status = None;
+    let mut later = None;
+    for message in messages {
+        match &message.body {
             InboxMessageBody::StatusReported {
                 session_id, reason, ..
-            } if from_builder(*session_id) => Some(reason.as_str()),
-            _ => None,
-        })
+            } if from_builder(*session_id) => {
+                status = Some(reason.as_str());
+                later = None;
+            }
+            InboxMessageBody::CrewReport { session_id, report } if from_builder(*session_id) => {
+                later = Some(report.as_str());
+            }
+            _ => {}
+        }
+    }
+    let first = status
+        .map(|text| ("Last status report", text))
+        .or_else(|| earlier.map(|text| ("Report from an earlier computer", text)))
+        .map(|(name, text)| (name, without_private_text(text)));
+    let later = later.map(without_private_text);
+    match (first, later) {
+        (Some((name, first)), Some(later)) if first.trim() != later.trim() => {
+            let first = shorten(&first, REPORT_LIMIT / 2);
+            let start = format!("{name}:\n{first}\n\nLater message:\n");
+            let room = REPORT_LIMIT - start.chars().count();
+            Some(format!("{start}{}", end_of(&later, room)))
+        }
+        (first, later) => first.map(|(_, text)| text).or(later),
+    }
+}
+
+fn end_of(text: &str, limit: usize) -> String {
+    let length = text.chars().count();
+    if length <= limit {
+        return text.to_owned();
+    }
+    let skipped = length + CUT_START.chars().count() - limit;
+    CUT_START
+        .chars()
+        .chain(text.chars().skip(skipped))
+        .collect()
 }
 
 fn one_line(text: &str) -> String {

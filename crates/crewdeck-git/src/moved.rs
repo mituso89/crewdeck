@@ -3,6 +3,8 @@ use std::io::{Seek, SeekFrom};
 use std::path::Path;
 
 use crewdeck_types::TaskId;
+use sha2::{Digest, Sha256};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::process::argv;
 use crate::{
@@ -20,6 +22,7 @@ const MARKER_FILE: &str = "opened";
 const MOVED_MESSAGE: &str = "crewdeck: a task on its way to another computer";
 const MARKER_MESSAGE: &str = "crewdeck: this task was opened on another computer";
 const LISTING_LIMIT: usize = 64 * 1024;
+const MARKER_LIMIT: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovingCommit {
@@ -64,6 +67,13 @@ pub struct MovedContent {
 pub enum Claim {
     Ours,
     Taken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Missing,
+    Arrived,
+    OtherVersion,
 }
 
 impl Git {
@@ -213,7 +223,25 @@ impl Git {
         Ok(WrittenMove { commit, tree })
     }
 
-    pub async fn moved_tip(&self, task_id: TaskId) -> Result<Option<String>> {
+    pub async fn delivery(&self, task_id: TaskId, commit: &str) -> Result<Delivery> {
+        match self.moved_tip(task_id).await? {
+            None => return Ok(Delivery::Missing),
+            Some(tip) if tip == commit => return Ok(Delivery::Arrived),
+            Some(_) => {}
+        }
+        let id = task_id.to_string();
+        let _fetching = self.fetch_moved(&id).await?;
+        let tip = self
+            .rev_parse(&self.repo, &format!("{ARRIVED_PREFIX}{id}"))
+            .await?;
+        Ok(if self.marks_opening_of(&tip, commit).await? {
+            Delivery::Arrived
+        } else {
+            Delivery::OtherVersion
+        })
+    }
+
+    async fn moved_tip(&self, task_id: TaskId) -> Result<Option<String>> {
         let listed = self
             .run_network(argv!["ls-remote", "origin", Self::moved_ref(task_id)])
             .await?;
@@ -242,7 +270,7 @@ impl Git {
         Ok(())
     }
 
-    pub async fn arrived_tasks(&self) -> Result<Vec<ArrivedTask>> {
+    async fn fetch_moved(&self, which: &str) -> Result<OwnedMutexGuard<()>> {
         let fetching = self.lock_repo(&REPO_FETCHES).await?;
         self.run_transfer(argv![
             "fetch",
@@ -252,9 +280,14 @@ impl Git {
             "--no-write-fetch-head",
             "--refmap=",
             "origin",
-            format!("+{MOVED_PREFIX}*:{ARRIVED_PREFIX}*"),
+            format!("+{MOVED_PREFIX}{which}:{ARRIVED_PREFIX}{which}"),
         ])
         .await?;
+        Ok(fetching)
+    }
+
+    pub async fn arrived_tasks(&self) -> Result<Vec<ArrivedTask>> {
+        let fetching = self.fetch_moved("*").await?;
         let listed = self
             .run(
                 &self.repo,
@@ -421,8 +454,8 @@ impl Git {
         let marker = {
             let _writing = self.lock_writes().await?;
             let marker = match self.commit_of(&claimed).await? {
-                Some(marker) => marker,
-                None => self.write_marker().await?,
+                Some(marker) if self.marks_opening_of(&marker, commit).await? => marker,
+                _ => self.write_marker(commit).await?,
             };
             for (reference, target) in [
                 (format!("{OPENING_PREFIX}{task_id}"), commit),
@@ -446,8 +479,8 @@ impl Git {
         }
     }
 
-    async fn write_marker(&self) -> Result<String> {
-        let content = format!("{}\n", TaskId::new());
+    async fn write_marker(&self, opened: &str) -> Result<String> {
+        let content = format!("{}\n{}\n", fingerprint(opened), TaskId::new());
         let tree = self
             .write_files(&[(MARKER_FILE.to_owned(), content.as_bytes())])
             .await?;
@@ -463,6 +496,23 @@ impl Git {
             )
             .await?;
         Ok(output.status.success())
+    }
+
+    async fn marks_opening_of(&self, marker: &str, commit: &str) -> Result<bool> {
+        let shown = self
+            .execute_limited(
+                &self.repo,
+                argv!["cat-file", "blob", format!("{marker}:{MARKER_FILE}")],
+                MARKER_LIMIT,
+            )
+            .await?;
+        if !shown.status.success()
+            && let Some(detail) = shown.missing_data()
+        {
+            return Err(Error::GitDataMissing { detail });
+        }
+        let opened = String::from_utf8_lossy(&shown.stdout);
+        Ok(shown.status.success() && opened.lines().next() == Some(fingerprint(commit).as_str()))
     }
 
     async fn tree_of(&self, commit: &str) -> Result<String> {
@@ -510,6 +560,13 @@ impl Git {
             .await?,
         )
     }
+}
+
+fn fingerprint(commit: &str) -> String {
+    Sha256::digest(commit.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn not_on_origin(tip: &str) -> Vec<OsString> {

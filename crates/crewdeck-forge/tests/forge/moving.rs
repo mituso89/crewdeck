@@ -1136,6 +1136,105 @@ async fn a_move_that_stopped_after_the_push_is_finished_later() {
 }
 
 #[tokio::test]
+async fn an_earlier_version_on_github_never_counts_as_this_move() {
+    for opened_meanwhile in [false, true] {
+        let fixture = Fixture::new();
+        let (task, worktree, _) = fixture.moving_task().await;
+        let locked_commit = || {
+            let events = fixture.store.reader().unwrap().events(task.id).unwrap();
+            unsettled_move(&events).unwrap().commit.clone()
+        };
+        fixture.forge.lock_for_move(task.id, true).await.unwrap();
+        let given_up = locked_commit();
+        fixture
+            .forge
+            .unlock_move(task.id, "timed out")
+            .await
+            .unwrap();
+        let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+        git_repo.push_move(task.id, &given_up).await.unwrap();
+        if opened_meanwhile {
+            Computer::new(&fixture, "there")
+                .await
+                .open(task.id)
+                .await
+                .unwrap();
+        }
+        let reference = Git::moved_ref(task.id);
+        let on_github = fixture.remote_branch_head(&reference);
+        write_file(&worktree.path, "newer.txt", "newer work\n");
+
+        let preview = fixture.ready(task.id).await;
+        let step = fixture.forge.lock_for_move(task.id, true).await.unwrap();
+        let refused = fixture
+            .forge
+            .send_move(task.id, step, Some(&preview.version))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(refused.contains("earlier version"), "{refused}");
+        assert!(!fixture.is_moving(task.id));
+
+        fixture.forge.lock_for_move(task.id, true).await.unwrap();
+        let refused = fixture.forge.move_view(task.id).await.unwrap_err();
+
+        assert!(refused.to_string().contains("earlier version"), "{refused}");
+        assert!(!fixture.is_moving(task.id));
+        assert!(worktree.path.join("newer.txt").exists());
+        assert_eq!(fixture.remote_branch_head(&reference), on_github);
+
+        git(
+            &fixture.repo,
+            &argv!["push", "-q", "origin", "--delete", reference.clone()],
+        );
+        assert_eq!(fixture.send(task.id).await.state, TaskState::Done);
+        let sent = git(
+            &fixture.remote,
+            &argv!["show", format!("{reference}^:newer.txt")],
+        );
+        assert_eq!(sent, "newer work");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_transfer_that_is_given_up_ends_its_helpers_too() {
+    use std::io::{BufRead, BufReader, Read};
+
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.moving_task().await;
+    let pipe = fixture.state_path.with_file_name("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    fixture.on_push(&format!(
+        "exec 9>'{}'; echo started >&9; sleep 5; echo finished >&9; exit 0",
+        pipe.display()
+    ));
+    let started = tokio::task::spawn_blocking(move || {
+        let mut said = BufReader::new(fs::File::open(pipe).unwrap());
+        let mut line = String::new();
+        said.read_line(&mut line).unwrap();
+        (said, line)
+    });
+    let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+
+    let (mut said, line) = tokio::select! {
+        pushed = git_repo.push_move(task.id, &head) => panic!("the push ended: {pushed:?}"),
+        started = started => started.unwrap(),
+    };
+
+    assert_eq!(line, "started\n");
+    let rest = tokio::task::spawn_blocking(move || {
+        let mut rest = String::new();
+        said.read_to_string(&mut rest).unwrap();
+        rest
+    });
+    assert_eq!(rest.await.unwrap(), "");
+    assert_eq!(fixture.moved_refs(), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn only_one_computer_opens_a_task_and_its_words_leave_github() {
     let fixture = Fixture::new();
     let (task, _, _) = fixture.moving_task().await;
@@ -1359,7 +1458,83 @@ async fn the_newest_report_of_any_builder_moves_and_never_one_of_a_reviewer() {
         .unwrap();
     assert_eq!(
         fixture.ready(back.id).await.report.as_deref(),
-        Some("docs written")
+        Some("Last status report:\ntests pass\n\nLater message:\ndocs written")
+    );
+}
+
+#[tokio::test]
+async fn a_text_without_news_never_replaces_the_last_status_report() {
+    const FILLER: &str = "The crewmate's turn ended (end turn) without a reply.";
+    let fixture = Fixture::new();
+    let writer = fixture.store.writer();
+    let (task, _, _) = fixture.moving_task().await;
+    let session = fixture.store.reader().unwrap().sessions(task.id).unwrap()[0].id;
+    let say = async |session, text: &str| {
+        writer
+            .post_crew_report(InboxRecipient::Assistant, session, text)
+            .await
+            .unwrap();
+    };
+    let report = async |text: &str| {
+        writer
+            .report_session_status(session, TaskState::Running, text.to_owned())
+            .await
+            .unwrap();
+    };
+
+    say(session, "only a message").await;
+    let sent = fixture.ready(task.id).await.report.unwrap();
+    assert_eq!(sent, "only a message");
+
+    report("parser done").await;
+    let sent = fixture.ready(task.id).await.report.unwrap();
+    assert_eq!(sent, "parser done");
+
+    say(session, "parser done").await;
+    let sent = fixture.ready(task.id).await.report.unwrap();
+    assert_eq!(sent, "parser done");
+
+    let status = format!("tests fail with {TOKEN}");
+    report(&status).await;
+    say(session, &format!("{}the {TOKEN} end", "x ".repeat(5_000))).await;
+    let sent = fixture.ready(task.id).await.report.unwrap();
+    assert!(
+        sent.starts_with("Last status report:\ntests fail with [removed]\n\nLater message:\n"),
+        "{sent}"
+    );
+    assert!(sent.ends_with("x the [removed] end"), "{sent}");
+    assert_eq!(sent.chars().count(), 8_000);
+
+    report("parser done").await;
+    say(session, FILLER).await;
+    let both = format!("Last status report:\nparser done\n\nLater message:\n{FILLER}");
+    assert_eq!(fixture.ready(task.id).await.report.unwrap(), both);
+
+    fixture.send(task.id).await;
+    let there = Computer::new(&fixture, "there").await;
+    assert_eq!(there.waiting().await.tasks[0].report.as_ref(), Some(&both));
+    let opened = there.open(task.id).await.unwrap();
+    there.start_work(opened.id).await;
+    let events = there.store.reader().unwrap().events(opened.id).unwrap();
+    assert_eq!(moved_here(&events).unwrap().report.as_ref(), Some(&both));
+    let session = there
+        .store
+        .writer()
+        .record_session(builder(opened.id, WorkerLocation::Local), "go".to_owned())
+        .await
+        .unwrap();
+    there
+        .store
+        .writer()
+        .post_crew_report(InboxRecipient::Assistant, session.id, "usage limit reached")
+        .await
+        .unwrap();
+    let MoveView::Ready { preview } = there.forge.move_view(opened.id).await.unwrap() else {
+        panic!("the opened task was not sent yet");
+    };
+    assert_eq!(
+        preview.report.unwrap(),
+        format!("Report from an earlier computer:\n{both}\n\nLater message:\nusage limit reached")
     );
 }
 
