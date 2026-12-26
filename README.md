@@ -11,7 +11,7 @@ The assistant runs on Devin or Claude, and each project chooses Devin, Claude, o
 ## Quick start
 
 1. Download the installer for your platform from the [latest release](https://github.com/mituso89/crewdeck/releases/latest) and install it with [the install guide](docs/install.md).
-   [The v0.2.0 release notes](docs/releases/v0.2.0.md) list what is in this release.
+   [The v0.4.0 release notes](docs/releases/v0.4.0.md) list what is in this release.
 2. Make sure `git --version` works in a terminal.
    The install guide has [per-platform Git installation notes](docs/install.md#other-software-needed).
 3. Install one agent for the assistant and sign in: the [Devin CLI](https://docs.devin.ai/cli) with `devin auth login`, or Claude Code with `claude auth login`.

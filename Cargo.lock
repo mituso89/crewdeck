@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-acp"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.23.1",
@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-app"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "crewdeck-acp",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-assistant"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-acp",
  "crewdeck-crew",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-cli"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "clap",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-core"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.23.1",
  "crewdeck-acp",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-crew"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-acp",
  "crewdeck-git",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-forge"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-git",
  "crewdeck-store",
@@ -1054,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-git"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-types",
  "junction",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-inbox"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-store",
  "crewdeck-types",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-mcp"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "crewdeck-store",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-store"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-types",
  "image",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "crewdeck-types"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "jiff 1.1.0",
  "schemars 1.2.3",
@@ -6535,7 +6535,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "crewdeck-types",
  "schemars 1.2.3",

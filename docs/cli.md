@@ -434,7 +434,7 @@ If crewdeck stops at the exact moment a merge is refused, the refusal note card 
 A message cut off after it started work can produce a `The assistant could not handle this` card instead of a `The assistant hit an error during this work` card.
 Every write is synced to disk, so an abrupt stop, including power loss, cannot lose a committed task, card, answer, or message.
 A database that fails SQLite's integrity check is reported as damaged at startup and left untouched.
-If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
+If reviewer startup is interrupted after the review session is created and both close attempts fail, crewdeck can leave that session untracked.
 Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 
 ## Live Devin smoke run

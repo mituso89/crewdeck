@@ -1,7 +1,7 @@
 # crewdeck user guide
 
 This guide is for a first-time user.
-It follows the app as it works in v0.2.
+It follows the app as it works in v0.4.
 
 ## Install
 
@@ -514,7 +514,7 @@ It never updates to an older version.
 | Debian package | No. The row says so and shows no button. Download the new `.deb` and install it with `apt`. |
 | Unpacked AppImage, or a program that does not come from one of these packages, such as a plain `cargo build` | No. The row says so and shows no button. |
 
-crewdeck v0.2.0 has no updater, so the step from v0.2.0 to the next version is a normal download and install.
+crewdeck v0.2.0 has no updater, so the step from v0.2.0 to v0.4.0 is a normal download and install.
 
 On macOS, crewdeck is not signed with an Apple developer certificate.
 The update does not need one: it is checked with crewdeck's own update key.
@@ -1600,7 +1600,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
-- If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
+- If reviewer startup is interrupted after the review session is created and both close attempts fail, crewdeck can leave that session untracked.
 - On Windows, a quit ends the short programs that crewdeck runs to look up a sign-in or the Node.js version, but programs that these started themselves can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
