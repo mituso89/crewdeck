@@ -25,6 +25,7 @@ const TITLE_LIMIT: usize = 500;
 const KEY_LIMIT: usize = 40;
 const NAMED_FILES: usize = 5;
 const LINE_PART: u64 = 1024 * 1024;
+const PART_OVERLAP: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveStep {
@@ -631,38 +632,56 @@ fn first_names(mut found: Vec<String>) -> String {
 
 fn files_with_tokens(patch: impl Read) -> std::io::Result<Vec<String>> {
     let mut found = Vec::new();
+    let mut commit = String::new();
+    let mut parents = 1;
+    let mut parents_without = HashMap::new();
     let mut file = String::new();
-    let mut parents = None;
+    let mut in_hunk = false;
+    let mut counted = false;
     let mut adds = false;
     let mut starts_line = true;
+    let mut kept = Vec::new();
     let mut reader = BufReader::new(patch);
     loop {
-        let mut part = Vec::new();
-        Read::take(&mut reader, LINE_PART).read_until(b'\n', &mut part)?;
-        if part.is_empty() {
+        let mut part = std::mem::take(&mut kept);
+        if Read::take(&mut reader, LINE_PART).read_until(b'\n', &mut part)? == 0 {
             return Ok(found);
         }
         let ends_line = part.ends_with(b"\n");
         let text = String::from_utf8_lossy(&part);
         let line = text.trim_end();
         if starts_line {
-            adds = false;
-            if line.starts_with("diff --") {
-                parents = None;
+            adds = in_hunk && !counted && line.starts_with('+');
+            if let Some(ids) = line.strip_prefix("commit ") {
+                in_hunk = false;
+                if ids != commit {
+                    ids.clone_into(&mut commit);
+                    parents = ids.split(' ').skip(1).count().max(1);
+                    parents_without.clear();
+                }
+            } else if line.starts_with("diff --") {
+                in_hunk = false;
+                counted = false;
             } else if line.starts_with("@@") {
-                parents = Some(line.bytes().take_while(|byte| *byte == b'@').count() - 1);
-            } else if let Some(parents) = parents {
-                let marks = line.bytes().take(parents).collect::<Vec<_>>();
-                adds = marks.contains(&b'+') && !marks.contains(&b'-');
-            } else if let Some(name) = line.strip_prefix("+++ ") {
+                in_hunk = true;
+            } else if !in_hunk && let Some(name) = line.strip_prefix("+++ ") {
                 let name = name.trim_matches('"');
                 file = name.strip_prefix("b/").unwrap_or(name).to_owned();
             }
         }
-        if adds && line.split_whitespace().any(has_token) && !found.contains(&file) {
-            found.push(file.clone());
+        if adds && line.split_whitespace().any(has_token) {
+            adds = false;
+            counted = true;
+            let without = parents_without.entry(file.clone()).or_insert(0);
+            *without += 1;
+            if *without == parents && !found.contains(&file) {
+                found.push(file.clone());
+            }
         }
         starts_line = ends_line;
+        if !ends_line {
+            kept = part.split_off(part.len().saturating_sub(PART_OVERLAP));
+        }
     }
 }
 
@@ -808,16 +827,29 @@ mod tests {
     #[test]
     fn only_added_lines_with_a_token_name_their_file() {
         let patch = format!(
-            "diff --git a/added.txt b/added.txt\n--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+key={TOKEN}\n\
-             diff --git a/removed.txt b/removed.txt\n--- a/removed.txt\n+++ b/removed.txt\n@@ -1 +0,0 @@\n-{TOKEN}\n\
-             diff --cc merged.txt\n--- a/merged.txt\n--- a/merged.txt\n+++ b/merged.txt\n@@@ -1,1 -1,1 +1,1 @@@\n- {TOKEN}\n++clean\n\
-             diff --cc fixed.txt\n--- a/fixed.txt\n+++ b/fixed.txt\n@@@ -1,1 -1,1 +1,1 @@@\n +{TOKEN}\n"
+            "commit c p\ndiff --git a/added.txt b/added.txt\n--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+key={TOKEN}\n\
+             diff --git a/removed.txt b/removed.txt\n--- a/removed.txt\n+++ b/removed.txt\n@@ -1 +0,0 @@\n-{TOKEN}\n"
         );
 
+        assert_eq!(files_with_tokens(patch.as_bytes()).unwrap(), ["added.txt"]);
+    }
+
+    #[test]
+    fn a_merge_names_only_files_with_a_token_that_no_parent_had() {
+        let side = |file: &str, lines: &str| {
+            format!(
+                "commit m p1 p2\ndiff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n{lines}"
+            )
+        };
+        let twice = format!("@@ -1 +1 @@\n+{TOKEN}\n@@ -9 +9 @@\n+{TOKEN}\n");
+        let from_one_parent = side("known.txt", &twice) + &side("known.txt", "@@ -3 +3 @@\n+x\n");
+        let new = side("new.txt", &twice) + &side("new.txt", &twice);
+
         assert_eq!(
-            files_with_tokens(patch.as_bytes()).unwrap(),
-            ["added.txt", "fixed.txt"]
+            files_with_tokens(from_one_parent.as_bytes()).unwrap(),
+            Vec::<String>::new()
         );
+        assert_eq!(files_with_tokens(new.as_bytes()).unwrap(), ["new.txt"]);
     }
 
     #[test]
@@ -825,6 +857,17 @@ mod tests {
         let patch = format!(
             "diff --git a/long.txt b/long.txt\n+++ b/long.txt\n@@ -0,0 +1 @@\n+{} {TOKEN}\n",
             "x ".repeat(1024 * 1024)
+        );
+
+        assert_eq!(files_with_tokens(patch.as_bytes()).unwrap(), ["long.txt"]);
+    }
+
+    #[test]
+    fn a_token_across_two_parts_of_a_long_line_is_found() {
+        let start = "+".len() + "key ".len();
+        let filler = "x ".repeat((1024 * 1024 - start - 10) / 2);
+        let patch = format!(
+            "diff --git a/long.txt b/long.txt\n+++ b/long.txt\n@@ -0,0 +1 @@\n+key {filler}{TOKEN}\n"
         );
 
         assert_eq!(files_with_tokens(patch.as_bytes()).unwrap(), ["long.txt"]);

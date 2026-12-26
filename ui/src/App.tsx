@@ -430,6 +430,11 @@ export function App() {
     [keyOfTask, refresh],
   );
 
+  const showError = useCallback(
+    (text: string) => setReceipt({ text, error: true, atMs: Date.now() }),
+    [],
+  );
+
   const openMoved = useCallback(
     (input: OpenMovedTask): Promise<void> =>
       openMovedTask(input).then(({ task, created }) =>
@@ -869,6 +874,7 @@ export function App() {
           now={now}
           load={movedTasks}
           onOpen={openMoved}
+          onLateError={showError}
           onClose={() => setOverlay("none")}
         />
       )}
@@ -902,6 +908,7 @@ export function App() {
           onStartAgain={() => startAgain(record.task)}
           onMovePreview={previewMove}
           onMove={(version) => move(record.task, version)}
+          onLateMoveResult={(text) => showError(`${keyOfTask(record.task)}: ${text}`)}
         />
       )}
       {deckVisible && (

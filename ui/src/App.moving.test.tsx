@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { MovedTask, MovePreview, Snapshot, Task, TaskRecord } from "@contract";
+import type { MovedTask, MovePreview, MoveResult, Snapshot, Task, TaskRecord } from "@contract";
 
 import { App } from "./App";
 import {
@@ -239,6 +239,34 @@ describe("moving a task away", () => {
     expect(container.querySelector(".receipt")?.textContent).toContain("DE-4 is waiting on GitHub");
   });
 
+  it("tells a result that sent nothing after the record was closed", async () => {
+    const outcomes: [() => Promise<MoveResult>, string][] = [
+      [() => Promise.resolve({ kind: "changed", preview }), "Nothing was sent, and the crewmate is now stopped."],
+      [() => Promise.reject(new Error("it stays locked here")), "it stays locked here"],
+    ];
+    for (const [outcome, expected] of outcomes) {
+      let finish = () => {};
+      vi.mocked(moveTask).mockImplementationOnce(
+        () => new Promise((resolve, reject) => (finish = () => void outcome().then(resolve, reject))),
+      );
+      const container = await renderApp();
+      await openRecordOfTask(container);
+      await press(container, "Move");
+      await press(container, "Move to GitHub");
+      await press(container, "Close task record");
+      expect(container.querySelector(".receipt.error")).toBeNull();
+
+      finish();
+      await flush();
+
+      const told = container.querySelector(".receipt.error")?.textContent;
+      expect(told).toContain("DE-4: ");
+      expect(told).toContain(expected);
+      act(() => root?.unmount());
+      container.remove();
+    }
+  });
+
   it("says that the crewmate is already stopped when an earlier press stopped it", async () => {
     vi.mocked(taskRecord).mockResolvedValue({
       ...record,
@@ -262,6 +290,7 @@ describe("moving a task away", () => {
 
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("the task changed after you looked");
     expect(button(container, "Move to GitHub")).toBeUndefined();
+    expect(container.querySelector(".receipt.error")).toBeNull();
 
     await press(container, "Look again");
 
@@ -364,6 +393,23 @@ describe("opening a moved task", () => {
     const row = container.querySelector('[role="listitem"][aria-label="Write the parser"]');
     expect(row?.querySelector('[role="alert"]')?.textContent).toBe("pull `main` here first, then try again");
     expect(button(container, "Open Write the parser here")?.disabled).toBe(false);
+  });
+
+  it("tells why a task could not be opened after the list was closed", async () => {
+    let fail = () => {};
+    vi.mocked(openMovedTask).mockImplementation(
+      () => new Promise((_, reject) => (fail = () => reject(new Error("pull `main` here first")))),
+    );
+    const container = await renderApp();
+    await press(container, "Task board");
+    await press(container, "Moved tasks");
+    await press(container, "Open Write the parser here");
+    await press(container, "Close moved tasks");
+
+    fail();
+    await flush();
+
+    expect(container.querySelector(".receipt.error")?.textContent).toBe("Write the parser: pull `main` here first");
   });
 
   it("says when nothing waits, names projects that could not be asked, and checks again", async () => {

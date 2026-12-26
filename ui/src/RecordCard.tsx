@@ -46,6 +46,7 @@ interface RecordCardProps {
   onStartAgain: () => Promise<void>;
   onMovePreview: () => Promise<MoveView>;
   onMove: (version: string | null) => Promise<MovePreview | null>;
+  onLateMoveResult: (text: string) => void;
 }
 
 const TABS: { id: RecordTab; label: string }[] = [
@@ -458,6 +459,7 @@ export function RecordCard({
   onStartAgain,
   onMovePreview,
   onMove,
+  onLateMoveResult,
 }: RecordCardProps) {
   const [tab, setTab] = useState<RecordTab>("info");
   const [starting, setStarting] = useState(false);
@@ -490,6 +492,7 @@ export function RecordCard({
             crewStopped={record.sessions.every((session) => session.state === "closed")}
             load={onMovePreview}
             onMove={onMove}
+            onLateResult={onLateMoveResult}
             onCancel={() => setMoving(false)}
           />
         ) : (

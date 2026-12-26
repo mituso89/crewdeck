@@ -151,6 +151,7 @@ function render(
         onStartAgain={handlers.onStartAgain}
         onMovePreview={() => new Promise(() => {})}
         onMove={() => Promise.resolve(null)}
+        onLateMoveResult={() => {}}
       />,
     );
   });

@@ -6,13 +6,15 @@ import { formatAge } from "./events";
 import { errorText } from "./ipc";
 import { AnswerList, fileSize } from "./MovePanel";
 import { KeyTip } from "./Shortcuts";
-import { VisibleText } from "./VisibleText";
+import { useIsMounted } from "./useIsMounted";
+import { visibleString, VisibleText } from "./VisibleText";
 
 interface MovedTasksProps {
   projects: Project[];
   now: number;
   load: () => Promise<MovedTaskList>;
   onOpen: (input: OpenMovedTask) => Promise<void>;
+  onLateError: (text: string) => void;
   onClose: () => void;
 }
 
@@ -21,16 +23,24 @@ interface RowProps {
   projectName: string;
   now: number;
   onOpen: (input: OpenMovedTask) => Promise<void>;
+  onLateError: (text: string) => void;
 }
 
-function MovedTaskRow({ task, projectName, now, onOpen }: RowProps) {
+function MovedTaskRow({ task, projectName, now, onOpen, onLateError }: RowProps) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isMounted = useIsMounted();
   const open = () => {
     setOpening(true);
     setError(null);
     onOpen({ projectId: task.projectId, id: task.id })
-      .catch((cause: unknown) => setError(errorText(cause)))
+      .catch((cause: unknown) => {
+        if (isMounted()) {
+          setError(errorText(cause));
+        } else {
+          onLateError(`${visibleString(task.title)}: ${errorText(cause)}`);
+        }
+      })
       .finally(() => setOpening(false));
   };
   const age = formatAge(now - task.sentAtMs);
@@ -90,7 +100,7 @@ function MovedTaskRow({ task, projectName, now, onOpen }: RowProps) {
   );
 }
 
-export function MovedTasks({ projects, now, load, onOpen, onClose }: MovedTasksProps) {
+export function MovedTasks({ projects, now, load, onOpen, onLateError, onClose }: MovedTasksProps) {
   const [found, setFound] = useState<MovedTaskList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -166,6 +176,7 @@ export function MovedTasks({ projects, now, load, onOpen, onClose }: MovedTasksP
                   projectName={nameOf(task.projectId)}
                   now={now}
                   onOpen={onOpen}
+                  onLateError={onLateError}
                 />
               ))}
             </div>

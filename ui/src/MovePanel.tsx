@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { MovedAnswer, MovedFile, MovePreview, MoveView, RepoVisibility } from "@contract";
 
 import { errorText } from "./ipc";
+import { useIsMounted } from "./useIsMounted";
 import { VisibleText } from "./VisibleText";
 
 const VISIBILITY: Record<RepoVisibility, { text: string; warns: boolean }> = {
@@ -14,6 +15,9 @@ const VISIBILITY: Record<RepoVisibility, { text: string; warns: boolean }> = {
     warns: true,
   },
 };
+
+const WORK_CHANGED =
+  "The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped.";
 
 export function fileSize(bytes: number): string {
   if (bytes < 1000) {
@@ -146,15 +150,17 @@ interface MovePanelProps {
   crewStopped: boolean;
   load: () => Promise<MoveView>;
   onMove: (version: string | null) => Promise<MovePreview | null>;
+  onLateResult: (text: string) => void;
   onCancel: () => void;
 }
 
-export function MovePanel({ crewStopped, load, onMove, onCancel }: MovePanelProps) {
+export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }: MovePanelProps) {
   const [view, setView] = useState<MoveView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const [changed, setChanged] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const isMounted = useIsMounted();
 
   useEffect(() => {
     let current = true;
@@ -188,14 +194,23 @@ export function MovePanel({ crewStopped, load, onMove, onCancel }: MovePanelProp
     setError(null);
     onMove(view.kind === "ready" ? view.preview.version : null)
       .then((preview) => {
-        if (preview) {
+        if (!preview) {
+          return;
+        }
+        if (isMounted()) {
           setView({ kind: "ready", preview });
           setChanged(true);
+        } else {
+          onLateResult(`${WORK_CHANGED} Press Move to look again.`);
         }
       })
       .catch((cause: unknown) => {
-        setView(null);
-        setError(errorText(cause));
+        if (isMounted()) {
+          setView(null);
+          setError(errorText(cause));
+        } else {
+          onLateResult(errorText(cause));
+        }
       })
       .finally(() => setMoving(false));
   };
@@ -225,8 +240,7 @@ export function MovePanel({ crewStopped, load, onMove, onCancel }: MovePanelProp
           <>
             {changed && (
               <p className="move-changed" role="alert">
-                The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped. Read what
-                would be sent now, then press Move to GitHub again.
+                {WORK_CHANGED} Read what would be sent now, then press Move to GitHub again.
               </p>
             )}
             <p className="move-lead">

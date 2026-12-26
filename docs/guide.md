@@ -1680,7 +1680,7 @@ A second `crewdeck-cli run` exits with an already-running error.
   Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
 - Tasks move between computers through github.com only.
 - Moving a task has been tested with scripted agents and a local Git server, not on github.com itself, and not by hand on macOS or Windows.
-- Moving a task does not check pictures or other binary files in the commits for secrets.
+- Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.

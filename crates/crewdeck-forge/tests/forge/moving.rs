@@ -542,6 +542,61 @@ async fn a_repository_that_changed_after_the_preview_is_shown_first() {
 }
 
 #[tokio::test]
+async fn a_token_that_git_does_not_show_in_a_diff_still_stops_the_move() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, ".gitattributes", "*.snap -diff\n");
+    write_file(&fixture.repo, "shared.snap", "start\n");
+    git(&fixture.repo, &argv!["add", "."]);
+    git(&fixture.repo, &argv!["commit", "-q", "-m", "snapshots"]);
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    let (task, worktree, _) = fixture.moving_task().await;
+
+    let picture = format!("\u{0}PNG\n{}\n", "pixels ".repeat(50_000));
+    write_file(&worktree.path, "picture.png", &picture);
+    fixture.ready(task.id).await;
+
+    for name in ["page.snap", "picture.png"] {
+        write_file(&worktree.path, name, &format!("\u{0}\nkey={TOKEN}\n"));
+        if name.ends_with("snap") {
+            write_file(&worktree.path, name, &format!("key={TOKEN}\n"));
+        }
+        let message = fixture.refusal(task.id).await;
+        assert!(message.contains(name), "{message}");
+        assert!(!message.contains(TOKEN), "{message}");
+        fs::remove_file(worktree.path.join(name)).unwrap();
+    }
+
+    let commit_all = |dir: &Path, message: &str| {
+        git(dir, &argv!["add", "--all"]);
+        git(dir, &argv!["commit", "-q", "-m", message]);
+    };
+    write_file(&worktree.path, "shared.snap", "task\n");
+    commit_all(&worktree.path, "task side");
+    write_file(&fixture.repo, "shared.snap", "main\n");
+    write_file(&fixture.repo, "known.txt", &format!("{TOKEN}\n"));
+    commit_all(&fixture.repo, "main side");
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    git(
+        &worktree.path,
+        &argv!["merge", "-q", "--no-commit", "-s", "ours", "main"],
+    );
+    write_file(&worktree.path, "known.txt", &format!("{TOKEN}\n"));
+    write_file(&worktree.path, "shared.snap", "both\n");
+    commit_all(&worktree.path, "merge");
+    fixture.ready(task.id).await;
+
+    write_file(&worktree.path, "shared.snap", &format!("{TOKEN}\n"));
+    git(&worktree.path, &argv!["add", "--all"]);
+    git(
+        &worktree.path,
+        &argv!["commit", "-q", "--amend", "-m", "merge"],
+    );
+    let message = fixture.refusal(task.id).await;
+    assert!(message.contains("shared.snap"), "{message}");
+    assert!(!message.contains("known.txt"), "{message}");
+}
+
+#[tokio::test]
 async fn a_token_in_a_commit_message_stops_the_move_and_whole_messages_are_shown() {
     let fixture = Fixture::new();
     let (task, worktree, _) = fixture.moving_task().await;
