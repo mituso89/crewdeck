@@ -64,7 +64,19 @@ impl CrashFixture {
         let dir = tempfile::tempdir().expect("tempdir");
         let gh = self.gh();
         let remote = gh.state()["remote"].as_str().expect("remote").to_owned();
-        run_git(dir.path(), &["clone", "-q", "-b", "main", &remote, "repo"]);
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                "-c",
+                "core.autocrlf=false",
+                "-b",
+                "main",
+                &remote,
+                "repo",
+            ],
+        );
         let repo = dir.path().join("repo");
         let origin = "https://github.com/acme/demo.git";
         run_git(&repo, &["remote", "set-url", "origin", origin]);
@@ -310,17 +322,9 @@ fn a_crewmate_that_is_starting_again_holds_the_move_back() {
         }}],
         "response":{"stopReason":"end_turn","usage":null}
     });
-    let _core = here.start(
-        None,
-        &json!([
-            create_spawn_turn(),
-            recover,
-            immediate_turn(),
-            immediate_turn()
-        ]),
-        &json!([]),
-        "devin",
-    );
+    let mut turns = vec![create_spawn_turn()];
+    turns.resize(8, recover);
+    let _core = here.start(None, &json!(turns), &json!([]), "devin");
     let turn = json!({
         "steps":[
             {"type":"writeFile","path":"draft.txt","contents":"half\n"},
@@ -333,16 +337,45 @@ fn a_crewmate_that_is_starting_again_holds_the_move_back() {
     script["sessionLoad"]["waitForFile"] = json!(release);
     write_script_value(&here.dir.path().join("crew-script.json"), &script);
     say(&here.data, &here.repo, "add hello.txt");
-    let crew_log = here.dir.path().join("crew.jsonl");
+    let has_died = |task: &str| {
+        record(&here.data, task).events.iter().any(|event| {
+            matches!(
+                event.kind,
+                TaskEventKind::SessionStateChanged {
+                    to: SessionState::Dead,
+                    ..
+                }
+            )
+        })
+    };
     wait_for(
         || {
-            read_log_lines(&crew_log).iter().any(|line| {
-                line["type"] == "received" && line["message"]["method"] == "session/load"
-            })
+            tasks_json(&here.data)
+                .first()
+                .is_some_and(|task| has_died(task["id"].as_str().expect("task id")))
         },
-        "the crewmate to start again",
+        "the crewmate to die",
     );
+    say(&here.data, &here.repo, "start the crewmate again");
+    let crew_log = here.dir.path().join("crew.jsonl");
     let task = task_id(&here.data);
+    let deadline = std::time::Instant::now() + support::DEADLINE;
+    while !read_log_lines(&crew_log)
+        .iter()
+        .any(|line| line["type"] == "received" && line["message"]["method"] == "session/load")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the crewmate did not start again\nassistant: {:#?}\ncrew: {:#?}\nsessions: {:#?}",
+            support::mcp_results(
+                &read_log_lines(&here.dir.path().join("assistant.jsonl")),
+                "recover_crewmate"
+            ),
+            read_log_lines(&crew_log),
+            record(&here.data, &task).sessions
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 
     let refused = run_cli(&here.data, &["move", &task, "--confirm", "any"]);
 
