@@ -352,7 +352,7 @@ crewdeck-cli --data-dir ./data open-moved 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
 
 `open-moved` opens a moved task on this computer; the id is the one that `moved` prints.
 Running it twice does not open two tasks.
-The success output is `opened task <new-task-id> (<title>)`, or `already opened here as task <task-id> (<title>)`.
+The success output is `opened task <new-task-id> (<title>)`, or `already opened here as task <task-id> (<title>)` when this computer already opened the version that is on GitHub.
 
 `move`, `moved` and `open-moved` require a running `crewdeck-cli run` process; see [Process model](#process-model) for how long they wait.
 When the command is stopped before the answer arrives, the core still finishes the work.

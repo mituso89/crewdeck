@@ -1,9 +1,9 @@
 use crewdeck_forge::MoveStep;
 use crewdeck_git::{Claim, TaskWorktree};
-use crewdeck_store::AttachmentFile;
+use crewdeck_store::{AttachmentFile, NewMovedTask};
 use crewdeck_types::{
-    InboxMessageBody, InboxRecipient, MovePreview, MoveResult, MoveView, MovedTasks, Project,
-    RepoVisibility, SessionState, TaskState, WorkerLocation, moved_here, saved_start,
+    InboxMessageBody, InboxRecipient, MovePreview, MoveResult, MoveView, MovedHere, MovedTasks,
+    Project, RepoVisibility, SessionState, TaskState, WorkerLocation, moved_here, saved_start,
     unsettled_move,
 };
 
@@ -1153,12 +1153,9 @@ async fn an_earlier_version_on_github_never_counts_as_this_move() {
             .unwrap();
         let git_repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
         git_repo.push_move(task.id, &given_up).await.unwrap();
+        let there = Computer::new(&fixture, "there").await;
         if opened_meanwhile {
-            Computer::new(&fixture, "there")
-                .await
-                .open(task.id)
-                .await
-                .unwrap();
+            there.open(task.id).await.unwrap();
         }
         let reference = Git::moved_ref(task.id);
         let on_github = fixture.remote_branch_head(&reference);
@@ -1194,7 +1191,63 @@ async fn an_earlier_version_on_github_never_counts_as_this_move() {
             &argv!["show", format!("{reference}^:newer.txt")],
         );
         assert_eq!(sent, "newer work");
+
+        let earlier = there.tasks();
+        assert_eq!(earlier.len(), usize::from(opened_meanwhile));
+        assert_eq!(there.waiting().await.tasks[0].id, task.id);
+        let arrived = there.git().arrived_tasks().await.unwrap();
+        let claim = there.git().claim_move(task.id, &arrived[0].commit).await;
+        assert_eq!(claim.unwrap(), Claim::Ours);
+        assert_eq!(there.waiting().await.tasks[0].id, task.id);
+        let newer = there.open(task.id).await.unwrap();
+        assert!(earlier.iter().all(|task| task.id != newer.id));
+        let worktree = there.start_work(newer.id).await;
+        assert!(worktree.path.join("newer.txt").exists());
+        assert_eq!(there.open(task.id).await.unwrap().id, newer.id);
+        assert_eq!(there.waiting().await, MovedTasks::default());
+        assert_eq!(there.tasks().len(), earlier.len() + 1);
+        for task in earlier {
+            let worktree = there.start_work(task.id).await;
+            assert!(!worktree.path.join("newer.txt").exists());
+        }
     }
+}
+
+#[tokio::test]
+async fn a_version_with_only_a_newer_report_is_not_the_opened_one() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.moving_task().await;
+    fixture.send(task.id).await;
+    let there = Computer::new(&fixture, "there").await;
+    let opened = there.open(task.id).await.unwrap();
+    let events = there.store.reader().unwrap().events(opened.id).unwrap();
+    let version = moved_here(&events).unwrap().clone();
+    let open = async |moved: &MovedHere| {
+        there
+            .store
+            .writer()
+            .open_moved_task(NewMovedTask {
+                project_id: there.project.id,
+                title: "Fix the bug".to_owned(),
+                brief: String::new(),
+                moved: moved.clone(),
+                files: Vec::new(),
+            })
+            .await
+            .unwrap()
+    };
+
+    let (same, created) = open(&version).await;
+    assert_eq!((same.id, created), (opened.id, false));
+
+    let newer = MovedHere {
+        report: Some("tests pass".to_owned()),
+        ..version
+    };
+    let (other, created) = open(&newer).await;
+    assert!(created);
+    assert_ne!(other.id, opened.id);
+    assert_eq!(open(&newer).await.0.id, other.id);
 }
 
 #[cfg(unix)]

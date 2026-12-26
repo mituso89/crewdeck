@@ -77,6 +77,23 @@ struct Arrived {
     file_sizes: Vec<u64>,
 }
 
+impl Arrived {
+    fn version(&self, from_task_id: TaskId) -> MovedHere {
+        let details = &self.details;
+        MovedHere {
+            saved: SavedStart {
+                from_task_id,
+                base: details.base.clone(),
+                head: details.head.clone(),
+                start: self.start.clone(),
+            },
+            key: details.key.clone(),
+            report: details.report.clone(),
+            answers: details.answers.clone(),
+        }
+    }
+}
+
 impl Forge {
     pub async fn move_view(&self, task_id: TaskId) -> Result<MoveView> {
         let state = self.state(task_id).await?;
@@ -481,19 +498,20 @@ impl Forge {
         };
         let mut tasks = Vec::new();
         for task in arrived {
-            let opened = self
-                .read_store(move |reader| reader.task_opened_from(task.id))
-                .await;
-            match opened {
-                Ok(None) => {}
-                Ok(Some(_)) => continue,
+            let arrived = match read_arrived(&git, task.commit).await {
+                Ok(arrived) => arrived,
                 Err(error) => {
                     problem(error.to_string());
                     continue;
                 }
-            }
-            match read_arrived(&git, task.commit).await {
-                Ok(arrived) => tasks.push(shown(project.id, &repo, task.id, arrived)),
+            };
+            let version = arrived.version(task.id);
+            match self
+                .read_store(move |reader| reader.task_opened_from(&version))
+                .await
+            {
+                Ok(None) => tasks.push(shown(project.id, &repo, task.id, arrived)),
+                Ok(Some(_)) => {}
                 Err(error) => problem(error.to_string()),
             }
         }
@@ -513,12 +531,6 @@ impl Forge {
                     })
             })
             .await?;
-        if let Some(task) = self
-            .read_store(move |reader| reader.task_opened_from(id))
-            .await?
-        {
-            return Ok((task, false));
-        }
         let git = self.git(&project);
         github_repo(&git).await?;
         let commit = git
@@ -530,6 +542,14 @@ impl Forge {
             .map(|task| task.commit)
             .ok_or_else(already_taken)?;
         let arrived = read_arrived(&git, commit).await?;
+        let moved = arrived.version(id);
+        let version = moved.clone();
+        if let Some(task) = self
+            .read_store(move |reader| reader.task_opened_from(&version))
+            .await?
+        {
+            return Ok((task, false));
+        }
         let files = arrived_files(&git, &arrived).await?;
         let Arrived {
             commit,
@@ -555,17 +575,7 @@ impl Forge {
                 project_id,
                 title: details.title,
                 brief: details.brief,
-                moved: MovedHere {
-                    saved: SavedStart {
-                        from_task_id: id,
-                        base: details.base,
-                        head: details.head,
-                        start,
-                    },
-                    key: details.key,
-                    report: details.report,
-                    answers: details.answers,
-                },
+                moved,
                 files,
             })
             .await?;
@@ -575,7 +585,8 @@ impl Forge {
 
 fn already_taken() -> Error {
     Error::MoveRefused(
-        "this task is no longer waiting on GitHub; another computer opened it".to_owned(),
+        "this task is no longer waiting on GitHub; another computer opened it, or it was deleted there"
+            .to_owned(),
     )
 }
 

@@ -1,6 +1,6 @@
 use crewdeck_types::{
     CardId, CardShape, InboxMessageBody, InboxRecipient, MoveStart, MovedHere, ProjectId, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState, unsettled_move,
+    TaskEvent, TaskEventKind, TaskId, TaskState, moved_here, unsettled_move,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -81,8 +81,11 @@ fn merge_answer_is_pending(tx: &Transaction<'_>, events: &[TaskEvent]) -> Result
     Ok(false)
 }
 
-fn opened_from(conn: &Connection, from: TaskId) -> Result<Option<Task>> {
-    for task in queries::tasks_moved_from(conn, from)? {
+fn opened_from(conn: &Connection, version: &MovedHere) -> Result<Option<Task>> {
+    for task in queries::tasks_moved_from(conn, version.saved.from_task_id)? {
+        if moved_here(&queries::events(conn, task.id)?) != Some(version) {
+            continue;
+        }
         let never_started =
             task.state == TaskState::Cancelled && queries::sessions(conn, task.id)?.is_empty();
         if !never_started {
@@ -93,8 +96,12 @@ fn opened_from(conn: &Connection, from: TaskId) -> Result<Option<Task>> {
 }
 
 impl Reader {
-    pub fn task_opened_from(&self, from: TaskId) -> Result<Option<Task>> {
-        opened_from(&self.conn, from)
+    pub fn task_opened_from(&self, version: &MovedHere) -> Result<Option<Task>> {
+        opened_from(&self.conn, version)
+    }
+
+    pub fn tasks_moved_from(&self, from: TaskId) -> Result<Vec<Task>> {
+        queries::tasks_moved_from(&self.conn, from)
     }
 }
 
@@ -198,7 +205,7 @@ impl Writer {
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
             move |tx, now| {
-                if let Some(task) = opened_from(tx, moved.saved.from_task_id)? {
+                if let Some(task) = opened_from(tx, &moved)? {
                     return Ok((task, false));
                 }
                 let task = insert_task_in_tx(tx, project_id, title, brief, None, now)?;

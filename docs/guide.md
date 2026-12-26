@@ -1245,6 +1245,7 @@ On Windows, or when crewdeck itself is ended during the upload, such a program c
 GitHub then holds an earlier version of the task, and `Move` refuses to send a newer one: it says so and keeps the task open here.
 Look first whether another computer opened the earlier version.
 To send the newer version instead, delete the earlier one with the command below and move the task again.
+A computer that opened the earlier version then lists the newer one under `Moved tasks` too, and `Open here` starts a separate task from it.
 
 The markers stay on GitHub and are a few bytes each.
 To delete the one of a task that was opened, run this in the project folder:

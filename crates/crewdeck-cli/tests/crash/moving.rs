@@ -237,6 +237,74 @@ fn moves_to_the_other_computer(agent: &str) {
 }
 
 #[test]
+fn a_newer_version_opens_where_the_earlier_one_was_opened() {
+    let here = CrashFixture::with_pull_requests();
+    let (_core, task) = here.work_on_a_task(None, "devin");
+    let given_up = version_in(&succeed(&here.data, &["move", &task]));
+    let objects = support::git_output(
+        &here.repo,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objecttype) %(objectname)",
+        ],
+    );
+    let mut show = vec!["show", "-s", "--format=%T %H"];
+    show.extend(
+        objects
+            .lines()
+            .filter_map(|line| line.strip_prefix("commit ")),
+    );
+    let commits = support::git_output(&here.repo, &show);
+    let commit = commits
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{given_up} ")))
+        .expect("the commit of the given up move");
+    let reference = format!("refs/crewdeck/moved/{task}");
+    run_git(
+        &here.repo,
+        &["push", "-q", "origin", &format!("{commit}:{reference}")],
+    );
+    let there = here.other_computer();
+    let quiet = json!([immediate_turn(), immediate_turn(), immediate_turn()]);
+    let _other = there.start(None, &quiet, &quiet, "devin");
+    let said = succeed(&there.data, &["open-moved", &task]);
+    assert!(said.starts_with("opened task "), "{said}");
+    let earlier = task_id(&there.data);
+    std::fs::write(
+        here.data.join("worktrees").join(&task).join("newer.txt"),
+        "newer\n",
+    )
+    .expect("newer work");
+    let newer = version_in(&succeed(&here.data, &["move", &task]));
+    let refused = run_cli(&here.data, &["move", &task, "--confirm", &newer]);
+    assert!(text(&refused).contains("earlier version"), "{refused:?}");
+    run_git(
+        &here.repo,
+        &["push", "-q", "origin", "--delete", &reference],
+    );
+
+    here.move_away(&task);
+
+    assert_eq!(moved(&there.data)["tasks"][0]["id"], json!(task));
+    let said = succeed(&there.data, &["open-moved", &task]);
+    assert!(said.starts_with("opened task "), "{said}");
+    assert!(!said.contains(&earlier), "{said}");
+    let opened = said
+        .trim_start_matches("opened task ")
+        .split(' ')
+        .next()
+        .expect("task id");
+    let again = succeed(&there.data, &["open-moved", &task]);
+    assert!(
+        again.starts_with(&format!("already opened here as task {opened} ")),
+        "{again}"
+    );
+    assert_eq!(tasks_json(&there.data).len(), 2);
+    assert_eq!(moved(&there.data)["tasks"], json!([]));
+}
+
+#[test]
 fn a_devin_task_moves_to_the_other_computer() {
     moves_to_the_other_computer("devin");
 }

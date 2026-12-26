@@ -153,18 +153,16 @@ impl TaskMover {
     }
 
     pub async fn open_by_id(&self, id: TaskId) -> Result<(TaskStartedAgain, i64), CommandError> {
-        if let Some(task) = read(&self.store, move |reader| reader.task_opened_from(id)).await? {
-            let last_seq = read(&self.store, Reader::last_seq).await?;
-            return Ok((
-                TaskStartedAgain {
-                    task,
-                    created: false,
-                },
-                last_seq,
-            ));
-        }
         let MovedTasks { tasks, problems } = self.moved_tasks().await?;
-        let Some(found) = tasks.iter().find(|task| task.id == id) else {
+        let waiting = tasks.iter().find(|task| task.id == id);
+        let project_id = match waiting {
+            Some(task) => Some(task.project_id),
+            None => read(&self.store, move |reader| reader.tasks_moved_from(id))
+                .await?
+                .last()
+                .map(|task| task.project_id),
+        };
+        let Some(project_id) = project_id else {
             let mut message = format!("no moved task {id} is waiting for this computer");
             for problem in problems {
                 message.push_str("; ");
@@ -172,11 +170,7 @@ impl TaskMover {
             }
             return Err(CommandError { message });
         };
-        self.open(OpenMovedTask {
-            project_id: found.project_id,
-            id,
-        })
-        .await
+        self.open(OpenMovedTask { project_id, id }).await
     }
 }
 
