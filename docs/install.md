@@ -31,8 +31,7 @@ The [v0.4.0 release notes](releases/v0.4.0.md) describe what is new in this rele
 
 The AppImage, the Windows installer and the macOS app can update themselves from Settings > General, after you press the button.
 The Debian package cannot: download the new `.deb` and install it with `apt` as below.
-crewdeck v0.2.0 has no updater, so install the next version by hand once.
-[The user guide](guide.md#updating-crewdeck) has the details.
+[The user guide](guide.md#updating-crewdeck) has the details, including the step from v0.2.0.
 
 A release also has `latest.json` and `crewdeck_<version>_universal.app.tar.gz`.
 The app reads them when it updates; you do not need to download them.
