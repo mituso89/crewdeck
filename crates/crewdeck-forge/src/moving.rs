@@ -309,6 +309,11 @@ impl Forge {
                     .into_iter()
                     .map(|commit| commit.message)
                     .collect(),
+                earlier_files: work
+                    .pushed_files
+                    .into_iter()
+                    .filter(|name| work.files.binary_search(name).is_err())
+                    .collect(),
                 files: work.files,
                 unfinished: work.start != work.head,
                 attachments,

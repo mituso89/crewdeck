@@ -5,8 +5,8 @@ use crate::support::{
 };
 use crewdeck_crew::{CrewEvent, ResumeOutcome};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, InboxMessageBody, SessionRole, SessionState, TaskEventKind,
-    TaskState,
+    AgentKind, AgentSessionId, InboxMessageBody, MoveStart, SessionRole, SessionState,
+    TaskEventKind, TaskState,
 };
 use rmcp::model::CallToolRequestParams;
 use serde_json::json;
@@ -780,6 +780,57 @@ async fn shutdown_waits_for_a_starting_recover_and_stops_its_agent() {
         Err(crewdeck_crew::Error::ShuttingDown)
     ));
     wait_for_process_exit(pid).await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_that_overlaps_a_move_ends_without_a_running_crewmate() {
+    let (fixture, supervisor, session_id, starts_before) =
+        dead_session_with_slow_initialize(1_500).await;
+    let recoverer = supervisor.clone();
+    let recover = tokio::spawn(async move { recoverer.recover(session_id).await });
+    let lines = fixture
+        .wait_for_log(move |lines| agent_starts(lines) > starts_before)
+        .await;
+    let pid = last_agent_pid(&lines);
+    let writer = fixture.store.writer();
+    writer
+        .start_move(
+            fixture.task.id,
+            MoveStart {
+                base: "main".to_owned(),
+                head: "a".repeat(40),
+                start: "a".repeat(40),
+                commit: "b".repeat(40),
+            },
+        )
+        .await
+        .expect("start the move");
+
+    let recovered = recover.await.expect("recover task");
+
+    assert!(
+        matches!(
+            recovered,
+            Err(crewdeck_crew::Error::Store(
+                crewdeck_store::Error::TaskMoving(_)
+            ))
+        ),
+        "{recovered:?}"
+    );
+    wait_for_process_exit(pid).await;
+    assert_eq!(fixture.session_row(session_id).state, SessionState::Dead);
+    assert!(matches!(
+        supervisor.interrupt(session_id).await,
+        Err(crewdeck_crew::Error::SessionNotLive(_))
+    ));
+
+    writer
+        .stop_move(fixture.task.id, "not sent")
+        .await
+        .expect("stop the move");
+    supervisor.recover(session_id).await.expect("recover later");
+    assert_eq!(fixture.session_row(session_id).state, SessionState::Active);
     fixture.stop(supervisor).await;
 }
 

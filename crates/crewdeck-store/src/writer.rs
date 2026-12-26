@@ -2192,6 +2192,9 @@ impl Writer {
                             "session {session_id}: transition {from} -> {to} is not allowed"
                         )));
                     }
+                    if to == SessionState::Active {
+                        moving::refuse_while_moving(tx, session.task_id)?;
+                    }
                     tx.execute(
                         "UPDATE agent_sessions SET state = ?1 WHERE id = ?2",
                         params![to.as_str(), session_id.to_string()],

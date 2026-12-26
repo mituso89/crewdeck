@@ -1313,6 +1313,12 @@
             "type": "string"
           }
         },
+        "earlierFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "unfinished": {
           "type": "boolean"
         },
@@ -1343,6 +1349,7 @@
         "answers",
         "commits",
         "files",
+        "earlierFiles",
         "unfinished",
         "attachments",
         "leftOut",

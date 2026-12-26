@@ -66,6 +66,7 @@ pub struct MovePreview {
     pub answers: Vec<MovedAnswer>,
     pub commits: Vec<String>,
     pub files: Vec<String>,
+    pub earlier_files: Vec<String>,
     pub unfinished: bool,
     pub attachments: Vec<MovedFile>,
     pub left_out: Vec<FileLeftOut>,

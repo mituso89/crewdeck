@@ -1191,6 +1191,7 @@ To take the task back, open it from `Moved tasks` on the first computer.
 **What is sent.**
 
 - the task's commits that `origin` does not have yet, with their full messages, and edits that are not committed, as one extra commit
+- every file in those commits, also one that a later commit removed or changed back; the preview lists such files separately
 - the title and the brief
 - the last report of the crewmate
 - your answers on decision cards, with your notes
@@ -1225,6 +1226,7 @@ These checks know common names and formats only, so read the preview yourself.
 - the crewmate runs in Devin's cloud, which does not depend on this computer
 - the target branch is not on `origin`, or `origin` misses commits that the task started from
 - your GitHub account may not push to the repository
+- the crewmate cannot be stopped, for example because it is just starting again; press `Move to GitHub` again in a moment
 - `origin` pushes to another repository than the one it fetches from, for example through a separate push URL; `Moved tasks` and `Open here` say so too
 
 `Open here` explains why and changes nothing when the target branch on that computer does not exist or is older than the one the task started from; pull it and press `Open here` again.

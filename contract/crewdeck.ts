@@ -270,6 +270,7 @@ export interface MovePreview {
   answers: MovedAnswer[];
   commits: string[];
   files: string[];
+  earlierFiles: string[];
   unfinished: boolean;
   attachments: MovedFile[];
   leftOut: FileLeftOut[];

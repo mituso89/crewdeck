@@ -597,6 +597,39 @@ async fn a_token_that_git_does_not_show_in_a_diff_still_stops_the_move() {
 }
 
 #[tokio::test]
+async fn files_that_only_earlier_commits_hold_are_shown_because_they_are_sent() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    let commit_all = |message: &str| {
+        git(&worktree.path, &argv!["add", "--all"]);
+        git(&worktree.path, &argv!["commit", "-q", "-m", message]);
+    };
+    write_file(&worktree.path, "customers.csv", "name\n");
+    write_file(&worktree.path, "initial.txt", "changed\n");
+    commit_all("add");
+    fs::remove_file(worktree.path.join("customers.csv")).unwrap();
+    write_file(&worktree.path, "initial.txt", "initial\n");
+    commit_all("take back");
+
+    let preview = fixture.ready(task.id).await;
+
+    assert_eq!(preview.files, ["feature.txt"]);
+    assert_eq!(preview.earlier_files, ["customers.csv", "initial.txt"]);
+    fixture.send(task.id).await;
+    let sent = git(
+        &fixture.remote,
+        &argv![
+            "log",
+            "--name-only",
+            "--diff-filter=A",
+            "--format=",
+            preview.reference
+        ],
+    );
+    assert!(sent.lines().any(|name| name == "customers.csv"), "{sent}");
+}
+
+#[tokio::test]
 async fn a_token_in_a_commit_message_stops_the_move_and_whole_messages_are_shown() {
     let fixture = Fixture::new();
     let (task, worktree, _) = fixture.moving_task().await;

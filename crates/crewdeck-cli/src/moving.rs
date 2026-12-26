@@ -234,6 +234,11 @@ fn preview_text(task_id: TaskId, preview: &MovePreview) -> String {
         }
     }
     list(&mut text, "Changed files", preview.files.iter().cloned());
+    list(
+        &mut text,
+        "Files only in earlier commits, which are sent too",
+        preview.earlier_files.iter().cloned(),
+    );
     if preview.unfinished {
         text.push_str("\nEdits that are not committed are sent too, as one extra commit.\n");
     }

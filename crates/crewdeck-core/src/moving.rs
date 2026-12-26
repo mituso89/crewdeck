@@ -7,8 +7,8 @@ use crewdeck_crew::CrewSupervisor;
 use crewdeck_forge::{Forge, MoveStep};
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    CommandError, MoveResult, MoveTask, MoveView, MovedTasks, OpenMovedTask, SessionState, TaskId,
-    TaskStartedAgain, unsettled_move,
+    CommandError, MoveResult, MoveTask, MoveView, MovedTasks, OpenMovedTask, SessionRole,
+    SessionState, TaskId, TaskStartedAgain, unsettled_move,
 };
 use tokio::sync::Mutex;
 
@@ -117,10 +117,10 @@ impl TaskMover {
             }
         }
         let sessions = read(&self.store, move |reader| reader.sessions(task_id)).await?;
-        if sessions
-            .iter()
-            .any(|session| session.state == SessionState::Active)
-        {
+        if sessions.iter().any(|session| match session.role {
+            SessionRole::Builder => session.state != SessionState::Closed,
+            SessionRole::Reviewer => session.state == SessionState::Active,
+        }) {
             let problem = problem.unwrap_or_else(|| "it is still working".to_owned());
             return Err(CommandError {
                 message: format!(

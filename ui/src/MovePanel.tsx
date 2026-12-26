@@ -46,7 +46,7 @@ export function AnswerList({ answers }: { answers: MovedAnswer[] }) {
 
 function Lines({ lines }: { lines: string[] }) {
   return (
-    <ul className="move-list">
+    <ul className="move-list long">
       {lines.map((line, index) => (
         <li key={index}>
           <VisibleText text={line} />
@@ -122,6 +122,14 @@ function PreviewRows({ preview }: { preview: MovePreview }) {
       {preview.files.length > 0 && (
         <Row name="Changed files">
           <Lines lines={preview.files} />
+        </Row>
+      )}
+      {preview.earlierFiles.length > 0 && (
+        <Row name="Earlier files">
+          <div className="unfinished">
+            The changes above do not show these files, but earlier commits hold them, so they are sent too.
+          </div>
+          <Lines lines={preview.earlierFiles} />
         </Row>
       )}
       {preview.attachments.length > 0 && (

@@ -300,6 +300,68 @@ fn a_busy_crewmate_is_stopped_first_and_the_changed_work_is_shown_again() {
     here.assert_moved(&task);
 }
 
+#[test]
+fn a_crewmate_that_is_starting_again_holds_the_move_back() {
+    let here = CrashFixture::with_pull_requests();
+    let recover = json!({
+        "steps":[{"type":"mcpCall","tool":"recover_crewmate","arguments":{
+            "taskId":"{{created.task.id}}"
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let _core = here.start(
+        None,
+        &json!([
+            create_spawn_turn(),
+            recover,
+            immediate_turn(),
+            immediate_turn()
+        ]),
+        &json!([]),
+        "devin",
+    );
+    let turn = json!({
+        "steps":[
+            {"type":"writeFile","path":"draft.txt","contents":"half\n"},
+            {"type":"exit","once":true}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let mut script = models_script("crew-session", &json!([turn, immediate_turn()]));
+    script["sessionLoad"]["sleepMs"] = json!(8_000);
+    write_script_value(&here.dir.path().join("crew-script.json"), &script);
+    say(&here.data, &here.repo, "add hello.txt");
+    let crew_log = here.dir.path().join("crew.jsonl");
+    wait_for(
+        || {
+            read_log_lines(&crew_log).iter().any(|line| {
+                line["type"] == "received" && line["message"]["method"] == "session/load"
+            })
+        },
+        "the crewmate to start again",
+    );
+    let task = task_id(&here.data);
+    let version = version_in(&succeed(&here.data, &["move", &task]));
+
+    let refused = run_cli(&here.data, &["move", &task, "--confirm", &version]);
+
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(
+        text(&refused).contains("could not be stopped, so nothing was sent"),
+        "{}",
+        text(&refused)
+    );
+    assert!(unsettled_move(&record(&here.data, &task).events).is_none());
+    assert_eq!(moved(&here.data)["tasks"], json!([]));
+
+    wait_for(
+        || record(&here.data, &task).sessions[0].state == SessionState::Active,
+        "the crewmate to be back",
+    );
+    here.move_away(&task);
+    here.assert_moved(&task);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_advice_after_a_failed_move_fits_whether_the_task_is_still_locked() {
