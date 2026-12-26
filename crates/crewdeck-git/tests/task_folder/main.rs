@@ -5,6 +5,8 @@ mod discards;
 mod filters;
 mod layouts;
 mod merges;
+#[cfg(unix)]
+mod moment;
 mod new_folders;
 mod records;
 mod remotes;
@@ -657,6 +659,41 @@ async fn starting_again_recovers_when_an_earlier_try_stopped_on_the_way() {
         assert_eq!(head(&again.path), task_head);
         assert_eq!(read(&again.path, "work.txt"), "work\n");
     }
+}
+
+#[tokio::test]
+async fn a_new_folder_that_got_no_files_yet_is_made_again() {
+    let fixture = Fixture::new();
+    let earlier = fixture.task().await;
+    write(&earlier.path, "one.txt", "one\n");
+    let start = commit(&earlier.path, "one");
+    let task = TaskId::new();
+    let path = fixture.git.worktrees().join(task.to_string());
+    let branch = format!("crewdeck/task/{task}");
+    let record = serde_json::json!({
+        "path": path.parent().unwrap().canonicalize().unwrap().join(task.to_string()),
+        "branch": branch,
+        "base_commit": start,
+        "saved_commit": null,
+    });
+    let key = format!("crewdeck.task-{task}.creating");
+    git(&fixture.repo, &["config", &key, &record.to_string()]);
+    let path = path.to_string_lossy();
+    let add = [
+        "worktree",
+        "add",
+        "-q",
+        "--no-checkout",
+        "-b",
+        &branch,
+        &path,
+        &start,
+    ];
+    git(&fixture.repo, &add);
+
+    let made = fixture.git.create_worktree(task, &earlier.branch).await;
+
+    assert_eq!(read(&made.unwrap().path, "one.txt"), "one\n");
 }
 
 #[tokio::test]
