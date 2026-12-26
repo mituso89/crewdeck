@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::card::{escape_html, latest_pull_request};
 use crate::text::{has_token, without_private_text};
-use crate::{Error, Forge, Result, TaskState as TaskFacts};
+use crate::{Error, Forge, Result, TaskState as TaskFacts, lock_departure};
 
 const FORMAT: u32 = 1;
 const DETAILS_LIMIT: usize = 1_000_000;
@@ -90,6 +90,7 @@ impl Forge {
     }
 
     pub async fn lock_for_move(&self, task_id: TaskId, confirmed: bool) -> Result<MoveStep> {
+        let _departing = lock_departure(task_id).await;
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let repo = github_repo(&git).await?;

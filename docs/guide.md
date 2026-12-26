@@ -1223,6 +1223,7 @@ These checks know common names and formats only, so read the preview yourself.
 
 - no crewmate has started on the task yet, or the task is finished
 - the task already has a pull request
+- you answered its merge card and crewdeck is still carrying out the answer
 - the crewmate runs in Devin's cloud, which does not depend on this computer
 - the target branch is not on `origin`, or `origin` misses commits that the task started from
 - your GitHub account may not push to the repository

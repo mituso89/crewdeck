@@ -172,6 +172,16 @@ impl Fixture {
         )
     }
 
+    fn pushed_branches(&self) -> Vec<String> {
+        git(
+            &self.remote,
+            &argv!["for-each-ref", "--format=%(refname)", "refs/heads"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+
     fn is_moving(&self, task: TaskId) -> bool {
         unsettled_move(&self.store.reader().unwrap().events(task).unwrap()).is_some()
     }
@@ -840,6 +850,127 @@ async fn a_task_with_a_pull_request_or_unpushed_base_commits_does_not_move() {
     fixture.forge.open_pr(task.id, &head).await.unwrap();
     let message = fixture.refusal(task.id).await;
     assert!(message.contains(PR_URL), "{message}");
+}
+
+#[tokio::test]
+async fn a_task_that_is_moving_or_moved_gets_no_pull_request() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.moving_task().await;
+    let seen = fixture.ready(task.id).await;
+    let step = fixture.forge.lock_for_move(task.id, true).await.unwrap();
+
+    let refused = fixture.forge.open_pr(task.id, &head).await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Store(crewdeck_store::Error::TaskMoving(id))) if id == task.id
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.pushed_branches(), ["refs/heads/main"]);
+    assert_eq!(fixture.state()["prs"].as_array().map_or(0, Vec::len), 0);
+
+    let result = fixture
+        .forge
+        .send_move(task.id, step, Some(&seen.version))
+        .await
+        .unwrap();
+    assert_eq!(moved_task(result).state, TaskState::Done);
+    let refused = fixture.forge.open_pr(task.id, &head).await.unwrap_err();
+    assert!(refused.to_string().contains("already moved"), "{refused}");
+    assert_eq!(fixture.pushed_branches(), ["refs/heads/main"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_move_waits_for_a_pull_request_that_is_being_opened_and_is_then_refused() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.moving_task().await;
+    let started = fixture.state_path.with_file_name("push-started");
+    let release = fixture.state_path.with_file_name("push-release");
+    fixture.on_push(&format!(
+        "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; exit 0",
+        started.display(),
+        release.display()
+    ));
+    let assistant = Forge::new(Arc::clone(&fixture.store), fixture.worktrees.clone())
+        .with_gh_search_path(fixture.search_path.clone())
+        .with_read_delay(Duration::from_millis(1));
+    let opening = tokio::spawn(async move { assistant.open_pr(task.id, &head).await });
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mover = fixture.forge.clone();
+    let mut locking = tokio::spawn(async move { mover.lock_for_move(task.id, true).await });
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut locking).await;
+    fs::write(&release, "").unwrap();
+
+    assert!(
+        early.is_err(),
+        "the move did not wait for the push: {early:?}"
+    );
+    opening.await.unwrap().unwrap();
+    let refused = locking.await.unwrap().unwrap_err().to_string();
+    assert!(refused.contains(PR_URL), "{refused}");
+    assert!(!fixture.is_moving(task.id));
+}
+
+#[tokio::test]
+async fn a_task_that_landed_here_does_not_move_before_it_is_closed() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.moving_task().await;
+    let writer = fixture.store.writer();
+    let details = |base_head: String| crewdeck_store::LocalMergeCardDetails {
+        branch: format!("crewdeck/task/{}", task.id),
+        base: "main".to_owned(),
+        base_head,
+        head: head.clone(),
+    };
+    let main = git(&fixture.repo, &argv!["rev-parse", "main"]);
+    let shape = || CardShape::Decision {
+        options: vec![crewdeck_types::DecisionOption {
+            id: "land".to_owned(),
+            label: "Land".to_owned(),
+            recommended: true,
+        }],
+        answer: None,
+        expired_at_ms: None,
+    };
+    let card = writer
+        .emit_local_merge_card(task.id, "Merge?", "", shape(), details(main.clone()))
+        .await
+        .unwrap();
+    fixture.ready(task.id).await;
+    writer.answer_decision(card.id, "land", None).await.unwrap();
+    let landed = crewdeck_store::LocalMergeDetails {
+        branch: format!("crewdeck/task/{}", task.id),
+        base: "main".to_owned(),
+        head: head.clone(),
+    };
+
+    let before = fixture.forge.lock_for_move(task.id, true).await;
+    writer
+        .record_local_merged(task.id, card.id, landed)
+        .await
+        .unwrap();
+    let after = fixture.forge.lock_for_move(task.id, true).await;
+
+    for refused in [before, after] {
+        let message = refused.unwrap_err().to_string();
+        assert!(message.contains("still being carried out"), "{message}");
+    }
+    assert!(!fixture.is_moving(task.id));
+
+    writer
+        .emit_local_merge_card(task.id, "Merge again?", "", shape(), details(main))
+        .await
+        .unwrap();
+    fixture.forge.lock_for_move(task.id, true).await.unwrap();
 }
 
 #[tokio::test]

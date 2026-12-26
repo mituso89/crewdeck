@@ -328,7 +328,8 @@ fn a_crewmate_that_is_starting_again_holds_the_move_back() {
         "response":{"stopReason":"end_turn","usage":null}
     });
     let mut script = models_script("crew-session", &json!([turn, immediate_turn()]));
-    script["sessionLoad"]["sleepMs"] = json!(8_000);
+    let release = here.dir.path().join("release");
+    script["sessionLoad"]["waitForFile"] = json!(release);
     write_script_value(&here.dir.path().join("crew-script.json"), &script);
     say(&here.data, &here.repo, "add hello.txt");
     let crew_log = here.dir.path().join("crew.jsonl");
@@ -341,9 +342,8 @@ fn a_crewmate_that_is_starting_again_holds_the_move_back() {
         "the crewmate to start again",
     );
     let task = task_id(&here.data);
-    let version = version_in(&succeed(&here.data, &["move", &task]));
 
-    let refused = run_cli(&here.data, &["move", &task, "--confirm", &version]);
+    let refused = run_cli(&here.data, &["move", &task, "--confirm", "any"]);
 
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
     assert!(
@@ -354,6 +354,7 @@ fn a_crewmate_that_is_starting_again_holds_the_move_back() {
     assert!(unsettled_move(&record(&here.data, &task).events).is_none());
     assert_eq!(moved(&here.data)["tasks"], json!([]));
 
+    std::fs::write(&release, "").expect("release the crewmate");
     wait_for(
         || record(&here.data, &task).sessions[0].state == SessionState::Active,
         "the crewmate to be back",

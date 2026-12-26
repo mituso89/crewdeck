@@ -42,17 +42,25 @@ fn is_finished(state: TaskState) -> bool {
 }
 
 fn merge_answer_is_pending(tx: &Transaction<'_>, events: &[TaskEvent]) -> Result<bool> {
-    let settled = |card: CardId| {
+    let refused = |card: CardId| {
+        events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                TaskEventKind::LocalMergeRefused { card_id, .. } if *card_id == card
+            )
+        })
+    };
+    let carried_out = |card: CardId| {
         events.iter().any(|event| {
             matches!(
                 &event.kind,
                 TaskEventKind::LocalMerged { card_id, .. }
-                | TaskEventKind::LocalMergeRefused { card_id, .. }
                 | TaskEventKind::LocalDiscarded { card_id, .. } if *card_id == card
             )
         })
     };
-    for event in events {
+    let mut replaced = false;
+    for event in events.iter().rev() {
         let TaskEventKind::LocalMergeCardPosted { card_id, .. } = &event.kind else {
             continue;
         };
@@ -65,9 +73,10 @@ fn merge_answer_is_pending(tx: &Transaction<'_>, events: &[TaskEvent]) -> Result
                 }
             )
         });
-        if answered && !settled(*card_id) {
+        if answered && !refused(*card_id) && !(replaced && carried_out(*card_id)) {
             return Ok(true);
         }
+        replaced = true;
     }
     Ok(false)
 }
