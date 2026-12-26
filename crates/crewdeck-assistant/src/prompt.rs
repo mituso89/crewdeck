@@ -69,7 +69,7 @@ pub(crate) fn system_preamble() -> &'static str {
      When a turn handles a user message, end it with one short plain sentence to the user saying what happens next; crewdeck shows the last line of your reply above the input."
 }
 
-pub(crate) fn saved_work_note(saved: &SavedStart, moved: Option<&MovedHere>) -> String {
+pub(crate) fn saved_work_note(saved: &SavedStart, moved: Option<(&Task, &MovedHere)>) -> String {
     let unfinished = if saved.has_unfinished_edits() {
         format!(
             "\nThe last commit, {}, is not finished work. It holds edits that were never committed in the old task, saved by crewdeck at {}. Nobody reviewed them. Read them first, then finish, change or remove them, and replace that commit with ones that have proper messages.",
@@ -90,7 +90,7 @@ pub(crate) fn saved_work_note(saved: &SavedStart, moved: Option<&MovedHere>) -> 
                 saved.from_task_id
             )
         },
-        |moved| {
+        |(_, moved)| {
             format!(
                 "This task was started on another computer, where it was {}, and moved here.",
                 moved.key
@@ -105,8 +105,14 @@ pub(crate) fn saved_work_note(saved: &SavedStart, moved: Option<&MovedHere>) -> 
     )
 }
 
-fn earlier_words(moved: &MovedHere) -> String {
+fn earlier_words((task, moved): (&Task, &MovedHere)) -> String {
     let mut text = String::new();
+    if !task.brief.is_empty() {
+        text.push_str(&format!(
+            "\n\nThe brief the task had on the other computer:\n\n{}",
+            task.brief
+        ));
+    }
     if !moved.answers.is_empty() {
         text.push_str("\n\nWhat the user already answered on the other computer:");
         for answer in &moved.answers {
@@ -132,7 +138,10 @@ pub(crate) fn crewmate_brief(
     instructions: &str,
 ) -> String {
     let saved_work = saved.map_or_else(String::new, |saved| {
-        format!("## Saved work\n\n{}\n\n", saved_work_note(saved, moved))
+        format!(
+            "## Saved work\n\n{}\n\n",
+            saved_work_note(saved, moved.map(|moved| (task, moved)))
+        )
     });
     let (workplace, tools) = match location {
         WorkerLocation::Local => (
@@ -334,11 +343,13 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             }
         }
         InboxMessageBody::TaskStartedAgain { .. } => {
-            if let Some((saved, moved)) = context.saved.as_ref().zip(context.moved.as_ref()) {
+            if let (Some(saved), Some(moved), Some(opened)) =
+                (&context.saved, &context.moved, &context.task)
+            {
                 return format!(
                     "The user opened a task here that they moved from another computer. crewdeck already created it with the title and brief it had there; do not create another one.\n{}\n\n{}\n\nCall spawn_crewmate for the new task now and leave base out; crewdeck starts the worktree from the moved work and tells the crewmate all of this. If spawn_crewmate refuses, tell the user why with post_card on the new task.",
                     task_context(context),
-                    saved_work_note(saved, Some(moved))
+                    saved_work_note(saved, Some((&opened.task, moved)))
                 );
             }
             let from = context
@@ -846,7 +857,8 @@ mod tests {
     #[test]
     fn a_moved_task_brings_its_earlier_words_to_the_assistant_and_the_crewmate() {
         let project = project();
-        let task = task(project.id);
+        let mut task = task(project.id);
+        task.brief = "Read settings from a file\nand keep the old flags".to_owned();
         let moved = MovedHere {
             saved: SavedStart {
                 from_task_id: TaskId::new(),
@@ -872,6 +884,7 @@ mod tests {
         let mut context = context(message(InboxMessageBody::TaskStartedAgain {
             task_id: task.id,
         }));
+        context.task = Some(KeyedTask::new(task, Some(&project)));
         context.saved = Some(moved.saved.clone());
         context.moved = Some(moved);
         let rendered = render_message(&context);
@@ -879,6 +892,10 @@ mod tests {
         for text in [&brief, &rendered] {
             assert!(
                 text.contains("where it was MO-12, and moved here"),
+                "{text}"
+            );
+            assert!(
+                text.contains("Read settings from a file\nand keep the old flags"),
                 "{text}"
             );
             assert!(text.contains("- Which format?: TOML. Note: keep comments"));

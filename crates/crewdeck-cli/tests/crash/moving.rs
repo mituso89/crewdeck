@@ -205,6 +205,7 @@ fn moves_to_the_other_computer(agent: &str) {
     let brief = received_prompts(&read_log_lines(&crew_log)).remove(0);
     assert!(brief.contains("moved here"), "{brief}");
     assert!(brief.contains("committed hello.txt"), "{brief}");
+    assert!(brief.contains("add hello.txt to the repository"), "{brief}");
     let opened = task_id(&there.data);
     let worktree = there.data.join("worktrees").join(&opened);
     for (name, content) in [("hello.txt", "hello\n"), ("draft.txt", "half\n")] {

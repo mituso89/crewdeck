@@ -2135,6 +2135,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 }
 .move-list { margin: 0; padding-left: 16px; overflow-wrap: anywhere; }
 .move-list.long { max-height: 11em; overflow-y: auto; scrollbar-width: thin; }
+.move-list.messages { white-space: pre-wrap; }
 .moved-details { margin-top: 6px; }
 .moved-details summary { cursor: pointer; }
 .moved-details > div, .moved-details > ul { margin-top: 6px; }

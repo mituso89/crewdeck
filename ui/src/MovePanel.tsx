@@ -103,12 +103,10 @@ function PreviewRows({ preview }: { preview: MovePreview }) {
       )}
       <Row name="Commits">
         {preview.commits.length > 0 ? (
-          <ul className="move-list">
+          <ul className="move-list long messages">
             {preview.commits.map((message, index) => (
               <li key={index}>
-                <div className="move-text">
-                  <VisibleText text={message} keep={"\n\t"} />
-                </div>
+                <VisibleText text={message} keep={"\n\t"} />
               </li>
             ))}
           </ul>
