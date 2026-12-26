@@ -354,8 +354,8 @@ crewdeck-cli --data-dir ./data open-moved 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
 Running it twice does not open two tasks.
 The success output is `opened task <new-task-id> (<title>)`, or `already opened here as task <task-id> (<title>)`.
 
-`move`, `moved` and `open-moved` require a running `crewdeck-cli run` process and wait up to 15 minutes, because they talk to GitHub.
-When the command is stopped before that, the core still finishes the work.
+`move`, `moved` and `open-moved` require a running `crewdeck-cli run` process; see [Process model](#process-model) for how long they wait.
+When the command is stopped before the answer arrives, the core still finishes the work.
 
 ### `schedule`
 
@@ -419,7 +419,7 @@ The token is never printed in command output or errors.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
-`move`, `moved` and `open-moved` wait up to 15 minutes for the answer.
+`move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.

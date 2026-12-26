@@ -361,7 +361,8 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 
 #### How long files are kept
 
-Files you sent are kept in crewdeck's data folder, never in your project folder, and last across restarts.
+Files you sent are kept in crewdeck's data folder and last across restarts.
+crewdeck puts them in your project's Git data only for [Move](#moving-a-task-to-another-computer), already when it shows the preview, and never among your project's files.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
 If that clean-up fails, crewdeck still starts and still takes your messages, and tries again with your next message or the next start.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
@@ -888,7 +889,7 @@ The record shows the task's status, key, and title above five tabs:
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
-`Move` sends the task to your other computer; see [Moving a task to another computer](#moving-a-task-to-another-computer).
+`Move` appears on an open task that a crewmate has started on, and sends it to your other computer; see [Moving a task to another computer](#moving-a-task-to-another-computer).
 `Start again` appears on a discarded task; see [Starting a discarded task again](#starting-a-discarded-task-again).
 `Open card` shows the task's waiting card in the deck.
 Escape or the close button closes the record.
@@ -1207,6 +1208,7 @@ To take the task back, open it from `Moved tasks` on the first computer.
 **Who can read it.**
 Everything that is sent can be read by everyone who can read the repository.
 In a public repository, that is everyone on the internet, and the preview says so.
+crewdeck asks the [GitHub CLI](https://cli.github.com) `gh` whether the repository is public; without `gh`, or when it is signed out, you can still move the task, but the preview says that crewdeck could not find out.
 crewdeck stores the task at `refs/crewdeck/moved/<task-id>`, which is not a branch: it does not appear in GitHub's list of branches and never touches your own branches.
 When the other computer opens the task, crewdeck replaces what is stored there with a small marker without your texts.
 GitHub can keep the replaced content for a while for someone who knows its exact commit id, so do not count on it being gone.
@@ -1227,6 +1229,7 @@ These checks know common names and formats only, so read the preview yourself.
 - the crewmate runs in Devin's cloud, which does not depend on this computer
 - the target branch is not on `origin`, or `origin` misses commits that the task started from
 - your GitHub account may not push to the repository
+- the project uses git submodules, or a file of the task uses [a Git filter that crewdeck will not run](#projects-with-other-git-filters)
 - the crewmate cannot be stopped, for example because it is just starting again; press `Move to GitHub` again in a moment
 - `origin` pushes to another repository than the one it fetches from, for example through a separate push URL; `Moved tasks` and `Open here` say so too
 
@@ -1290,7 +1293,7 @@ crewdeck uses Git in the task folders for you, for example to look at the change
 Programs that a crewmate puts into a task folder do not run because of that, apart from three limits named at the end of this section: the filling of a new task folder, a program of a crewmate that is still running, and a setting of your project that points into a task folder in a way that crewdeck does not recognize:
 
 - No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
-- Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request).
+- Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request) or a [task that moves](#moving-a-task-to-another-computer).
   A new task folder is prepared from the branch that the task starts from, with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
   A task that starts from another task's branch gets no hooks.
 - Git LFS keeps working in its standard form, as `git lfs install` sets it up.
@@ -1380,7 +1383,7 @@ This is a known limit.
 Some projects use a Git filter other than Git LFS, for example to clean notebooks or to encrypt files.
 Once a task has its folder, crewdeck does not run such a filter for it, because a task can change what the filter does.
 
-If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard or start the task again, and to take over its cloud work.
+If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard, move or start the task again, and to take over its cloud work.
 It also does not push such a task or open a pull request for it, and does not offer `Merge` if the pull request is already open.
 Landing is also refused while the branch you land into still has such a file.
 crewdeck says "this project uses a Git filter crewdeck will not run; finish this task by hand" and changes nothing.
@@ -1691,7 +1694,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - crewdeck cannot wake a sleeping computer.
 - Card notifications and keeping the computer awake work in the desktop app, not in `crewdeck-cli run`.
 - Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
-- Finishing locally does not support task worktrees with git submodules or a non-ignored embedded git repository.
+- Finishing locally and moving a task do not support task worktrees with git submodules or a non-ignored embedded git repository.
 - A task with files that use a Git filter other than Git LFS must be finished by hand; see [Projects with other Git filters](#projects-with-other-git-filters).
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
