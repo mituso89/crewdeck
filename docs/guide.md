@@ -93,7 +93,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) and by [Move](#moving-a-task-to-another-computer).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -1194,7 +1194,7 @@ To take the task back, open it from `Moved tasks` on the first computer.
 - the task's commits that `origin` does not have yet, with their full messages, and edits that are not committed, as one extra commit
 - every file in those commits, also one that a later commit removed or changed back; the preview lists such files separately
 - the title and the brief
-- the last status report of a crewmate, and the last message of a crewmate when it came later; when both together are too long, the start of the message is cut
+- the last status report of a crewmate, or the report that came from an earlier computer when there is none here, and the last message of a crewmate when it came later; when both are sent and are too long, the end of the report and the start of the message are cut
 - your answers on decision cards, with your notes
 - the task's attached files
 

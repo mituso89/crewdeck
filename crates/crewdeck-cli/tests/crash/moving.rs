@@ -241,7 +241,7 @@ fn a_newer_version_opens_where_the_earlier_one_was_opened() {
     let here = CrashFixture::with_pull_requests();
     let (_core, task) = here.work_on_a_task(None, "devin");
     let given_up = version_in(&succeed(&here.data, &["move", &task]));
-    let objects = support::git_output(
+    let objects = git_output(
         &here.repo,
         &[
             "cat-file",
@@ -255,7 +255,7 @@ fn a_newer_version_opens_where_the_earlier_one_was_opened() {
             .lines()
             .filter_map(|line| line.strip_prefix("commit ")),
     );
-    let commits = support::git_output(&here.repo, &show);
+    let commits = git_output(&here.repo, &show);
     let commit = commits
         .lines()
         .find_map(|line| line.strip_prefix(&format!("{given_up} ")))
