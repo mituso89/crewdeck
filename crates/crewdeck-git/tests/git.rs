@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crewdeck_git::{
     ChangedFile, DiffLimits, DiscardUncommitted, Error, Git, RemoteBranch, RemoteStart,
@@ -3221,6 +3221,86 @@ async fn an_unstarted_worktree_moves_to_a_rewritten_base() {
             &argv!["rev-parse", Git::kept_ref(worktree.task_id)]
         ),
         old
+    );
+}
+
+fn without_optional_locks(test: &str) -> bool {
+    const INSIDE: &str = "CREWDECK_GIT_TEST_WITHOUT_OPTIONAL_LOCKS";
+    if std::env::var_os(INSIDE).is_some() {
+        return true;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--test-threads=1"])
+        .env(INSIDE, "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}{errors}");
+    false
+}
+
+fn give_new_time(path: &Path) {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_hours(1))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_unstarted_worktree_moves_when_a_file_only_has_a_new_time() {
+    if !without_optional_locks("an_unstarted_worktree_moves_when_a_file_only_has_a_new_time") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let worktree = fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    let new = fixture.commit_file(&fixture.repo, "initial.txt", "changed\n", "new base");
+    give_new_time(&worktree.path.join("initial.txt"));
+
+    fixture
+        .git
+        .move_unstarted_worktree(&worktree, "main")
+        .await
+        .unwrap();
+
+    assert_eq!(git(&worktree.path, &argv!["rev-parse", "HEAD"]), new);
+}
+
+#[tokio::test]
+async fn rebased_cloud_work_is_taken_when_a_file_only_has_a_new_time() {
+    if !without_optional_locks("rebased_cloud_work_is_taken_when_a_file_only_has_a_new_time") {
+        return;
+    }
+    let origin = OriginFixture::new();
+    let repo = &origin.fixture.repo;
+    let worktree = origin
+        .fixture
+        .git
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .unwrap();
+    origin.cloud_push(&worktree.branch, "work.txt", "work\n");
+    origin.sync(&worktree, &[]).await;
+    let moved_base = origin
+        .fixture
+        .commit_file(repo, "initial.txt", "changed\n", "new base");
+    git(repo, &argv!["push", "-q", "origin", "main"]);
+    let rebased = origin.cloud_rebase(&worktree.branch, &moved_base);
+    give_new_time(&worktree.path.join("initial.txt"));
+
+    let taken = origin.sync(&worktree, &[moved_base]).await;
+
+    assert_eq!(
+        taken,
+        Some(SyncOutcome::Rebased {
+            head: rebased,
+            kept_ref: Git::kept_ref(worktree.task_id),
+        })
     );
 }
 
