@@ -39,13 +39,7 @@ impl Fixture {
         let repo = root.join("it's a 100% project");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
-        for (key, value) in [
-            ("user.name", "crewdeck test"),
-            ("user.email", "crewdeck@example.test"),
-            ("core.autocrlf", "false"),
-        ] {
-            git(&repo, &["config", key, value]);
-        }
+        use_test_settings(&repo);
         write(&repo, "work.txt", "start\n");
         write(&repo, ".gitignore", "ignored/\n");
         commit(&repo, "initial");
@@ -99,10 +93,10 @@ impl Fixture {
     pub(crate) fn add_origin(&self) -> PathBuf {
         let origin = self.root().join("origin.git");
         if !origin.exists() {
-            git(
-                self.root(),
-                &["init", "-q", "--bare", &origin.to_string_lossy()],
-            );
+            let format = quiet_git(&self.repo, &["rev-parse", "--show-object-format"]);
+            let format = format!("--object-format={format}");
+            let folder = origin.to_string_lossy();
+            git(self.root(), &["init", "-q", "--bare", &format, &folder]);
         }
         let url = origin.to_string_lossy().into_owned();
         quiet_git(&self.repo, &["config", "remote.origin.url", &url]);
@@ -113,7 +107,7 @@ impl Fixture {
 
     pub(crate) async fn use_pull_request_calls(&self, worktree: &TaskWorktree) {
         let head = head(&worktree.path);
-        let main = quiet_git(&self.repo, &["rev-parse", "main"]);
+        let main = quiet_git(&self.repo, &["merge-base", "main", &head]);
         let earlier = git_output(&self.repo, &["config", "--get", "remote.origin.url"]);
         let origin = self.add_origin();
         let start = self
@@ -208,6 +202,16 @@ impl Fixture {
             .unwrap();
         self.assert_quiet("discard without edits");
         again
+    }
+}
+
+pub(crate) fn use_test_settings(repo: &Path) {
+    for (key, value) in [
+        ("user.name", "crewdeck test"),
+        ("user.email", "crewdeck@example.test"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(repo, &["config", key, value]);
     }
 }
 
@@ -307,6 +311,11 @@ pub(crate) fn written_forms(fixture: &Fixture, path: &Path) -> Vec<String> {
         forms.push(full.to_uppercase());
     }
     forms
+}
+
+pub(crate) fn copies_of_settings(fixture: &Fixture) -> usize {
+    let folder = fixture.git.worktrees().with_file_name("git-settings");
+    fs::read_dir(folder).map_or(0, Iterator::count)
 }
 
 pub(crate) fn head(dir: &Path) -> String {

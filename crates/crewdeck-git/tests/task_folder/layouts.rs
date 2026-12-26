@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
@@ -214,4 +213,77 @@ async fn projects_and_data_folders_behind_links_or_with_odd_names_keep_working()
         symlink(temp.join("real data"), temp.join("data link")).unwrap();
         ordinary_work(&fixture, &Git::new(temp.join(project), temp.join(trees))).await;
     }
+}
+
+async fn use_git_data_stored_as(format: &str) {
+    let fixture = Fixture::new();
+    let repo = &fixture.repo;
+    match format {
+        "reftable" => {
+            let args = ["refs", "migrate", "--ref-format=reftable"];
+            if !git_output(repo, &args).status.success() {
+                return;
+            }
+        }
+        "sha256" => {
+            fs::rename(repo.join(".git"), fixture.root().join("sha1.git")).unwrap();
+            let args = ["init", "-q", "-b", "main", "--object-format=sha256"];
+            git(repo, &args);
+            use_test_settings(repo);
+            commit(repo, "initial");
+        }
+        "borrowed" => {
+            let lender = fixture.root().join("lender");
+            fs::create_dir(&lender).unwrap();
+            git(&lender, &["init", "-q", "-b", "main"]);
+            let objects = lender.join(".git/objects");
+            fs::remove_dir_all(&objects).unwrap();
+            fs::rename(repo.join(".git/objects"), &objects).unwrap();
+            let relative = "../../../lender/.git/objects\n";
+            write(repo, ".git/objects/info/alternates", relative);
+        }
+        _ => {}
+    }
+    let task = fixture.task().await;
+    write(&task.path, "one.txt", "one\n");
+    let own_head = commit(&task.path, "one");
+    let other = fixture.task().await;
+    let second = fixture.root().join("second");
+    quiet_git(repo, &["checkout", "-q", "--detach"]);
+    let add = ["worktree", "add", "-q", &second.to_string_lossy(), "main"];
+    git(repo, &add);
+    if format == "packed" {
+        git(repo, &["pack-refs", "--all", "--prune"]);
+    }
+
+    fixture.git.land(&task).await.unwrap();
+
+    assert_eq!(quiet_git(repo, &["rev-parse", "main"]), own_head);
+    assert_eq!(read(&second, "one.txt"), "one\n");
+    let logged = quiet_git(repo, &["log", "-g", "-1", "--format=%H", "main"]);
+    assert_eq!(logged, own_head);
+    fixture.use_every_call(&other).await;
+    let problems = git(repo, &["fsck", "--no-dangling", "--no-progress"]);
+    assert_eq!(problems, "");
+    assert_eq!(copies_of_settings(&fixture), 0);
+}
+
+#[tokio::test]
+async fn a_project_with_refs_in_tables_keeps_working() {
+    use_git_data_stored_as("reftable").await;
+}
+
+#[tokio::test]
+async fn a_project_with_sha256_names_keeps_working() {
+    use_git_data_stored_as("sha256").await;
+}
+
+#[tokio::test]
+async fn a_project_with_packed_refs_keeps_working() {
+    use_git_data_stored_as("packed").await;
+}
+
+#[tokio::test]
+async fn a_project_that_borrows_git_objects_keeps_working() {
+    use_git_data_stored_as("borrowed").await;
 }

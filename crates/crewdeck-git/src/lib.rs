@@ -1,4 +1,5 @@
 mod change;
+mod checked;
 mod error;
 mod fetches;
 mod file_diff;
@@ -19,6 +20,7 @@ use process::{Place, argv};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub use change::{ChangedFile, FileVersion, LineCounts};
+pub use checked::{end_checked_calls, remove_unused_settings};
 pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};
 use fetches::RunningFetch;
@@ -1212,7 +1214,9 @@ impl Git {
                     {
                         return Err(error);
                     }
-                    if !self.untouched_checkout(&path, &branch, record).await {
+                    if !holds_only_its_git_link(&path)?
+                        && !self.untouched_checkout(&path, &branch, record).await
+                    {
                         return Err(Error::PartialCreateUnsafe {
                             task_id,
                             reason: "the worktree has changes beyond the recorded checkout"
@@ -1311,7 +1315,7 @@ impl Git {
         fetch: Option<&RunningFetch>,
     ) -> Result<()> {
         let branch = record.branch.as_str();
-        let add = argv![
+        let mut add = argv![
             "worktree",
             "add",
             "-b",
@@ -1320,7 +1324,9 @@ impl Git {
             record.base_commit.clone(),
         ];
         if is_task_branch(base) {
+            add.insert(2, "--no-checkout".into());
             self.run(&self.repo, add).await?;
+            self.run(path, argv!["reset", "--quiet", "--hard"]).await?;
         } else {
             self.add_with_project_hooks(add, fetch).await?;
         }
@@ -2828,6 +2834,15 @@ async fn remove_folder(path: &Path) -> Result<()> {
             path: path.to_path_buf(),
             source,
         })
+}
+
+fn holds_only_its_git_link(folder: &Path) -> Result<bool> {
+    for entry in std::fs::read_dir(folder)? {
+        if entry?.file_name() != ".git" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn ensure_worktree_path_is_not_symlink(task_id: TaskId, path: &Path) -> Result<()> {

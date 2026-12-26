@@ -2262,3 +2262,114 @@ async fn a_crash_while_a_discard_removes_files_saves_the_whole_work() {
         );
     }
 }
+
+#[cfg(unix)]
+fn waiting_git(fixture: &CrashFixture) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::var_os("PATH").expect("search path");
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .expect("git");
+    let wait = fixture.dir.path().join("wait");
+    let started = fixture.dir.path().join("started");
+    let tools = fixture.dir.path().join("tools");
+    std::fs::create_dir(&tools).expect("tools folder");
+    let script = format!(
+        "#!/bin/sh\ncase \"$GIT_COMMON_DIR\" in\n*git-settings*) [ ! -e '{0}' ] || echo $$ > '{1}'; while [ -e '{0}' ]; do sleep 0.05; done ;;\nesac\nexec '{2}' \"$@\"\n",
+        wait.display(),
+        started.display(),
+        real.display()
+    );
+    let git = tools.join("git");
+    std::fs::write(&git, script).expect("git");
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = std::iter::once(tools).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(path).expect("search path");
+    (wait, started, path.to_string_lossy().into_owned())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_call_that_a_crash_or_a_quit_ends_leaves_no_copy_of_git_settings() {
+    for is_crash in [true, false] {
+        let fixture = CrashFixture::new();
+        let (wait, started, path) = waiting_git(&fixture);
+        let copies = || {
+            let folder = fixture.data.join("git-settings");
+            std::fs::read_dir(folder).map_or(0, Iterator::count)
+        };
+        for (name, turns) in [
+            (
+                "assistant",
+                json!([
+                    create_spawn_turn(),
+                    settle_done_turn(),
+                    immediate_turn(),
+                    immediate_turn()
+                ]),
+            ),
+            ("crew", json!([crew_commit_turn(), immediate_turn()])),
+        ] {
+            write_script_value(
+                &fixture.dir.path().join(format!("{name}-script.json")),
+                &script_json(&format!("{name}-session"), &turns),
+            );
+        }
+        let mut core = start_core_with(fixture.dir.path(), &fixture.data, &[("PATH", &path)]);
+        quick_care(&fixture.data, &fixture.repo);
+        say(&fixture.data, &fixture.repo, "add hello.txt");
+        let card = wait_for_merge_card(&fixture.data);
+        std::fs::write(&wait, "").expect("wait");
+        answer(
+            &fixture.data,
+            card["id"].as_str().expect("card id"),
+            "discard",
+        );
+        wait_for(
+            || std::fs::read_to_string(&started).is_ok_and(|pid| pid.ends_with('\n')),
+            "a Git call in the task folder",
+        );
+        assert_eq!(copies(), 1);
+        let git_call = std::fs::read_to_string(&started).expect("process id");
+        let git_call = git_call.trim();
+        if is_crash {
+            kill_core(&mut core, fixture.dir.path());
+            assert_eq!(copies(), 1);
+            let ended = std::process::Command::new("kill")
+                .args(["-9", git_call])
+                .status();
+            assert!(ended.expect("end the Git call").success());
+            std::fs::remove_file(&wait).expect("go on");
+        } else {
+            let asked = std::process::Command::new("kill")
+                .args(["-INT", &core.child.id().to_string()])
+                .status();
+            assert!(asked.expect("send SIGINT").success());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_file(&wait).expect("go on");
+            wait_for(
+                || !processes::process_running(u64::from(core.child.id())),
+                "the core to stop",
+            );
+            assert_eq!(copies(), 0);
+        }
+        drop(core);
+
+        let core = fixture.restart(
+            &fixture.assistant_script(&json!([immediate_turn(), immediate_turn()])),
+            &fixture.crew_script(&json!([immediate_turn()])),
+        );
+        wait_for(
+            || {
+                tasks_json(&fixture.data)
+                    .first()
+                    .is_some_and(|task| task["state"] == "done")
+            },
+            "the discard to finish after the restart",
+        );
+        assert_eq!(copies(), 0);
+        drop(core);
+    }
+}

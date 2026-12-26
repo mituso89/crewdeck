@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
+use crate::checked::CheckedSettings;
 use crate::fetches::RunningFetch;
 use crate::filters::{Driver, FilterSettings};
 use crate::process::{self, Executed, HeldFolder, Place, argv};
@@ -45,8 +46,10 @@ enum Folder {
     OtherCheckout,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Setting {
+    pub(crate) entry: Vec<u8>,
+    pub(crate) of_user: bool,
     pub(crate) key: String,
     pub(crate) value: String,
     pub(crate) path: Option<String>,
@@ -106,6 +109,7 @@ impl Git {
                 "false".to_owned(),
             ));
         }
+        let place = self.with_checked_settings(place, &configured)?;
         process::execute(&place.with_settings(settings).offline(), args, &[])
             .await?
             .require_success()
@@ -282,6 +286,11 @@ impl Git {
         Ok(resolve_git_path(self.repo(), &crate::stdout_line(hooks)?))
     }
 
+    fn with_checked_settings(&self, place: Place, configured: &[Setting]) -> Result<Place> {
+        let settings = CheckedSettings::write(self.worktrees(), &place.common_dir(), configured)?;
+        Ok(place.with_checked_settings(settings))
+    }
+
     async fn guard(&self, dir: &Path, mut args: Vec<OsString>) -> Result<(Place, Vec<OsString>)> {
         let command = args.first().cloned().unwrap_or_default();
         let folder = self.folder(dir);
@@ -300,12 +309,14 @@ impl Git {
                 let place = self.verified_place(dir)?;
                 let configured = self.accepted(&place, dir).await?;
                 let settings = self.task_settings(&configured, dir).await?;
+                let place = self.with_checked_settings(place, &configured)?;
                 return Ok((place.with_filters(settings).offline(), args));
             }
             Folder::OtherCheckout => {
                 let place = self.verified_place(dir)?;
                 let configured = self.accepted_in_checkout(&place, dir).await?;
                 let settings = self.checkout_settings(&configured, dir).await?;
+                let place = self.with_checked_settings(place, &configured)?;
                 return Ok((place.with_filters(settings).offline(), args));
             }
         }
@@ -873,7 +884,7 @@ async fn resolved(place: &Place, key: &str, value: &str) -> Option<String> {
     Some(path.trim_end_matches('\0').to_owned())
 }
 
-async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
+pub(crate) async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
     let output = process::execute(
         place,
         argv![
@@ -902,6 +913,8 @@ async fn configured(place: &Place, in_task: bool) -> Result<Vec<Setting>> {
                 )));
             }
             Ok(Setting {
+                entry: entry.to_vec(),
+                of_user: matches!(*scope, b"system" | b"global"),
                 key: key.to_owned(),
                 value: value.to_owned(),
                 path: None,
@@ -1216,6 +1229,7 @@ mod tests {
             value: value.to_owned(),
             of_task: false,
             file: String::new(),
+            ..Setting::default()
         });
 
         let settings = git
