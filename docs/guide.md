@@ -98,6 +98,8 @@ The same lookup covers `devin`, the `npx` and `node` programs used by the Claude
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
 
+[Sharing a card](#sharing-a-card-as-a-link) does not use this lookup: it finds `gh` only on the `PATH` that the app inherited when it started.
+
 ### Choosing the assistant and the reviewer
 
 Settings > Agents starts with two choices for the whole app.
