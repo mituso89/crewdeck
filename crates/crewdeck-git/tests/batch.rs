@@ -273,6 +273,101 @@ async fn a_merge_program_from_the_project_settings_never_runs() {
 }
 
 #[tokio::test]
+async fn a_file_that_the_target_branch_never_merges_by_line_is_a_conflict() {
+    let fixture = Fixture::new();
+    commit(
+        &fixture.repo,
+        "x.lock",
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n",
+        "lock",
+    );
+    commit(&fixture.repo, ".gitattributes", "x.lock -merge\n", "rules");
+    let top = fixture
+        .task("x.lock", "top\n2\n3\n4\n5\n6\n7\n8\n9\n", "top")
+        .await;
+    let end = fixture
+        .task("x.lock", "1\n2\n3\n4\n5\n6\n7\n8\nend\n", "end")
+        .await;
+
+    let combined = fixture
+        .git
+        .combine(
+            &fixture.main(),
+            &[joining(&top.1, "Merge top"), joining(&end.1, "Merge end")],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        combined.outcomes,
+        [
+            JoinOutcome::Joined,
+            JoinOutcome::Conflicts(vec!["x.lock".to_owned()]),
+        ]
+    );
+}
+
+#[cfg(unix)]
+fn with_a_git_that_cannot_read_rules_from_a_commit(test: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    const INSIDE: &str = "CREWDECK_TEST_WITH_OLDER_GIT";
+    if std::env::var_os(INSIDE).is_some() {
+        return true;
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let older = tools.path().join("git");
+    fs::write(
+        &older,
+        "#!/bin/sh\ncase \"$1\" in\n--attr-source*) shift; set -- --unknown-to-this-git \"$@\" ;;\nesac\nexec \"$CREWDECK_TEST_GIT\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+    let folders = std::iter::once(tools.path().to_path_buf()).chain(std::env::split_paths(&path));
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("PATH", std::env::join_paths(folders).unwrap())
+        .env("CREWDECK_TEST_GIT", real)
+        .env(INSIDE, "yes")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}{errors}");
+    false
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_git_that_cannot_read_rules_from_a_commit_joins_nothing() {
+    if !with_a_git_that_cannot_read_rules_from_a_commit(
+        "a_git_that_cannot_read_rules_from_a_commit_joins_nothing",
+    ) {
+        return;
+    }
+    let fixture = Fixture::new();
+    let one = fixture.task("one.txt", "one\n", "add one").await;
+    let two = fixture.task("two.txt", "two\n", "add two").await;
+
+    let error = fixture
+        .git
+        .combine(
+            &fixture.main(),
+            &[joining(&one.1, "Merge one"), joining(&two.1, "Merge two")],
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::JoiningUnsupported), "{error}");
+}
+
+#[tokio::test]
 async fn joining_without_a_configured_name_uses_crewdeck_as_the_author() {
     let fixture = Fixture::new();
     let one = fixture.task("one.txt", "one\n", "add one").await;

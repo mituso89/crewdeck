@@ -1069,7 +1069,7 @@ It takes the card away when the target branch moves through another Land, or whe
 After you press Land, crewdeck leaves the card as it is until it has carried out your answer, unless a task on it finished in the meantime.
 A task that was left out, or that was not ready, needs a rebase after the others land, as after any Land.
 
-This needs Git 2.38 or newer.
+This needs Git 2.41 or newer.
 With an older Git, there is no shared card and everything else works as before.
 Tasks that finish through a pull request are never on a shared card.
 
@@ -1655,7 +1655,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
-- Landing several tasks together works only for `Land here` projects, needs Git 2.38 or newer, and does not run your tests on the combined work.
+- Landing several tasks together works only for `Land here` projects, needs Git 2.41 or newer, and does not run your tests on the combined work.
 - The reviewer of tasks that land together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
