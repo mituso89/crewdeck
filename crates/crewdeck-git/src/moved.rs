@@ -135,11 +135,18 @@ impl Git {
             self.run(&self.repo, argv!["merge-base", remote_base, start.clone()])
                 .await?,
         )?;
-        let mut log = argv!["log", "--no-show-signature", "-z", "--format=%h %B"];
+        let mut log = argv![
+            "log",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "-z",
+            "--format=%h %B",
+        ];
         log.extend(not_on_origin(&head));
         let mut touched = argv![
             "log",
             "--no-show-signature",
+            "--root",
             "-c",
             "--name-only",
             "--diff-filter=d",
@@ -183,8 +190,10 @@ impl Git {
         let mut args = argv![
             "log",
             "--no-show-signature",
+            "--root",
             "-p",
-            "-m",
+            "--diff-merges=separate",
+            "--find-renames=50%",
             "--text",
             "--unified=0",
             "--src-prefix=a/",

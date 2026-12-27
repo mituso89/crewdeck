@@ -602,9 +602,68 @@ async fn a_token_that_git_does_not_show_in_a_diff_still_stops_the_move() {
         &worktree.path,
         &argv!["commit", "-q", "--amend", "-m", "merge"],
     );
+    for format in ["separate", "first-parent", "off"] {
+        git(&fixture.repo, &argv!["config", "log.diffMerges", format]);
+        let message = fixture.refusal(task.id).await;
+        assert!(message.contains("shared.snap"), "{format}: {message}");
+        assert!(!message.contains("known.txt"), "{format}: {message}");
+    }
+}
+
+#[tokio::test]
+async fn personal_git_settings_never_hide_a_secret_in_a_commit_without_a_parent() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    let root = fixture.commit_files(&[("keys.txt", TOKEN), ("app/.env", "A=1\n")], &[]);
+    let merge = git(
+        &worktree.path,
+        &argv![
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            "HEAD",
+            "-p",
+            root,
+            "-m",
+            "merge"
+        ],
+    );
+    git(&worktree.path, &argv!["reset", "-q", "--hard", merge]);
+    git(&fixture.repo, &argv!["config", "log.showRoot", "false"]);
+
     let message = fixture.refusal(task.id).await;
-    assert!(message.contains("shared.snap"), "{message}");
-    assert!(!message.contains("known.txt"), "{message}");
+
+    assert!(message.contains("keys.txt"), "{message}");
+    assert!(message.contains("app/.env"), "{message}");
+}
+
+#[tokio::test]
+async fn personal_git_settings_do_not_change_what_the_preview_shows() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "sample.txt", &format!("{TOKEN}\n"));
+    git(&fixture.repo, &argv!["add", "."]);
+    git(&fixture.repo, &argv!["commit", "-q", "-m", "sample"]);
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    let (task, worktree, _) = fixture.moving_task().await;
+    git(
+        &worktree.path,
+        &argv!["mv", "sample.txt", "renamed-sample.txt"],
+    );
+    git(&worktree.path, &argv!["commit", "-q", "-m", "caf\u{e9}"]);
+    for (name, value) in [
+        ("i18n.logOutputEncoding", "ISO-8859-1"),
+        ("diff.renames", "false"),
+    ] {
+        git(&fixture.repo, &argv!["config", name, value]);
+        let preview = fixture.ready(task.id).await;
+        assert_eq!(preview.commits, ["caf\u{e9}", "feature"], "{name}");
+        assert_eq!(
+            preview.files,
+            ["feature.txt", "renamed-sample.txt", "sample.txt"],
+            "{name}"
+        );
+        git(&fixture.repo, &argv!["config", "--unset", name]);
+    }
 }
 
 #[tokio::test]
