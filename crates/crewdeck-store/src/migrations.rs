@@ -32,7 +32,7 @@ const MIGRATIONS: [&str; 30] = [
     include_str!("../migrations/0027_assistant_agent.sql"),
     include_str!("../migrations/0028_project_finish_mode.sql"),
     include_str!("../migrations/0029_claude_models.sql"),
-    include_str!("../migrations/0032_merge_batches.sql"),
+    include_str!("../migrations/0030_merge_batches.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
