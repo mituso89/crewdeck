@@ -1044,6 +1044,7 @@ The merge commits carry the name and email from your Git settings and are not si
 crewdeck starts with the oldest task and adds each later task that fits.
 If no other task fits with the oldest one, crewdeck leaves the oldest one out and tries again with the rest.
 Your own merge programs (`merge.<name>.driver`) do not run; files that need them are joined as text.
+If the `.gitattributes` file of the target branch says that a file must not be merged as text, for example with `-merge`, two tasks that both change that file conflict.
 
 **The review.**
 Under `Default` care, an independent reviewer first reads the combined work, and the card appears after its report.

@@ -59,6 +59,7 @@ git --version
 ```
 
 On Debian or Ubuntu, install it with `sudo apt install git`.
+An older Git can miss what one feature needs; see [Landing several tasks together](guide.md#landing-several-tasks-together) in the user guide for the version.
 On macOS, running `git --version` offers to install Apple's command line developer tools when Git is missing.
 On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
 Open a new terminal after installing Git before checking the command.
