@@ -35,8 +35,15 @@ fn title_without(task_title: &str, homes: &[String]) -> String {
 }
 
 #[must_use]
-pub fn short_public_line(text: &str) -> String {
-    short_line_without(text, &home_folders())
+pub fn short_public_line(text: &str, private_folders: &[String]) -> String {
+    let folders = private_folders
+        .iter()
+        .map(|folder| folder.strip_prefix(r"\\?\").unwrap_or(folder))
+        .filter_map(without_last_separator)
+        .chain(home_folders())
+        .flat_map(|folder| [folder.replace('\\', "/"), folder.replace('/', "\\")])
+        .collect::<Vec<_>>();
+    short_line_without(text, &folders)
 }
 
 fn short_line_without(text: &str, homes: &[String]) -> String {
@@ -78,9 +85,13 @@ pub(crate) fn home_folders() -> Vec<String> {
     ["HOME", "USERPROFILE"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
-        .map(|home| home.trim_end_matches(['/', '\\']).to_owned())
-        .filter(|home| !home.is_empty())
+        .filter_map(|home| without_last_separator(&home))
         .collect()
+}
+
+fn without_last_separator(folder: &str) -> Option<String> {
+    let folder = folder.trim_end_matches(['/', '\\']);
+    (!folder.is_empty()).then(|| folder.to_owned())
 }
 
 fn without_private_words(text: &str, homes: &[String]) -> String {
@@ -262,11 +273,46 @@ mod tests {
     #[test]
     fn a_public_line_is_short_and_has_no_private_words() {
         assert_eq!(
-            short_public_line("Use\n ghp_abcdefghijklmnopqrstuvwxyz0123456789  now"),
+            short_public_line("Use\n ghp_abcdefghijklmnopqrstuvwxyz0123456789  now", &[]),
             "Use [removed] now"
         );
-        assert_eq!(short_public_line(&"a ".repeat(200)).chars().count(), 120);
-        assert_eq!(short_public_line(" \n "), "");
+        assert_eq!(
+            short_public_line(&"a ".repeat(200), &[]).chars().count(),
+            120
+        );
+        assert_eq!(short_public_line(" \n ", &[]), "");
+    }
+
+    #[test]
+    fn a_public_line_drops_the_given_folders_with_either_separator() {
+        let folders = [
+            "/srv/work/app/".to_owned(),
+            "C:/work/app".to_owned(),
+            r"\\?\D:\data\task-12".to_owned(),
+        ];
+        for (text, expected) in [
+            ("Fix /srv/work/app/src now", "Fix [removed] now"),
+            ("Fix /srv/work/app", "Fix [removed]"),
+            ("Fix C:/work/app/src now", "Fix [removed] now"),
+            (r"Fix C:\work\app\src now", "Fix [removed] now"),
+            (r"Fix D:\data\task-12\src now", "Fix [removed] now"),
+            ("Fix D:/data/task-12/src now", "Fix [removed] now"),
+            ("Fix /srv/work/apples now", "Fix /srv/work/apples now"),
+        ] {
+            assert_eq!(short_public_line(text, &folders), expected);
+        }
+        assert_eq!(
+            short_public_line("Fix the /login route", &["/".to_owned()]),
+            "Fix the /login route"
+        );
+    }
+
+    #[test]
+    fn pull_request_titles_keep_folders_outside_the_home_folder() {
+        assert_eq!(
+            pull_request_title("Fix the build in /srv/work/app/src"),
+            "Fix the build in /srv/work/app/src"
+        );
     }
 
     #[test]

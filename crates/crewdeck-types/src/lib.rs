@@ -43,8 +43,8 @@ pub use event::{
     saved_start, unsettled_pull_request_merge,
 };
 pub use hook::{
-    HookCard, HookEventName, HookFailedCheck, HookFinishedTask, HookMessage, HookPullRequest,
-    HookResult, HookTask, HookWaitingCard,
+    HookCard, HookFailedCheck, HookFinishedTask, HookMessage, HookPullRequest, HookResult,
+    HookTask, HookWaitingCard,
 };
 pub use ids::{
     AgentSessionId, AttachmentId, CardId, DirectionId, HookMessageId, InboxMessageId, ProjectId,

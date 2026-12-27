@@ -14,19 +14,30 @@ const TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 pub struct Subject {
     timestamp: String,
     task: HookTask,
+    private_folders: Vec<String>,
 }
 
 impl Subject {
-    pub fn new(project: &Project, task: &Task, at_ms: i64) -> Result<Self> {
+    pub fn new(
+        project: &Project,
+        task: &Task,
+        task_folder: Option<&str>,
+        at_ms: i64,
+    ) -> Result<Self> {
+        let private_folders = std::iter::once(project.repo_path.as_str())
+            .chain(task_folder)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         Ok(Self {
             timestamp: Timestamp::from_millisecond(at_ms)?
                 .strftime(TIME_FORMAT)
                 .to_string(),
             task: HookTask {
-                project: short_public_line(&project.name),
+                project: short_public_line(&project.name, &private_folders),
                 task: project.task_key(task.number),
-                title: short_public_line(&task.title),
+                title: short_public_line(&task.title, &private_folders),
             },
+            private_folders,
         })
     }
 
@@ -45,9 +56,9 @@ impl Subject {
                 task: self.task,
                 card: HookCard {
                     kind: card.purpose,
-                    title: short_public_line(&card.title),
+                    title: short_public_line(&card.title, &self.private_folders),
                 },
-                url: url.map(web_link).transpose()?,
+                url: optional_web_link(url)?,
             },
         })
     }
@@ -67,8 +78,8 @@ impl Subject {
             timestamp: self.timestamp,
             data: HookFailedCheck {
                 task: self.task,
-                check: short_public_line(check),
-                url: url.map(web_link).transpose()?,
+                check: short_public_line(check, &self.private_folders),
+                url: optional_web_link(url)?,
             },
         })
     }
@@ -79,7 +90,7 @@ impl Subject {
             data: HookFinishedTask {
                 task: self.task,
                 result,
-                url: url.map(web_link).transpose()?,
+                url: optional_web_link(url)?,
             },
         })
     }
@@ -91,6 +102,12 @@ impl Subject {
             data: self.task,
         }
     }
+}
+
+fn optional_web_link(text: Option<&str>) -> Result<Option<String>> {
+    text.filter(|text| !text.trim().is_empty())
+        .map(web_link)
+        .transpose()
 }
 
 fn web_link(text: &str) -> Result<String> {

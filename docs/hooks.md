@@ -56,7 +56,7 @@ A message holds short facts only.
 It never has the brief, code, the text of a card, a folder of the project, or the reason why a crewmate stopped.
 
 Titles, project names and check names are cut to 120 characters.
-crewdeck replaces known token formats, web addresses with a password, and paths in your home folder with `[removed]`.
+crewdeck replaces known token formats, web addresses with a password, and paths in your home folder, the project's folder and the task's own folder with `[removed]`.
 A sign-in inside a link is taken out.
 This clean-up knows common forms only, and titles are often written by agents, so a title can still hold a private word.
 

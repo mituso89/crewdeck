@@ -798,17 +798,6 @@
         "title"
       ]
     },
-    "HookEventName": {
-      "type": "string",
-      "enum": [
-        "task.started",
-        "card.waiting",
-        "pull_request.opened",
-        "check.failed",
-        "task.finished",
-        "crewmate.stopped"
-      ]
-    },
     "HookFailedCheck": {
       "type": "object",
       "properties": {

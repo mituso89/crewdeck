@@ -8,14 +8,14 @@ use crewdeck_types::{
     AddDirection, AddProject, AddServiceKey, AgentModel, AgentModelOption, AgentSession,
     AgentStatusView, AllowAndRemember, AnswerCard, AttachmentContent, Card, CardSharing,
     ClipboardPicture, CommandError, Conversation, CreateSchedule, Direction, DroppedFiles,
-    FileDrag, HookEventName, HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff,
-    MergeFileRequest, MergeFiles, MergeReview, MoveResult, MoveTask, MoveView, MovedTasks,
-    NotificationsChanged, OpenMovedTask, PictureSupport, Project, ProjectCommand,
-    RememberedCommand, RemoveProject, ReplaceServiceKey, Schedule, ServiceKey, SetAppSwitch,
-    SetAssistantAgent, SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel,
-    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards,
-    SetWorkerLocation, SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged,
-    SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
+    FileDrag, HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
+    MergeFiles, MergeReview, MoveResult, MoveTask, MoveView, MovedTasks, NotificationsChanged,
+    OpenMovedTask, PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject,
+    ReplaceServiceKey, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetFinishMode,
+    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation,
+    SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task,
+    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -152,7 +152,6 @@ fn schema_document() -> Value {
     generator.subschema_for::<CardSharing>();
     generator.subschema_for::<ShareCard>();
     generator.subschema_for::<SetShareCards>();
-    generator.subschema_for::<HookEventName>();
     generator.subschema_for::<HookMessage>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));

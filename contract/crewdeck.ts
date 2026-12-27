@@ -193,8 +193,6 @@ export interface HookCard {
   title: string;
 }
 
-export type HookEventName = "task.started" | "card.waiting" | "pull_request.opened" | "check.failed" | "task.finished" | "crewmate.stopped";
-
 export interface HookFailedCheck {
   project: string;
   task: string;

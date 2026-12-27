@@ -2,20 +2,22 @@
 
 use crewdeck_hooks::{Error, MessageForm, Subject};
 use crewdeck_types::{
-    AgentKind, Card, CardId, CardPurpose, CardShape, CareLevel, FinishMode, HookEventName,
-    HookMessage, HookResult, Project, ProjectId, Task, TaskId, TaskState, WorkerLocation,
+    AgentKind, Card, CardId, CardPurpose, CardShape, CareLevel, FinishMode, HookMessage,
+    HookResult, Project, ProjectId, Task, TaskId, TaskState, WorkerLocation,
 };
 use serde_json::{Value, json};
 
 const AT_MS: i64 = 1_798_383_845_678;
 const PULL_REQUEST: &str = "https://github.com/acme/free-qr/pull/8";
+const PROJECT_FOLDER: &str = "/srv/secret-folder/free-qr";
+const TASK_FOLDER: &str = "/var/secret-data/worktrees/task-12";
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
 fn project(name: &str) -> Project {
     Project {
         id: ProjectId::new(),
         name: name.to_owned(),
-        repo_path: "/srv/secret-folder/free-qr".to_owned(),
+        repo_path: PROJECT_FOLDER.to_owned(),
         care: CareLevel::Default,
         worker_location: WorkerLocation::Local,
         reviewer_model: None,
@@ -56,7 +58,7 @@ fn card(purpose: CardPurpose, title: &str) -> Card {
 }
 
 fn subject(title: &str) -> Subject {
-    Subject::new(&project("free qr"), &task(title), AT_MS).unwrap()
+    Subject::new(&project("free qr"), &task(title), Some(TASK_FOLDER), AT_MS).unwrap()
 }
 
 fn all_messages(title: &str) -> [HookMessage; 6] {
@@ -162,14 +164,9 @@ fn every_event_sends_its_short_facts_as_json() {
     ];
 
     let messages = all_messages("Add dark mode");
-    assert_eq!(
-        messages.each_ref().map(HookMessage::event),
-        HookEventName::ALL
-    );
     for (message, expected) in messages.iter().zip(expected) {
         let sent = body(MessageForm::Json, message);
         assert_eq!(sent, expected);
-        assert_eq!(sent["type"], message.event().as_str());
         assert_eq!(
             &serde_json::from_value::<HookMessage>(sent).unwrap(),
             message
@@ -237,6 +234,7 @@ fn private_words_are_removed_from_every_text() {
         Subject::new(
             &project(&format!("free {TOKEN}")),
             &task(&format!("Use {TOKEN}\n now")),
+            None,
             AT_MS,
         )
         .unwrap()
@@ -262,6 +260,70 @@ fn private_words_are_removed_from_every_text() {
 }
 
 #[test]
+fn the_project_and_task_folders_are_removed_from_every_text() {
+    for folder in [PROJECT_FOLDER, TASK_FOLDER] {
+        let subject = || {
+            Subject::new(
+                &project(&format!("free {folder}")),
+                &task(&format!("Fix the build in {folder}/src now")),
+                Some(TASK_FOLDER),
+                AT_MS,
+            )
+            .unwrap()
+        };
+        let waiting = subject()
+            .card_waiting(
+                &card(CardPurpose::Decision, &format!("Delete {folder}/old ?")),
+                None,
+            )
+            .unwrap();
+        let failed = subject()
+            .check_failed(&format!("make -C {folder} test"), None)
+            .unwrap();
+
+        assert_eq!(
+            body(MessageForm::Json, &waiting)["data"],
+            json!({
+                "project": "free [removed]",
+                "task": "F/-12",
+                "title": "Fix the build in [removed] now",
+                "card": { "kind": "decision", "title": "Delete [removed] ?" },
+            })
+        );
+        assert_eq!(
+            body(MessageForm::Json, &failed)["data"]["check"],
+            "make -C [removed] test"
+        );
+        for message in [&waiting, &failed] {
+            for form in [MessageForm::Slack, MessageForm::Teams] {
+                let sent = form.body(message).unwrap();
+                assert!(!sent.contains("secret"), "{sent}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_optional_link_is_left_out() {
+    for empty in ["", " \n "] {
+        let messages = [
+            subject("Add dark mode")
+                .card_waiting(&card(CardPurpose::Note, "Done"), Some(empty))
+                .unwrap(),
+            subject("Add dark mode")
+                .check_failed("cargo test", Some(empty))
+                .unwrap(),
+            subject("Add dark mode")
+                .task_finished(HookResult::Landed, Some(empty))
+                .unwrap(),
+        ];
+        for message in &messages {
+            assert_eq!(body(MessageForm::Json, message)["data"].get("url"), None);
+        }
+    }
+}
+
+#[test]
 fn a_link_loses_its_sign_in() {
     let message = subject("Add dark mode")
         .pull_request_opened("https://someone:hunter2@git.example.test/pull/8")
@@ -282,12 +344,27 @@ fn a_link_that_is_not_a_web_address_is_refused() {
         subject("Add dark mode").task_finished(HookResult::Merged, Some("pull/8")),
         Err(Error::Link(_))
     ));
+    assert!(matches!(
+        subject("Add dark mode").card_waiting(
+            &card(CardPurpose::Note, "Done"),
+            Some("file:///srv/report")
+        ),
+        Err(Error::LinkScheme(scheme)) if scheme == "file"
+    ));
+    assert!(matches!(
+        subject("Add dark mode").check_failed("cargo test", Some("file:///srv/report")),
+        Err(Error::LinkScheme(scheme)) if scheme == "file"
+    ));
+    assert!(matches!(
+        subject("Add dark mode").pull_request_opened(""),
+        Err(Error::Link(_))
+    ));
 }
 
 #[test]
 fn a_time_outside_the_calendar_is_refused() {
     assert!(matches!(
-        Subject::new(&project("free qr"), &task("Add dark mode"), i64::MAX),
+        Subject::new(&project("free qr"), &task("Add dark mode"), None, i64::MAX),
         Err(Error::Time(_))
     ));
 }
