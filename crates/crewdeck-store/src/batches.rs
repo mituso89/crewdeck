@@ -136,6 +136,17 @@ pub(crate) fn batch(conn: &Connection, id: Uuid) -> Result<Option<MergeBatch>> {
     .transpose()
 }
 
+pub(crate) fn batch_on_card(conn: &Connection, card_id: CardId) -> Result<Option<MergeBatch>> {
+    conn.query_row(
+        &format!("{SELECT} WHERE card_id = ?1"),
+        [card_id.to_string()],
+        batch_row,
+    )
+    .optional()?
+    .map(|batch| with_tasks(conn, batch))
+    .transpose()
+}
+
 pub(crate) fn open_batches(conn: &Connection, project_id: ProjectId) -> Result<Vec<MergeBatch>> {
     collect(
         conn,
@@ -191,15 +202,7 @@ impl Reader {
     }
 
     pub fn merge_batch_on_card(&self, card_id: CardId) -> Result<Option<MergeBatch>> {
-        self.conn
-            .query_row(
-                &format!("{SELECT} WHERE card_id = ?1"),
-                [card_id.to_string()],
-                batch_row,
-            )
-            .optional()?
-            .map(|batch| with_tasks(&self.conn, batch))
-            .transpose()
+        batch_on_card(&self.conn, card_id)
     }
 
     pub fn merge_batch_led_by(&self, lead: TaskId, head: &str) -> Result<Option<MergeBatch>> {

@@ -56,6 +56,7 @@ function mountBoard(tasks: Task[]): HTMLElement {
         now={3 * 3_600_000}
         onClose={() => {}}
         onOpen={() => {}}
+        onMoved={() => {}}
       />,
     ),
   );

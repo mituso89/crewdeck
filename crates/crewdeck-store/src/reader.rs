@@ -181,6 +181,7 @@ impl Reader {
             messages: queries::session_messages(&tx, task_id)?,
             started_again_as: queries::tasks_started_from(&tx, task_id)?
                 .into_iter()
+                .chain(queries::tasks_moved_from(&tx, task_id)?)
                 .map(|task| task.id)
                 .collect(),
             attachments: attachments::of_task(&tx, task_id)?,

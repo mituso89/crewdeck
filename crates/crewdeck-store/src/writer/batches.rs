@@ -1,11 +1,11 @@
 use crewdeck_types::{
-    Card, CardId, CardPurpose, CardShape, LocalMergeAction, TaskEventKind, TaskId, TaskState,
+    Card, CardId, CardPurpose, CardShape, LocalMergeAction, Task, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
 
 use super::{
-    CardDraft, Writer, check_required, expire_decision_in_tx, insert_card, required,
+    CardDraft, Writer, check_required, expire_decision_in_tx, insert_card, moving, required,
     validate_card_shape,
 };
 use crate::batches::{self, BatchState, BatchTask, MergeBatch, NewMergeBatch};
@@ -14,6 +14,8 @@ use crate::{Error, Result};
 
 pub const LANDED_TOGETHER_REASON: &str =
     "the task already landed together with other tasks through their shared card";
+
+const MOVED_AWAY_REASON: &str = "a task on this card moved to another computer";
 
 impl Writer {
     pub async fn open_merge_batch(
@@ -40,6 +42,9 @@ impl Writer {
                         "task {} belongs to another project",
                         task.task_id
                     )));
+                }
+                if task.left_out.is_none() && moving::is_leaving(tx, task.task_id)? {
+                    return Ok(None);
                 }
             }
             for old in batches::open_batches(tx, new.project_id)? {
@@ -194,6 +199,39 @@ impl Writer {
         })
         .await
     }
+}
+
+pub(super) fn refuse_answer_while_moving(tx: &Transaction<'_>, card_id: CardId) -> Result<()> {
+    let Some(batch) = batches::batch_on_card(tx, card_id)? else {
+        return Ok(());
+    };
+    for task in batch.joined() {
+        if moving::is_leaving(tx, task.task_id)? {
+            return Err(Error::Invalid(
+                "a task on this card is on its way to another computer, so these tasks cannot land together now"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn is_landing_together(tx: &Transaction<'_>, task: &Task) -> Result<bool> {
+    for batch in batches::open_batches(tx, task.project_id)? {
+        if batch.joins(task.id) && waits_to_land(tx, &batch)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn close_batches_of(tx: &Transaction<'_>, task: &Task, now: i64) -> Result<()> {
+    for batch in batches::open_batches(tx, task.project_id)? {
+        if batch.joins(task.id) {
+            close_in_tx(tx, &batch, BatchState::Replaced, MOVED_AWAY_REASON, now)?;
+        }
+    }
+    Ok(())
 }
 
 fn require_batch(tx: &Transaction<'_>, id: Uuid) -> Result<MergeBatch> {

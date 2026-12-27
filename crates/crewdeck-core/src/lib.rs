@@ -1,4 +1,5 @@
 mod merge_change;
+mod moving;
 mod secrets;
 mod service_keys;
 mod sharing;
@@ -32,6 +33,7 @@ use crewdeck_types::{
     SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
+pub use moving::TaskMover;
 pub use secrets::{
     KeyringSecretStore, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
     WindowsSecretStore, system_secret_store,
@@ -250,6 +252,11 @@ impl AssistantSeat {
     #[must_use]
     pub fn agent(&self) -> AgentKind {
         self.agent
+    }
+
+    #[must_use]
+    pub fn crew(&self) -> Option<CrewSupervisor<AcpRuntime>> {
+        self.crew.clone()
     }
 
     #[must_use]

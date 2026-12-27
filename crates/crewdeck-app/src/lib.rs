@@ -3,6 +3,7 @@ mod attachments;
 mod awake;
 mod directions;
 mod merge_change;
+mod moving;
 mod notices;
 mod service_keys;
 mod sharing;
@@ -20,7 +21,7 @@ use crewdeck_acp::{
 };
 use crewdeck_core::{
     AgentProfiles, DataDirLock, Forge, KeyringSecretStore, LEGACY_ANTHROPIC_KEY, SecretStore,
-    ServiceKeys, command_error, inside_wsl, open_forge, read, system_secret_store,
+    ServiceKeys, TaskMover, command_error, inside_wsl, open_forge, read, system_secret_store,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -65,6 +66,7 @@ pub struct AppState {
     pub notices: Arc<Notices>,
     pub inside_wsl: bool,
     pub checks: AgentChecks,
+    pub mover: TaskMover,
 }
 
 impl AppState {
@@ -111,7 +113,9 @@ impl AppState {
         inside_wsl: bool,
     ) -> Result<Self, StoreError> {
         let store = Arc::new(Store::open(path)?);
+        let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
+            mover: TaskMover::new(Arc::clone(&store), data_dir),
             service_keys: ServiceKeys::new(Arc::clone(&store), service_secrets),
             forge: open_forge(Arc::clone(&store), &check_root),
             store,
@@ -1465,6 +1469,10 @@ pub fn run() -> Result<(), StartupError> {
             task_record_command,
             start_task_again_command,
             steer_task_command,
+            moving::move_preview_command,
+            moving::move_task_command,
+            moving::moved_tasks_command,
+            moving::open_moved_task_command,
             schedules_command,
             create_schedule_command,
             set_schedule_paused_command,

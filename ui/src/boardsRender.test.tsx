@@ -76,7 +76,7 @@ describe("TasksDock", () => {
 describe("TaskBoard", () => {
   it("renders the waiting group and the three columns with counts", () => {
     const html = renderToStaticMarkup(
-      <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onOpen={() => {}} />,
+      <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
     );
     expect(html).toContain("Task board");
     expect(html).toContain("Waiting on you<");
@@ -90,13 +90,13 @@ describe("TaskBoard", () => {
 
   it("renders cancelled faintly for cancelled done tasks", () => {
     const html = renderToStaticMarkup(
-      <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onOpen={() => {}} />,
+      <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
     );
     expect(html).toContain(">cancelled</span>");
   });
 
   it("shows the empty message without tasks", () => {
-    const html = renderToStaticMarkup(<TaskBoard tasks={[]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onOpen={() => {}} />);
+    const html = renderToStaticMarkup(<TaskBoard tasks={[]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />);
     expect(html).toContain("No tasks yet.");
     expect(html).not.toContain("Queued");
   });

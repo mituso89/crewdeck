@@ -62,6 +62,8 @@ struct FixtureState {
     auth_error: Option<String>,
     #[serde(default)]
     views_left: Option<u64>,
+    #[serde(default)]
+    repository: Value,
     #[serde(default = "default_account")]
     account: String,
     #[serde(default)]
@@ -149,6 +151,7 @@ fn run() -> FakeResult<i32> {
         Some(("pr", "create")) => create(&args, &invocation.state_path, &mut state),
         Some(("pr", "view")) => view(&args, &invocation.state_path, &mut state),
         Some(("pr", "merge")) => merge(&args, &invocation.state_path, &mut state),
+        Some(("repo", "view")) => repository(&state),
         Some(("api", "graphql")) => merge_snapshot(&args, &state),
         Some(("api", "user")) => {
             println!("{}", json!({ "login": state.account }));
@@ -187,6 +190,17 @@ fn invocation() -> FakeResult<Invocation> {
         log_path: config.log,
         args: argv,
     })
+}
+
+fn repository(state: &FixtureState) -> FakeResult<i32> {
+    let mut repository = json!({ "visibility": "PRIVATE", "viewerPermission": "ADMIN" });
+    if let Some(changes) = state.repository.as_object() {
+        for (name, value) in changes {
+            repository[name] = value.clone();
+        }
+    }
+    println!("{repository}");
+    Ok(0)
 }
 
 fn list(args: &[String], state: &FixtureState) -> FakeResult<i32> {

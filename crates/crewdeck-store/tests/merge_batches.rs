@@ -4,7 +4,7 @@ use crewdeck_store::{
     BatchState, BatchTask, Error, MergeBatch, NewAgentSession, NewMergeBatch, Store,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardPurpose, CardShape, DecisionOption, Project,
+    AgentKind, AgentSessionId, Card, CardPurpose, CardShape, DecisionOption, MoveStart, Project,
     ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskEvent, TaskEventKind, TaskId,
     TaskState, WorkerLocation,
 };
@@ -411,4 +411,84 @@ async fn a_combined_review_is_marked_in_every_state_of_its_batch() {
         assert_eq!(fixture.combined_marks(first), [false, false, true, true]);
         assert_eq!(fixture.combined_marks(second), [false, false]);
     }
+}
+
+fn move_start() -> MoveStart {
+    MoveStart {
+        base: "main".to_owned(),
+        head: "a".repeat(40),
+        start: "a".repeat(40),
+        commit: "b".repeat(40),
+    }
+}
+
+#[tokio::test]
+async fn a_shared_card_cannot_land_while_any_task_on_it_moves_to_another_computer() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.store.writer();
+    let batch = fixture.open(fixture.joined(3, "combined")).await;
+    let card = fixture.post(&batch).await.unwrap();
+    let moving = fixture.tasks[1];
+    writer.start_move(moving, move_start()).await.unwrap();
+
+    let refused = writer.answer_decision(card.id, "land", None).await;
+
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    assert_eq!(fixture.on_card(&card).state, BatchState::Open);
+    writer.stop_move(moving, "the work changed").await.unwrap();
+    writer.answer_decision(card.id, "land", None).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_does_not_move_while_the_shared_land_is_carried_out() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.store.writer();
+    let batch = fixture.open(fixture.joined(2, "combined")).await;
+    let card = fixture.post(&batch).await.unwrap();
+    writer.answer_decision(card.id, "land", None).await.unwrap();
+
+    for landed in [false, true] {
+        if landed {
+            writer.record_merge_batch_landed(batch.id).await.unwrap();
+        }
+        for task_id in &fixture.tasks[..2] {
+            let refused = writer.start_move(*task_id, move_start()).await;
+            assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+        }
+    }
+    writer
+        .start_move(fixture.tasks[2], move_start())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_task_that_moves_or_moved_is_never_offered_on_a_shared_card() {
+    let fixture = Fixture::new().await;
+    let writer = fixture.store.writer();
+    let batch = fixture.open(fixture.joined(3, "combined")).await;
+    let card = fixture.post(&batch).await.unwrap();
+    let moving = fixture.tasks[2];
+    writer.start_move(moving, move_start()).await.unwrap();
+    let offer = async |new| writer.open_merge_batch(new, "changed").await.unwrap();
+
+    assert!(offer(fixture.joined(3, "second")).await.is_none());
+    assert_eq!(fixture.on_card(&card).state, BatchState::Open);
+    writer
+        .record_moved_away(
+            moving,
+            "acme/demo".to_owned(),
+            "refs/kept".to_owned(),
+            "Moved: three".to_owned(),
+            String::new(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(fixture.on_card(&card).state, BatchState::Replaced);
+    let reader = fixture.store.reader().unwrap();
+    let card = reader.card(card.id).unwrap().unwrap();
+    assert!(card.body_html.contains("moved to another computer"));
+    assert!(offer(fixture.joined(3, "third")).await.is_none());
+    assert!(offer(fixture.joined(2, "fourth")).await.is_some());
 }

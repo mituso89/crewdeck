@@ -739,6 +739,67 @@ async fn settling_a_task_closes_its_crew_session_and_writes_a_state_event_and_re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_assistant_cannot_settle_a_task_that_is_moving_to_another_computer() {
+    let settle_turn = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"settle_task","arguments":{
+                "taskId":"{{created.task.id}}",
+                "outcome":"cancelled",
+                "reason":"not needed"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(
+        &json!([
+            create_spawn_turn("Build the feature"),
+            immediate_turn(),
+            settle_turn,
+            immediate_turn()
+        ]),
+        &json!([immediate_turn()]),
+    )
+    .await;
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("please build the feature").await;
+    fixture.wait_for_crew_reports(1).await;
+    fixture
+        .wait_for_assistant_log(|lines| received_prompts(lines).len() == 2)
+        .await;
+    fixture.wait_for_assistant_empty().await;
+    let task = fixture.tasks().remove(0);
+    fixture
+        .store
+        .writer()
+        .start_move(
+            task.id,
+            crewdeck_types::MoveStart {
+                base: "main".to_owned(),
+                head: "a".repeat(40),
+                start: "a".repeat(40),
+                commit: "b".repeat(40),
+            },
+        )
+        .await
+        .expect("start the move");
+
+    fixture.post_user("cancel it").await;
+
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() == 1)
+        .await;
+    let result = mcp_results(&lines, "settle_task").remove(0).to_string();
+    assert!(
+        result.contains("on its way to another computer"),
+        "{result}"
+    );
+    fixture.wait_for_assistant_empty().await;
+    assert_eq!(fixture.tasks()[0].state, task.state);
+    assert_eq!(fixture.sessions(task.id)[0].state, SessionState::Active);
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_mid_turn_redelivers_without_duplicate_tasks_or_sessions() {
     let crashing_turn = json!({
         "steps":[

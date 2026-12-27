@@ -81,6 +81,10 @@ fn without_private_words(text: &str, homes: &[String]) -> String {
         .join(" ")
 }
 
+pub(crate) fn without_private_text(text: &str) -> String {
+    without_private_parts(text, &home_folders())
+}
+
 fn without_private_parts(text: &str, homes: &[String]) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut at = 0;
@@ -154,7 +158,7 @@ fn url_users(word: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn has_token(word: &str) -> bool {
+pub(crate) fn has_token(word: &str) -> bool {
     word.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-')))
         .any(|part| {
             TOKEN_FORMATS.iter().any(|(prefix, length)| {
@@ -164,7 +168,7 @@ fn has_token(word: &str) -> bool {
         })
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+pub(crate) fn shorten(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_owned();
     }
@@ -177,7 +181,7 @@ fn shorten(text: &str, limit: usize) -> String {
 mod tests {
     use super::{
         command_message, pull_request_body, pull_request_title, title_without,
-        without_private_parts,
+        without_private_parts, without_private_text,
     };
 
     #[test]
@@ -263,6 +267,15 @@ mod tests {
         assert_eq!(
             command_message("proxy=http://a/,https://someone@github.com/acme/demo failed"),
             "[removed] failed"
+        );
+    }
+    #[test]
+    fn longer_texts_keep_their_lines_without_the_private_words() {
+        assert_eq!(
+            without_private_text(
+                "Use  it:\n\n- key ghp_abcdefghijklmnopqrstuvwxyz0123456789\n- https://me:pw@example.test/x\tand https://example.test/y\n"
+            ),
+            "Use  it:\n\n- key [removed]\n- [removed]\tand https://example.test/y\n"
         );
     }
 }

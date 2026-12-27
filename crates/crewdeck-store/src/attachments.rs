@@ -82,7 +82,7 @@ impl From<&str> for MessageContent {
     }
 }
 
-struct CheckedFile {
+pub(crate) struct CheckedFile {
     name: String,
     media_type: AttachmentType,
     content: Vec<u8>,
@@ -365,6 +365,71 @@ pub(crate) fn remove_old_content(conn: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
+fn describe(files: &[CheckedFile]) -> Result<Vec<Attachment>> {
+    files
+        .iter()
+        .map(|file| {
+            Ok(Attachment {
+                id: AttachmentId::new(),
+                name: file.name.clone(),
+                media_type: file.media_type,
+                size_bytes: i64::try_from(file.content.len())
+                    .map_err(|error| Error::Invalid(error.to_string()))?,
+            })
+        })
+        .collect()
+}
+
+fn insert_files(
+    conn: &Connection,
+    message_id: InboxMessageId,
+    attachments: &[Attachment],
+    files: &[CheckedFile],
+    now: i64,
+) -> Result<()> {
+    for (position, (attachment, file)) in attachments.iter().zip(files).enumerate() {
+        conn.execute(
+            "INSERT INTO attachments (id, message_id, position, name, media_type, size_bytes, created_at_ms, content)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                attachment.id.to_string(),
+                message_id.to_string(),
+                i64::try_from(position).map_err(|error| Error::Invalid(error.to_string()))?,
+                attachment.name,
+                attachment.media_type.as_str(),
+                attachment.size_bytes,
+                now,
+                file.content
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_moved(files: Vec<AttachmentFile>) -> Result<Vec<CheckedFile>, AttachmentError> {
+    let files = files
+        .into_iter()
+        .map(check)
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = files.iter().map(|file| file.content.len()).sum::<usize>();
+    if total > TASK_MAX_BYTES {
+        return Err(AttachmentError::TaskTooLarge(total));
+    }
+    Ok(files)
+}
+
+pub(crate) fn store_moved(
+    conn: &Connection,
+    task_id: TaskId,
+    message_id: InboxMessageId,
+    files: &[CheckedFile],
+    now: i64,
+) -> Result<()> {
+    let attachments = describe(files)?;
+    insert_files(conn, message_id, &attachments, files, now)?;
+    link_to_task(conn, task_id, &attachments)
+}
+
 fn post(
     conn: &Connection,
     project_id: ProjectId,
@@ -382,18 +447,7 @@ fn post(
             return Err(AttachmentError::PictureRefused(reason).into());
         }
     }
-    let attachments = files
-        .iter()
-        .map(|file| {
-            Ok(Attachment {
-                id: AttachmentId::new(),
-                name: file.name.clone(),
-                media_type: file.media_type,
-                size_bytes: i64::try_from(file.content.len())
-                    .map_err(|error| Error::Invalid(error.to_string()))?,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let attachments = describe(files)?;
     let message = queries::insert_inbox_message(
         conn,
         &InboxRecipient::Assistant,
@@ -404,22 +458,7 @@ fn post(
         },
         now,
     )?;
-    for (position, (attachment, file)) in attachments.iter().zip(files).enumerate() {
-        conn.execute(
-            "INSERT INTO attachments (id, message_id, position, name, media_type, size_bytes, created_at_ms, content)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                attachment.id.to_string(),
-                message.id.to_string(),
-                i64::try_from(position).map_err(|error| Error::Invalid(error.to_string()))?,
-                attachment.name,
-                attachment.media_type.as_str(),
-                attachment.size_bytes,
-                now,
-                file.content
-            ],
-        )?;
-    }
+    insert_files(conn, message.id, &attachments, files, now)?;
     Ok(message)
 }
 

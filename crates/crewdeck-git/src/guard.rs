@@ -173,9 +173,10 @@ impl Git {
         process::run_network(&self.project_place(self.repo()).await?, args, limit).await
     }
 
-    pub(crate) async fn run_push(&self, args: Vec<OsString>) -> Result<Executed> {
-        let limit = Some(process::PUSH_TIMEOUT);
-        process::run_network(&self.project_place(self.repo()).await?, args, limit).await
+    pub(crate) async fn run_transfer(&self, args: Vec<OsString>) -> Result<Executed> {
+        let limit = Some(process::TRANSFER_TIMEOUT);
+        let place = self.project_place(self.repo()).await?.ended_as_a_group();
+        process::run_network(&place, args, limit).await
     }
 
     pub async fn project_environment(&self) -> Result<Vec<(String, OsString)>> {

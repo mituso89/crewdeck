@@ -31,7 +31,7 @@ pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};
 pub use writer::{
     LANDED_TOGETHER_REASON, LocalMergeCardDetails, LocalMergeDetails, NewAgentSession,
-    PullRequestCardDetails, Writer,
+    NewMovedTask, PullRequestCardDetails, Writer,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

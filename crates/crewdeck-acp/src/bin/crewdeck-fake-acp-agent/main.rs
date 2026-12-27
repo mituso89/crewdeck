@@ -344,6 +344,18 @@ async fn main() -> FakeResult<()> {
                 {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
+                if let Some(path) = script
+                    .pointer("/sessionLoad/waitForFile")
+                    .and_then(Value::as_str)
+                {
+                    tokio::time::timeout(STEP_TIMEOUT, async {
+                        while !std::path::Path::new(path).exists() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .map_err(|_elapsed| step_timeout("sessionLoad.waitForFile"))?;
+                }
                 if let Some(id) = message.get("id") {
                     let loaded_session = message
                         .pointer("/params/sessionId")
