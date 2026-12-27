@@ -25,14 +25,13 @@ sha256sum --check --ignore-missing SHA256SUMS
 On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 On Windows PowerShell, run `Get-FileHash .\crewdeck_<version>_x64-setup.exe` and compare the hash with the line for that file in `SHA256SUMS`.
 
-The [v0.2.0 release notes](releases/v0.2.0.md) describe what is in the first release.
+The [v0.4.0 release notes](releases/v0.4.0.md) describe what is new in this release.
 
 ## Update an installed version
 
 The AppImage, the Windows installer and the macOS app can update themselves from Settings > General, after you press the button.
 The Debian package cannot: download the new `.deb` and install it with `apt` as below.
-crewdeck v0.2.0 has no updater, so install the next version by hand once.
-[The user guide](guide.md#updating-crewdeck) has the details.
+[The user guide](guide.md#updating-crewdeck) has the details, including the step from v0.2.0.
 
 A release also has `latest.json` and `crewdeck_<version>_universal.app.tar.gz`.
 The app reads them when it updates; you do not need to download them.
@@ -60,6 +59,7 @@ git --version
 ```
 
 On Debian or Ubuntu, install it with `sudo apt install git`.
+An older Git can miss what one feature needs; see [Landing several tasks together](guide.md#landing-several-tasks-together) in the user guide for the version.
 On macOS, running `git --version` offers to install Apple's command line developer tools when Git is missing.
 On Windows, install [Git for Windows](https://git-scm.com/download/win); the default installer choices make `git` available to other programs.
 Open a new terminal after installing Git before checking the command.

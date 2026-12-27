@@ -448,11 +448,8 @@ mod first_start {
         wait_for_ready(&core);
 
         crate::say(&data, &repo, "add hello.txt");
-        wait_for(
-            || !crate::cards_json(&data, &repo).is_empty(),
-            "the merge card",
-        );
-        let card = crate::cards_json(&data, &repo).remove(0);
+        wait_for(|| !crate::cards_json(&data).is_empty(), "the merge card");
+        let card = crate::cards_json(&data).remove(0);
         assert_eq!(card["title"], "Merge \"Add hello.txt\"?", "{card}");
         assert!(
             card["bodyHtml"]
@@ -463,7 +460,7 @@ mod first_start {
         crate::answer(&data, card["id"].as_str().expect("card id"), "land");
         wait_for(
             || {
-                crate::tasks_json(&data, &repo)
+                crate::tasks_json(&data)
                     .first()
                     .is_some_and(|task| task["state"] == "done")
             },

@@ -248,6 +248,7 @@ mod tests {
                 value: "x".to_owned(),
                 of_task: true,
                 file: file.to_string_lossy().into_owned(),
+                ..Setting::default()
             };
             remedy(&setting, Path::new(folder), own)
         };

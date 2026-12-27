@@ -1085,6 +1085,7 @@ mod tests {
             remember_command: None,
             created_at_ms: 0,
             resolved_at_ms: None,
+            together: Vec::new(),
         }
     }
 

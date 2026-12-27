@@ -624,8 +624,10 @@ where
             }
         };
         let built_with = async {
-            let sessions = self.sessions_for_task(task_id).await?;
-            Ok::<_, Error>((sessions, self.session_models(task_id).await?))
+            let store = Arc::clone(&self.inner.store);
+            let head = request.head.clone();
+            let read = move || store.reader()?.review_builders(task_id, &head);
+            Ok::<_, Error>(tokio::task::spawn_blocking(read).await??)
         };
         let (sessions, models) = match built_with.await {
             Ok(found) => found,
@@ -1572,6 +1574,7 @@ where
         self.finish_sessions().await;
         self.inner.runtimes.dropped_agents_ended().await;
         crewdeck_git::end_fetching_missing_files(self.worktrees_dir()).await;
+        crewdeck_git::end_checked_calls(self.worktrees_dir()).await;
     }
 
     async fn finish_sessions(&self) {
