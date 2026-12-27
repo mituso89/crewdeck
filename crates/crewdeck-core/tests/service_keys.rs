@@ -11,7 +11,10 @@ use crewdeck_core::{
     ServiceKeyError, ServiceKeys,
 };
 use crewdeck_store::Store;
-use crewdeck_types::{AddServiceKey, ReplaceServiceKey, SecretText, ServiceKey, ServiceKeyId};
+use crewdeck_types::{
+    AddServiceKey, KeyLink, KeyRefusal, KeySource, ReplaceServiceKey, SecretText, ServiceKey,
+    ServiceKeyId,
+};
 use tempfile::TempDir;
 
 const VALUE: &str = "pat-3f9c1e-top-secret";
@@ -402,4 +405,68 @@ async fn a_value_that_was_removed_outside_crewdeck_is_reported_by_name() {
     );
     fixture.keys.delete(key.id).await.unwrap();
     assert!(fixture.keys.list().await.unwrap().is_empty());
+}
+
+fn link(service: &str, name: &str) -> KeyLink {
+    KeyLink {
+        service: service.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn a_key_is_found_by_its_service_and_name_and_not_by_its_id() {
+    let fixture = Fixture::new();
+    let old = fixture.added("Outreach").await;
+    fixture.keys.add(request("home", "other")).await.unwrap();
+    let source: &dyn KeySource = &fixture.keys;
+    let wanted = link(" azure  devops", "OUTREACH");
+    assert_eq!(source.key(&wanted).await, Ok(secret(VALUE)));
+
+    fixture.keys.delete(old.id).await.unwrap();
+    assert_eq!(
+        source.key(&wanted).await,
+        Err(KeyRefusal::Missing(wanted.clone()))
+    );
+    fixture
+        .keys
+        .add(request("Outreach", "second"))
+        .await
+        .unwrap();
+    assert_eq!(source.key(&wanted).await, Ok(secret("second")));
+}
+
+#[tokio::test]
+async fn a_key_that_is_only_in_memory_can_be_asked_for() {
+    let fixture = Fixture::new();
+    fixture.system.set_broken(true);
+    fixture.added("Outreach").await;
+    let found = fixture.keys.key(&link("Azure DevOps", "Outreach")).await;
+    assert_eq!(found, Ok(secret(VALUE)));
+}
+
+#[tokio::test]
+async fn a_missing_value_and_a_key_store_that_does_not_answer_are_told_apart() {
+    let fixture = Fixture::new();
+    let key = fixture.added("Outreach").await;
+    let wanted = link("Azure DevOps", "Outreach");
+    fixture.system.set_broken(true);
+    let refusal = fixture.keys.key(&wanted).await.unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "the key Outreach for Azure DevOps could not be read: this computer's key store could not be read: {NO_SERVICE}"
+        )
+    );
+
+    fixture.system.set_broken(false);
+    fixture
+        .system
+        .delete(&format!("service-key-{}", key.id))
+        .unwrap();
+    let refusal = fixture.keys.key(&wanted).await.unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
+        "the key Outreach for Azure DevOps is missing; add it again in Settings > Service keys or with crewdeck-cli service-key add"
+    );
 }

@@ -71,7 +71,10 @@ pub use schedule::{
     parse_time,
 };
 pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
-pub use service_key::{AddServiceKey, ReplaceServiceKey, SecretText, ServiceKey};
+pub use service_key::{
+    AddServiceKey, KeyAnswer, KeyLink, KeyRefusal, KeySource, ReplaceServiceKey, SecretText,
+    ServiceKey,
+};
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
@@ -105,3 +108,16 @@ pub fn crash_point(name: &str) {
 #[cfg(not(feature = "crash-points"))]
 #[inline(always)]
 pub fn crash_point(_name: &str) {}
+
+#[cfg(feature = "crash-points")]
+#[must_use]
+pub fn keys_stay_in_memory() -> bool {
+    std::env::var_os("CREWDECK_TEST_KEYS_IN_MEMORY").is_some()
+}
+
+#[cfg(not(feature = "crash-points"))]
+#[inline(always)]
+#[must_use]
+pub fn keys_stay_in_memory() -> bool {
+    false
+}

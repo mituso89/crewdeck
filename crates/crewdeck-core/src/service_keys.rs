@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AddServiceKey, Clock, CommandError, ReplaceServiceKey, SecretText, ServiceKey, ServiceKeyId,
-    SystemClock,
+    AddServiceKey, Clock, CommandError, KeyAnswer, KeyLink, KeyRefusal, KeySource,
+    ReplaceServiceKey, SecretText, ServiceKey, ServiceKeyId, SystemClock,
 };
 
 use crate::secrets::{SecretError, SecretStore};
@@ -83,8 +83,17 @@ fn entry(id: ServiceKeyId) -> String {
     format!("service-key-{id}")
 }
 
+fn one_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn has_label(key: &ServiceKey, service: &str, name: &str) -> bool {
+    key.service.to_lowercase() == service.to_lowercase()
+        && key.name.to_lowercase() == name.to_lowercase()
+}
+
 fn checked_label(what: &'static str, text: &str) -> Result<String, ServiceKeyError> {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = one_spaced(text);
     if text.is_empty() {
         return Err(ServiceKeyError::Empty(what));
     }
@@ -148,16 +157,12 @@ impl ServiceKeys {
         Ok(keys)
     }
 
-    pub async fn add(&self, input: AddServiceKey) -> Result<(), ServiceKeyError> {
+    pub async fn add(&self, input: AddServiceKey) -> Result<ServiceKey, ServiceKeyError> {
         let service = checked_label("service", &input.service)?;
         let name = checked_label("name", &input.name)?;
         let value = checked_value(&input.value)?;
         let _changing = self.changing.lock().await;
-        let same = |key: &ServiceKey| {
-            key.service.to_lowercase() == service.to_lowercase()
-                && key.name.to_lowercase() == name.to_lowercase()
-        };
-        if let Some(saved) = self.list().await?.into_iter().find(same) {
+        if let Some(saved) = self.labelled(&service, &name).await? {
             return Err(ServiceKeyError::AlreadySaved {
                 service: saved.service,
                 name: saved.name,
@@ -182,15 +187,11 @@ impl ServiceKeys {
         let held = self.held(id, |held| held.key.clone());
         if let Some(key) = held {
             let updated_at_ms = SystemClock.now_ms();
-            return self
-                .keep(
-                    ServiceKey {
-                        updated_at_ms,
-                        ..key
-                    },
-                    value,
-                )
-                .await;
+            let key = ServiceKey {
+                updated_at_ms,
+                ..key
+            };
+            return self.keep(key, value).await.map(|_| ());
         }
         read(&self.store, move |reader| reader.service_key(id)).await?;
         self.ask_secrets(move |secrets| secrets.save(&entry(id), &value))
@@ -228,7 +229,31 @@ impl ServiceKeys {
             })
     }
 
-    async fn keep(&self, key: ServiceKey, value: SecretText) -> Result<(), ServiceKeyError> {
+    async fn labelled(
+        &self,
+        service: &str,
+        name: &str,
+    ) -> Result<Option<ServiceKey>, ServiceKeyError> {
+        let keys = self.list().await?;
+        Ok(keys.into_iter().find(|key| has_label(key, service, name)))
+    }
+
+    async fn linked(&self, link: &KeyLink) -> Result<Option<SecretText>, ServiceKeyError> {
+        let (service, name) = (one_spaced(&link.service), one_spaced(&link.name));
+        let Some(key) = self.labelled(&service, &name).await? else {
+            return Ok(None);
+        };
+        match self.value(key.id).await {
+            Err(ServiceKeyError::ValueMissing { .. }) => Ok(None),
+            value => value.map(Some),
+        }
+    }
+
+    async fn keep(
+        &self,
+        key: ServiceKey,
+        value: SecretText,
+    ) -> Result<ServiceKey, ServiceKeyError> {
         *self.being_saved() = Some(key.id);
         let kept = self.keep_unlisted(key, value).await;
         *self.being_saved() = None;
@@ -239,7 +264,7 @@ impl ServiceKeys {
         &self,
         key: ServiceKey,
         value: SecretText,
-    ) -> Result<(), ServiceKeyError> {
+    ) -> Result<ServiceKey, ServiceKeyError> {
         let id = key.id;
         let writer = self.store.writer();
         writer.add_service_key(key.clone()).await?;
@@ -253,7 +278,10 @@ impl ServiceKeys {
             .await;
         let Err(error) = saved else {
             self.memory().retain(|held| held.key.id != id);
-            return Ok(());
+            return Ok(ServiceKey {
+                only_in_memory: None,
+                ..key
+            });
         };
         eprintln!("crewdeck: a service key is kept only until crewdeck quits: {error}");
         writer.delete_service_key(id).await?;
@@ -263,8 +291,11 @@ impl ServiceKeys {
         };
         let mut memory = self.memory();
         memory.retain(|held| held.key.id != id);
-        memory.push(MemoryKey { key, value });
-        Ok(())
+        memory.push(MemoryKey {
+            key: key.clone(),
+            value,
+        });
+        Ok(key)
     }
 
     async fn ask_secrets<T, F>(&self, ask: F) -> Result<T, SecretError>
@@ -293,5 +324,20 @@ impl ServiceKeys {
 
     fn memory(&self) -> MutexGuard<'_, Vec<MemoryKey>> {
         self.memory.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl KeySource for ServiceKeys {
+    fn key<'a>(&'a self, link: &'a KeyLink) -> KeyAnswer<'a> {
+        Box::pin(async move {
+            match self.linked(link).await {
+                Ok(Some(value)) => Ok(value),
+                Ok(None) => Err(KeyRefusal::Missing(link.clone())),
+                Err(error) => Err(KeyRefusal::Unreadable {
+                    link: link.clone(),
+                    reason: error.to_string(),
+                }),
+            }
+        })
     }
 }

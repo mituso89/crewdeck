@@ -60,7 +60,7 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub forge: Forge,
     pub secrets: Arc<dyn SecretStore>,
-    pub service_keys: ServiceKeys,
+    pub service_keys: Arc<ServiceKeys>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
@@ -116,7 +116,7 @@ impl AppState {
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
-            service_keys: ServiceKeys::new(Arc::clone(&store), service_secrets),
+            service_keys: Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets)),
             forge: open_forge(Arc::clone(&store), &check_root),
             store,
             secrets,
