@@ -1,4 +1,4 @@
-import type {AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, ServiceKey, SharedCard, UpdateBlock, UpdateView} from "@contract";
+import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, ServiceKey, SharedCard, UpdateBlock, UpdateView } from "@contract";
 
 import { dateTime } from "./record";
 
