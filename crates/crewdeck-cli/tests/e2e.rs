@@ -74,9 +74,8 @@ fn crew_commit_turn() -> Value {
     })
 }
 
-fn tasks_json(data: &std::path::Path, repo: &std::path::Path) -> Vec<Value> {
-    let repo = repo.to_string_lossy().into_owned();
-    let output = run_cli(data, &["tasks", "--json", "--project", &repo]);
+fn tasks_json(data: &std::path::Path) -> Vec<Value> {
+    let output = run_cli(data, &["tasks", "--json"]);
     assert!(
         output.status.success(),
         "tasks failed\nstdout:\n{}\nstderr:\n{}",
@@ -86,9 +85,8 @@ fn tasks_json(data: &std::path::Path, repo: &std::path::Path) -> Vec<Value> {
     serde_json::from_slice(&output.stdout).expect("tasks json")
 }
 
-fn cards_json(data: &std::path::Path, repo: &std::path::Path) -> Vec<Value> {
-    let repo = repo.to_string_lossy().into_owned();
-    let output = run_cli(data, &["cards", "--json", "--project", &repo]);
+fn cards_json(data: &std::path::Path) -> Vec<Value> {
+    let output = run_cli(data, &["cards", "--json"]);
     assert!(
         output.status.success(),
         "cards failed\nstdout:\n{}\nstderr:\n{}",
@@ -185,8 +183,8 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     );
 
     say(&data, &repo, "add hello.txt");
-    wait_for(|| !cards_json(&data, &repo).is_empty(), "the decision card");
-    let cards = cards_json(&data, &repo);
+    wait_for(|| !cards_json(&data).is_empty(), "the decision card");
+    let cards = cards_json(&data);
     assert_eq!(cards.len(), 1, "{cards:?}");
     assert_eq!(cards[0]["title"], "Merge \"Add hello.txt\"?");
     assert_eq!(cards[0]["shape"]["kind"], "decision");
@@ -198,7 +196,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     assert_eq!(choices, vec!["land", "discard"]);
     let card_id = cards[0]["id"].as_str().expect("card id").to_owned();
 
-    let tasks = tasks_json(&data, &repo);
+    let tasks = tasks_json(&data);
     assert_eq!(tasks.len(), 1, "{tasks:?}");
     assert_eq!(tasks[0]["state"], "waiting", "{tasks:?}");
     let task_id = tasks[0]["id"].as_str().expect("task id").to_owned();
@@ -210,6 +208,15 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         "{plain_text}"
     );
     assert!(plain_text.contains("Add hello.txt"), "{plain_text}");
+    let of_project = run_cli(
+        &data,
+        &["cards", "--json", "--project", &repo.to_string_lossy()],
+    );
+    assert!(of_project.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Vec<Value>>(&of_project.stdout).expect("project cards"),
+        cards
+    );
     let branch = format!("crewdeck/task/{task_id}");
     assert_eq!(
         git_output(&repo, &["log", "-1", "--format=%s", &branch]),
@@ -223,7 +230,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     answer(&data, &card_id, "land");
     wait_for(
         || {
-            tasks_json(&data, &repo)
+            tasks_json(&data)
                 .first()
                 .is_some_and(|task| task["state"] == "done")
         },
@@ -258,14 +265,14 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         !prompts.iter().any(|prompt| prompt.contains(&card_id)),
         "prompts: {prompts:?}"
     );
-    let open = cards_json(&data, &repo);
+    let open = cards_json(&data);
     assert_eq!(open.len(), 1, "{open:?}");
     assert_eq!(open[0]["shape"]["kind"], "note");
     assert_eq!(open[0]["title"], "Merged: Add hello.txt");
     let receipt_id = open[0]["id"].as_str().expect("receipt id").to_owned();
 
     answer(&data, &receipt_id, "ack");
-    assert_eq!(cards_json(&data, &repo), Vec::<Value>::new());
+    assert_eq!(cards_json(&data), Vec::<Value>::new());
 
     #[cfg(unix)]
     {
@@ -375,10 +382,10 @@ fn a_claude_project_builds_with_opus_and_lands() {
     }
 
     say(&data, &repo, "add hello.txt");
-    wait_for(|| !cards_json(&data, &repo).is_empty(), "the merge card");
-    let cards = cards_json(&data, &repo);
+    wait_for(|| !cards_json(&data).is_empty(), "the merge card");
+    let cards = cards_json(&data);
     assert_eq!(cards[0]["title"], "Merge \"Add hello.txt\"?", "{cards:?}");
-    let task_id = tasks_json(&data, &repo)[0]["id"]
+    let task_id = tasks_json(&data)[0]["id"]
         .as_str()
         .expect("task id")
         .to_owned();
@@ -386,7 +393,7 @@ fn a_claude_project_builds_with_opus_and_lands() {
     answer(&data, cards[0]["id"].as_str().expect("card id"), "land");
     wait_for(
         || {
-            tasks_json(&data, &repo)
+            tasks_json(&data)
                 .first()
                 .is_some_and(|task| task["state"] == "done")
         },
@@ -481,7 +488,7 @@ fn restarting_the_core_mid_turn_handles_the_message_once_without_a_duplicate_tas
         false
     );
     assert_eq!(mcp_results(&assistant_lines, "spawn_crewmate").len(), 1);
-    let tasks = tasks_json(&data, &repo);
+    let tasks = tasks_json(&data);
     assert_eq!(tasks.len(), 1, "{tasks:?}");
     let task_id = tasks[0]["id"].as_str().expect("task id").to_owned();
 

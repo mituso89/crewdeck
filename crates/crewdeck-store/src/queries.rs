@@ -8,13 +8,21 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::{AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard};
+use crate::{
+    AssistantAction, Error, Result, StoredAssistantSession, StoredSettings, WaitingCard, batches,
+};
 
 const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms, claude_builder_model";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
 const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
-const CARD_COLUMNS: &str = "id, task_id, title, body_html, kind, options, answer, expired_at_ms, created_at_ms, resolved_at_ms, purpose, remember_command";
+const CARD_COLUMNS: &str = "cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command,
+     (SELECT json_group_array(task_id) FROM (
+         SELECT member.task_id FROM merge_batch_tasks AS member
+         JOIN merge_batches ON merge_batches.id = member.batch_id
+         WHERE merge_batches.card_id = cards.id AND member.left_out IS NULL
+         ORDER BY member.position
+     ))";
 const SESSION_COLUMNS: &str = "id, task_id, agent, model, mode, acp_session_id, worktree_path, state, role, worker_location, created_at_ms, resolved_model";
 const INBOX_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, body, created_at_ms, acknowledged_at_ms, delivery_attempts";
 const TIMER_COLUMNS: &str = "seq, id, recipient_kind, recipient_session_id, wake_at_ms, payload, created_at_ms, fired_at_ms";
@@ -125,7 +133,22 @@ fn event_row(row: &Row<'_>) -> rusqlite::Result<TaskEvent> {
         task_id: parse_optional(row, 1)?,
         at_ms: row.get(2)?,
         kind: json(row, 3)?,
+        combined_review: false,
     })
+}
+
+fn mark_combined_reviews(conn: &Connection, mut events: Vec<TaskEvent>) -> Result<Vec<TaskEvent>> {
+    for event in &mut events {
+        let head = match &event.kind {
+            TaskEventKind::ReviewRequested { request, .. } => &request.head,
+            TaskEventKind::Reviewed { review, .. } => &review.head,
+            _ => continue,
+        };
+        if let Some(task_id) = event.task_id {
+            event.combined_review = batches::batch_led_by(conn, task_id, head)?.is_some();
+        }
+    }
+    Ok(events)
 }
 
 fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
@@ -164,6 +187,7 @@ fn card_row(row: &Row<'_>) -> rusqlite::Result<Card> {
         remember_command: row.get(11)?,
         created_at_ms: row.get(8)?,
         resolved_at_ms: row.get(9)?,
+        together: json(row, 12)?,
     })
 }
 
@@ -281,7 +305,7 @@ pub fn task_from_message_title(
 
 pub fn events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
     let sql = format!("SELECT {EVENT_COLUMNS} FROM task_events WHERE task_id = ?1 ORDER BY seq");
-    collect(conn, &sql, [task_id.to_string()], event_row)
+    mark_combined_reviews(conn, collect(conn, &sql, [task_id.to_string()], event_row)?)
 }
 
 pub fn state_before_waiting(conn: &Connection, task_id: TaskId) -> Result<TaskState> {
@@ -408,6 +432,15 @@ pub fn sessions(conn: &Connection, task_id: TaskId) -> Result<Vec<AgentSession>>
 
 pub fn session_model_identities(conn: &Connection, task_id: TaskId) -> Result<SessionModels> {
     let mut models = SessionModels::default();
+    add_model_identities(conn, task_id, &mut models)?;
+    Ok(models)
+}
+
+pub fn add_model_identities(
+    conn: &Connection,
+    task_id: TaskId,
+    models: &mut SessionModels,
+) -> Result<()> {
     let mut statement = conn.prepare(
         "SELECT id, resolved_model, model_refused FROM agent_sessions WHERE task_id = ?1",
     )?;
@@ -439,7 +472,7 @@ pub fn session_model_identities(conn: &Connection, task_id: TaskId) -> Result<Se
         let (id, model) = row?;
         models.add_earlier(id, model);
     }
-    Ok(models)
+    Ok(())
 }
 
 pub fn open_sessions(conn: &Connection) -> Result<Vec<AgentSession>> {
@@ -692,8 +725,14 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
 }
 
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id";
-    collect(conn, sql, [], card_row)
+    let sql = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         JOIN tasks ON tasks.id = cards.task_id
+         JOIN projects ON projects.id = tasks.project_id
+         WHERE cards.resolved_at_ms IS NULL AND projects.removed_at_ms IS NULL
+         ORDER BY cards.kind = 'note', cards.created_at_ms, cards.id"
+    );
+    collect(conn, &sql, [], card_row)
 }
 
 pub fn unnoticed_cards(conn: &Connection) -> Result<Vec<WaitingCard>> {
@@ -755,8 +794,14 @@ pub fn local_crewmates_working(conn: &Connection, since_ms: i64) -> Result<bool>
 }
 
 pub fn recent_cards(conn: &Connection, limit: i64) -> Result<Vec<Card>> {
-    let sql = "SELECT cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command FROM cards JOIN tasks ON tasks.id = cards.task_id JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1";
-    let mut cards = collect(conn, sql, [limit], card_row)?;
+    let sql = format!(
+        "SELECT {CARD_COLUMNS} FROM cards
+         JOIN tasks ON tasks.id = cards.task_id
+         JOIN projects ON projects.id = tasks.project_id
+         WHERE projects.removed_at_ms IS NULL
+         ORDER BY cards.created_at_ms DESC, cards.id DESC LIMIT ?1"
+    );
+    let mut cards = collect(conn, &sql, [limit], card_row)?;
     cards.reverse();
     Ok(cards)
 }
@@ -775,7 +820,7 @@ pub fn recent_events(conn: &Connection, limit: i64) -> Result<Vec<TaskEvent>> {
     let sql = "SELECT task_events.seq, task_events.task_id, task_events.at_ms, task_events.body FROM task_events LEFT JOIN tasks ON tasks.id = task_events.task_id LEFT JOIN projects ON projects.id = tasks.project_id WHERE task_events.task_id IS NULL OR projects.removed_at_ms IS NULL ORDER BY task_events.seq DESC LIMIT ?1";
     let mut events = collect(conn, sql, [limit], event_row)?;
     events.reverse();
-    Ok(events)
+    mark_combined_reviews(conn, events)
 }
 
 pub fn remembered_commands(conn: &Connection) -> Result<Vec<RememberedCommand>> {
@@ -881,6 +926,7 @@ pub fn append_event(
         task_id: Some(task_id),
         at_ms,
         kind,
+        combined_review: false,
     })
 }
 
@@ -899,6 +945,7 @@ pub fn append_global_event(
         task_id: None,
         at_ms,
         kind,
+        combined_review: false,
     })
 }
 

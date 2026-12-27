@@ -624,8 +624,10 @@ where
             }
         };
         let built_with = async {
-            let sessions = self.sessions_for_task(task_id).await?;
-            Ok::<_, Error>((sessions, self.session_models(task_id).await?))
+            let store = Arc::clone(&self.inner.store);
+            let head = request.head.clone();
+            let read = move || store.reader()?.review_builders(task_id, &head);
+            Ok::<_, Error>(tokio::task::spawn_blocking(read).await??)
         };
         let (sessions, models) = match built_with.await {
             Ok(found) => found,

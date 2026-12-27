@@ -911,6 +911,17 @@ async fn run_steps(
                     }
                 }
             }
+            "waitForFile" => {
+                let path = PathBuf::from(step.get("path").and_then(Value::as_str).unwrap_or(""));
+                let appears = async {
+                    while !path.exists() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                if tokio::time::timeout(STEP_TIMEOUT, appears).await.is_err() {
+                    return Err(step_timeout("waitForFile"));
+                }
+            }
             "answeringModel" => {
                 send(
                     &drive.outgoing,

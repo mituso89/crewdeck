@@ -90,6 +90,7 @@ export interface Card {
   rememberCommand?: string | null;
   createdAtMs: number;
   resolvedAtMs?: number | null;
+  together?: TaskId[];
 }
 
 export type CardId = string;
@@ -471,6 +472,7 @@ export interface TaskEvent {
   taskId?: TaskId | null;
   atMs: number;
   kind: TaskEventKind;
+  combinedReview?: boolean;
 }
 
 export type TaskEventKind =

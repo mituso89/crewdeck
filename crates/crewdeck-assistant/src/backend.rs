@@ -88,6 +88,7 @@ pub(crate) struct Backend<C: AgentRuntime> {
     crew_mode: Option<String>,
     current_turn: CurrentTurnSlot,
     pull_requests: PullRequestFinish<C>,
+    batches: tokio::sync::Mutex<()>,
 }
 
 impl<C> Backend<C>
@@ -107,6 +108,7 @@ where
             crew,
             crew_mode,
             current_turn,
+            batches: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -708,6 +710,73 @@ where
         reason: String,
     ) -> Result<Value, AssistantToolError> {
         if outcome == SettleOutcome::Done {
+            let _turn = self.batches.lock().await;
+            if let Some(task) = self.local().finish_answered_batch(task_id).await? {
+                let project =
+                    read_store(&self.store, move |reader| reader.project(task.project_id)).await?;
+                return Ok(json!({
+                    "task": task_json(&task, project.as_ref()),
+                    "finishedByLocalMerge": true,
+                }));
+            }
+        }
+        let mut result = self.settle_one(task_id, outcome, reason).await;
+        let news = self.offer_batches(task_id).await;
+        if let Ok(Value::Object(fields)) = &mut result
+            && !news.is_empty()
+        {
+            fields.insert("landTogether".to_owned(), json!(news.join(" ")));
+        }
+        result
+    }
+
+    async fn offer_batches(&self, task_id: TaskId) -> Vec<String> {
+        let _turn = self.batches.lock().await;
+        let offered = async {
+            let task = read_store(&self.store, move |reader| reader.task(task_id)).await?;
+            match task {
+                Some(task) => self.local().offer_batches(task.project_id).await,
+                None => Ok(Vec::new()),
+            }
+        }
+        .await;
+        offered.unwrap_or_else(|error| {
+            tracing::warn!(?error, %task_id, "offering finished tasks together failed");
+            Vec::new()
+        })
+    }
+
+    pub(crate) async fn offer_reviewed_batch(&self, session_id: AgentSessionId, head: String) {
+        let lead = read_store(&self.store, move |reader| {
+            let Some(session) = reader.session(session_id)? else {
+                return Ok(None);
+            };
+            let batch = reader.merge_batch_led_by(session.task_id, &head)?;
+            Ok(batch.map(|_| session.task_id))
+        })
+        .await;
+        match lead {
+            Ok(Some(lead)) => {
+                self.offer_batches(lead).await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(?error, %session_id, "finding the tasks of a combined review failed");
+            }
+        }
+    }
+
+    fn local(&self) -> LocalFinish<C> {
+        LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
+    }
+
+    async fn settle_one(
+        &self,
+        task_id: TaskId,
+        outcome: SettleOutcome,
+        reason: String,
+    ) -> Result<Value, AssistantToolError> {
+        if outcome == SettleOutcome::Done {
             if let Some(resumed) = self.resume_discard(task_id).await? {
                 return Ok(resumed);
             }
@@ -1013,9 +1082,20 @@ where
         &self,
         card_id: crewdeck_types::CardId,
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
-        LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
-            .answer_card(card_id)
-            .await
+        let turn = self.batches.lock().await;
+        let finish = self.local();
+        let answer = match finish.answer_batch(card_id).await? {
+            Some(answer) => answer,
+            None => finish.answer_card(card_id).await?,
+        };
+        drop(turn);
+        if answer != LocalMergeAnswer::NotLocal {
+            let card = read_store(&self.store, move |reader| reader.card(card_id)).await?;
+            if let Some(card) = card {
+                self.offer_batches(card.task_id).await;
+            }
+        }
+        Ok(answer)
     }
 
     pub(crate) async fn tasks_overtaken_by(

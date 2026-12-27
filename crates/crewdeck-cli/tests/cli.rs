@@ -641,6 +641,131 @@ fn task_prints_the_latest_review_and_json_detail() {
 }
 
 #[test]
+fn task_shows_its_own_review_and_not_the_review_of_tasks_joined_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let store = Store::open(data.join(crewdeck_core::DB_FILE)).unwrap();
+    let writer = store.writer();
+    let session = |task_id, role, model: &str| {
+        let id = crewdeck_types::AgentSessionId::new();
+        crewdeck_store::NewAgentSession {
+            id,
+            task_id,
+            agent: crewdeck_types::AgentKind::Devin,
+            model: Some(model.to_owned()),
+            mode: None,
+            acp_session_id: id.to_string(),
+            worktree_path: None,
+            role,
+            worker_location: crewdeck_types::WorkerLocation::Local,
+        }
+    };
+    let request = |head: &str| crewdeck_types::ReviewRequest {
+        head: head.to_owned(),
+        base: "base".to_owned(),
+        builder_model: Some("swe-2-1-medium".to_owned()),
+        reviewer_model: "opus".to_owned(),
+        asked_model: None,
+    };
+    let reviewer = crewdeck_types::SessionRole::Reviewer;
+    let (task_id, batch_id, combined) = runtime.block_on(async {
+        let project = writer.create_project("demo", "/demo").await.unwrap();
+        let mut tasks = Vec::new();
+        for title in ["First", "Second"] {
+            let task = writer.create_task(project.id, title, "").await.unwrap();
+            let builder = crewdeck_types::SessionRole::Builder;
+            writer
+                .record_session(session(task.id, builder, "swe-2-1-medium"), "build")
+                .await
+                .unwrap();
+            tasks.push(task.id);
+        }
+        let own = session(tasks[0], reviewer, "opus");
+        let own_id = own.id;
+        writer
+            .record_review_session(own, request("own-head"))
+            .await
+            .unwrap();
+        writer
+            .record_review(
+                own_id,
+                crewdeck_types::ReviewVerdict::LooksGood,
+                "fine alone".to_owned(),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        writer
+            .set_session_state(own_id, crewdeck_types::SessionState::Closed, None)
+            .await
+            .unwrap();
+        let batch = writer
+            .open_merge_batch(
+                crewdeck_store::NewMergeBatch {
+                    project_id: project.id,
+                    base: "main".to_owned(),
+                    base_head: "base".to_owned(),
+                    head: "combined".to_owned(),
+                    tasks: tasks
+                        .iter()
+                        .map(|task_id| crewdeck_store::BatchTask {
+                            task_id: *task_id,
+                            branch: format!("branch-{task_id}"),
+                            head: format!("head-{task_id}"),
+                            left_out: None,
+                        })
+                        .collect(),
+                },
+                "changed",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let combined = session(tasks[0], reviewer, "opus");
+        let combined_id = combined.id;
+        writer
+            .record_review_session(combined, request("combined"))
+            .await
+            .unwrap();
+        (tasks[0], batch.id, combined_id)
+    });
+    let shows_its_own_review = |moment: &str| {
+        let plain = run_cli(&data, &["task", &task_id.to_string()]);
+        assert!(plain.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&plain.stdout),
+            format!(
+                "{task_id}  running  demo  First\nreview: Review: looks good · opus on Devin · head own-head\n  summary: fine alone\n"
+            ),
+            "{moment}"
+        );
+        let json_output = run_cli(&data, &["task", &task_id.to_string(), "--json"]);
+        let parsed: serde_json::Value = serde_json::from_slice(&json_output.stdout).unwrap();
+        assert_eq!(parsed["review"]["head"], "own-head", "{moment}");
+        assert_eq!(parsed["reviewRequest"], serde_json::Value::Null, "{moment}");
+    };
+    shows_its_own_review("while the combined review runs");
+    runtime
+        .block_on(writer.record_review(
+            combined,
+            crewdeck_types::ReviewVerdict::NeedsChanges,
+            "they clash".to_owned(),
+            Vec::new(),
+        ))
+        .unwrap();
+    shows_its_own_review("after the combined review");
+    assert!(
+        runtime
+            .block_on(writer.close_merge_batch(batch_id, "replaced"))
+            .unwrap()
+    );
+    shows_its_own_review("after the batch was replaced");
+    runtime.block_on(store.close());
+}
+
+#[test]
 fn care_and_reviewer_model_go_through_the_running_core() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

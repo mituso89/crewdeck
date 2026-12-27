@@ -196,7 +196,9 @@ function TimelineTab({ record, now }: { record: TaskRecord; now: number }) {
     return <div className="record-empty">No state changes were recorded for this task.</div>;
   }
   const span = Math.max(view.endMs - view.startMs, 1);
-  const hasReview = view.lanes.some((lane) => lane.id === "review" && lane.totalMs > 0);
+  const hasReview = view.lanes.some(
+    (lane) => (lane.id === "review" || lane.id === "combinedReview") && lane.totalMs > 0,
+  );
   return (
     <div className="timeline">
       <div className="timeline-head">
