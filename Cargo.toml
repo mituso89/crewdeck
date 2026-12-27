@@ -24,6 +24,7 @@ crewdeck-git = { path = "crates/crewdeck-git" }
 crewdeck-inbox = { path = "crates/crewdeck-inbox" }
 crewdeck-assistant = { path = "crates/crewdeck-assistant" }
 crewdeck-mcp = { path = "crates/crewdeck-mcp" }
+crewdeck-process = { path = "crates/crewdeck-process" }
 crewdeck-store = { path = "crates/crewdeck-store" }
 crewdeck-types = { path = "crates/crewdeck-types" }
 getrandom = "0.4.3"
