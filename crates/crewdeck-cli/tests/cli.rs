@@ -368,11 +368,9 @@ fn a_stale_control_file_under_a_held_lock_is_never_trusted() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let dead_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port_holder = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let dead_port = port_holder.local_addr().unwrap().port();
     std::fs::write(
         data.join("cli-control.json"),
         format!(r#"{{"url":"http://127.0.0.1:{dead_port}","token":"stale-token"}}"#),

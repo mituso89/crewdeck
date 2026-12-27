@@ -280,11 +280,10 @@ async fn a_release_without_update_information_says_so() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_connection_says_so() {
-    let unused = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let app = app_on(&format!("http://{unused}"), Ok(TARGET.to_owned()));
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port_holder = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    let nobody_listens = port_holder.local_addr().unwrap();
+    let app = app_on(&format!("http://{nobody_listens}"), Ok(TARGET.to_owned()));
     assert_eq!(
         failure(check_for_update(app.handle()).await.step),
         "crewdeck could not reach its releases on GitHub. Check the internet connection and try again."
