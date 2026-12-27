@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crewdeck_forge::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Ending, EndingKind, Error, FINISH_OPTION_ID, Forge,
-    GH_SIGN_IN_COMMAND, MERGE_OPTION_ID, MergeCardOutcome, MergeOutcome, PullRequest,
+    GH_SIGN_IN_COMMAND, HostWords, MERGE_OPTION_ID, MergeCardOutcome, MergeOutcome, PullRequest,
     PullRequestState,
 };
 use crewdeck_git::Git;
@@ -1156,6 +1156,7 @@ async fn a_pull_request_merged_by_someone_else_finishes_the_task_without_a_merge
             head: head.clone(),
             task_head: head,
             pressed: false,
+            words: HostWords::GITHUB,
         }))
     );
     assert_eq!(fixture.merges_sent(), 0);
@@ -1260,6 +1261,7 @@ async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_la
                 head: head.clone(),
                 task_head: head,
                 pressed: false,
+                words: HostWords::GITHUB,
             }))
         );
         assert_eq!(fixture.merges_sent(), 1, "{mode}");

@@ -2,6 +2,7 @@ mod card;
 mod ending;
 mod error;
 mod gh;
+mod host;
 mod markdown;
 mod moving;
 mod pr;
@@ -25,13 +26,15 @@ use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
 use ending::{Ended, Standing, TaskWork};
+use host::{CodeHost, MergeReply, NewPullRequest};
 
 pub use card::address_html;
 pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
+pub use host::HostWords;
 pub use moving::MoveStep;
 pub use pr::{
-    CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,
+    CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
 };
 
@@ -63,6 +66,7 @@ pub struct Forge {
     store: Arc<Store>,
     worktrees_dir: PathBuf,
     gh: gh::Gh,
+    host: Arc<dyn CodeHost>,
     read_delay: Duration,
     sharing: Arc<Mutex<()>>,
     creating: Arc<watch::Sender<Option<CardId>>>,
@@ -97,15 +101,18 @@ struct TaskState {
     events: Vec<TaskEvent>,
     cards: Vec<Card>,
     review_html: Option<String>,
+    words: HostWords,
 }
 
 impl Forge {
     #[must_use]
     pub fn new(store: Arc<Store>, worktrees_dir: impl Into<PathBuf>) -> Self {
         let worktrees_dir: PathBuf = worktrees_dir.into();
+        let gh = gh::Gh::new(worktrees_dir.clone());
         Self {
             store,
-            gh: gh::Gh::new(worktrees_dir.clone()),
+            host: Arc::new(gh.clone()),
+            gh,
             worktrees_dir,
             read_delay: READ_DELAY,
             sharing: Arc::default(),
@@ -116,7 +123,7 @@ impl Forge {
     #[must_use]
     pub fn with_gh_search_path(mut self, search_path: impl Into<OsString>) -> Self {
         self.gh.search_path = Some(search_path.into());
-        self
+        self.with_current_gh()
     }
 
     #[must_use]
@@ -133,6 +140,11 @@ impl Forge {
     #[must_use]
     pub fn with_gh_timeout(mut self, timeout: Duration) -> Self {
         self.gh.timeout = timeout;
+        self.with_current_gh()
+    }
+
+    fn with_current_gh(mut self) -> Self {
+        self.host = Arc::new(self.gh.clone());
         self
     }
 
@@ -162,7 +174,7 @@ impl Forge {
         let dir = git.repo().to_path_buf();
         let recorded = card::latest_pull_request(&state.events);
         if let Some(recorded) = &recorded {
-            let status = self.gh.view(&dir, &recorded.url).await?;
+            let status = self.host.read(&dir, &recorded.url).await?;
             if status.state != PullRequestState::Open || recorded.head == reviewed_head {
                 return Ok(status);
             }
@@ -367,7 +379,7 @@ impl Forge {
             )
             .await?;
         crash_point("forge.merge.after-intent");
-        let sent = self.gh.merge(&dir, &record.url, &record.head).await;
+        let sent = self.host.merge(&dir, &record.url, &record.head).await;
         crash_point("forge.merge.after-send");
         self.settle_sent(card, record, Some(sent)).await
     }
@@ -376,12 +388,12 @@ impl Forge {
         &self,
         card: &Card,
         record: &MergeCardRecord,
-        sent: Option<Result<()>>,
+        sent: Option<MergeReply>,
     ) -> Result<MergeOutcome> {
         let project = self.state(card.task_id).await?.project;
         let dir = PathBuf::from(&project.repo_path);
         let refused = match &sent {
-            Some(Err(error)) if error.proves_merge_was_not_applied() => Some(card::sentence(error)),
+            Some(MergeReply::Refused(error)) => Some(card::sentence(error)),
             _ => None,
         };
         let attempts = if refused.is_some() { 1 } else { READ_ATTEMPTS };
@@ -390,7 +402,7 @@ impl Forge {
             if attempt > 0 {
                 tokio::time::sleep(self.read_delay).await;
             }
-            last = Some(self.gh.view(&dir, &record.url).await);
+            last = Some(self.host.read(&dir, &record.url).await);
             match &last {
                 Some(Ok(status))
                     if status.state == PullRequestState::Merged && status.head == record.head =>
@@ -412,19 +424,22 @@ impl Forge {
                     card,
                     record,
                     None,
-                    format!("GitHub refused the merge, and nothing was merged. {reason}"),
+                    format!(
+                        "{} refused the merge, and nothing was merged. {reason}",
+                        self.host.words().host
+                    ),
                 )
                 .await;
         }
         if let Some(Ok(status)) = &last
             && status.head != record.head
         {
-            let reason = moved_reason(&record.head, &status.head);
+            let reason = moved_reason(status, &record.head);
             return self
                 .refuse(card, record, Some(status.head.clone()), reason)
                 .await;
         }
-        if matches!(sent, Some(Ok(()))) {
+        if matches!(sent, Some(MergeReply::Accepted)) {
             self.store
                 .writer()
                 .record_pull_request_merge_accepted(
@@ -439,7 +454,7 @@ impl Forge {
         self.repost(
             card.task_id,
             MergeOutcome::Unclear {
-                reason: card::unsettled_reason(&state.events, &record.url, &record.head),
+                reason: card::unsettled_reason(&state, &record.url, &record.head),
             },
         )
         .await
@@ -452,12 +467,12 @@ impl Forge {
         status: &PullRequest,
     ) -> Result<Option<String>> {
         if status.head != shown.head {
-            return Ok(Some(moved_reason(&shown.head, &status.head)));
+            return Ok(Some(moved_reason(status, &shown.head)));
         }
         if shown.base.as_deref() != Some(status.base.as_str()) {
             return Ok(Some(format!(
-                "Nothing was merged. The pull request's target branch is now {}, which is not what the card showed.",
-                status.base
+                "Nothing was merged. The {}'s target branch is now {}, which is not what the card showed.",
+                status.words.request, status.base
             )));
         }
         let task_id = state.task.id;
@@ -513,8 +528,9 @@ impl Forge {
     }
 
     async fn merged_elsewhere(&self, task_id: TaskId, head: &str) -> Result<MergeOutcome> {
+        let HostWords { host, request, .. } = self.host.words();
         let reason = format!(
-            "The pull request was merged on GitHub at commit {}, not at the commit the card showed.",
+            "The {request} was merged on {host} at commit {}, not at the commit the card showed.",
             card::short_head(head)
         );
         self.repost(task_id, MergeOutcome::MergedElsewhere { reason })
@@ -596,7 +612,10 @@ impl Forge {
                     draft.body,
                     draft.shape,
                     draft.details,
-                    "the pull request changed after this card was shown",
+                    format!(
+                        "the {} changed after this card was shown",
+                        state.words.request
+                    ),
                 )
                 .await?;
             return Ok(match replaced {
@@ -662,53 +681,45 @@ impl Forge {
         head: &str,
     ) -> Result<String> {
         let dir = git.repo();
-        if let Some(url) = self.find_open(git, repo, &worktree.branch).await? {
+        if let Some(url) = self.host.find(dir, repo, &worktree.branch).await? {
             return Ok(url);
         }
         let base_head = git.require_base_head(&worktree.base).await?;
         let summary = git.change_summary(worktree, &base_head, head).await?;
         let created = self
-            .gh
+            .host
             .create(
                 dir,
                 repo,
-                &worktree.base,
-                &worktree.branch,
-                &text::pull_request_title(&state.task.title),
-                &text::pull_request_body(
-                    &state.project.task_key(state.task.number),
-                    summary.subjects.len(),
-                    summary.files.len(),
-                ),
+                NewPullRequest {
+                    base: &worktree.base,
+                    branch: &worktree.branch,
+                    title: &text::pull_request_title(&state.task.title),
+                    body: &text::pull_request_body(
+                        &state.project.task_key(state.task.number),
+                        summary.subjects.len(),
+                        summary.files.len(),
+                    ),
+                },
             )
             .await;
         match created {
             Ok(url) => Ok(url),
-            Err(error) => match self.find_open(git, repo, &worktree.branch).await {
+            Err(error) => match self.host.find(dir, repo, &worktree.branch).await {
                 Ok(Some(url)) => Ok(url),
                 _ => Err(error),
             },
         }
     }
 
-    async fn find_open(&self, git: &Git, repo: &str, branch: &str) -> Result<Option<String>> {
-        Ok(self
-            .gh
-            .list_open(git.repo(), repo, branch)
-            .await?
-            .into_iter()
-            .find(|pr| !pr.is_cross_repository)
-            .map(|pr| pr.url))
-    }
-
     async fn view_at(&self, dir: &std::path::Path, url: &str, head: &str) -> Result<PullRequest> {
-        let mut status = self.gh.view(dir, url).await?;
+        let mut status = self.host.read(dir, url).await?;
         for _ in 1..READ_ATTEMPTS {
             if status.head == head {
                 break;
             }
             tokio::time::sleep(self.read_delay).await;
-            status = self.gh.view(dir, url).await?;
+            status = self.host.read(dir, url).await?;
         }
         Ok(status)
     }
@@ -718,7 +729,7 @@ impl Forge {
             return Ok(Standing::Ended(ended));
         }
         let dir = PathBuf::from(&state.project.repo_path);
-        self.gh.view(&dir, url).await.map(Standing::new)
+        self.host.read(&dir, url).await.map(Standing::new)
     }
 
     async fn task_work(&self, state: &TaskState, record: &PullRequestRecord) -> TaskWork {
@@ -756,13 +767,13 @@ impl Forge {
     }
 
     async fn settled_status(&self, dir: &std::path::Path, url: &str) -> Result<PullRequest> {
-        let mut status = self.gh.view(dir, url).await?;
+        let mut status = self.host.read(dir, url).await?;
         for _ in 1..READ_ATTEMPTS {
             if !status.is_undecided() {
                 break;
             }
             tokio::time::sleep(self.read_delay).await;
-            status = self.gh.view(dir, url).await?;
+            status = self.host.read(dir, url).await?;
         }
         Ok(status)
     }
@@ -806,6 +817,7 @@ impl Forge {
     }
 
     async fn state(&self, task_id: TaskId) -> Result<TaskState> {
+        let words = self.host.words();
         self.read_store(move |reader| {
             let task = reader
                 .task(task_id)?
@@ -830,6 +842,7 @@ impl Forge {
                 events,
                 cards: reader.cards(task_id)?,
                 review_html,
+                words,
             })
         })
         .await
@@ -875,10 +888,11 @@ async fn has_uncommitted_changes(git: &Git, task_id: TaskId) -> crewdeck_git::Re
     Ok(!git.inspect(&worktree).await?.dirty_files.is_empty())
 }
 
-fn moved_reason(expected: &str, actual: &str) -> String {
+fn moved_reason(status: &PullRequest, expected: &str) -> String {
     format!(
-        "Nothing was merged. The pull request moved from commit {} to {} after the card was shown.",
+        "Nothing was merged. The {} moved from commit {} to {} after the card was shown.",
+        status.words.request,
         card::short_head(expected),
-        card::short_head(actual)
+        card::short_head(&status.head)
     )
 }
