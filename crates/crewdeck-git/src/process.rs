@@ -7,6 +7,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 
+use crate::checked::CheckedSettings;
 use crate::filters::FilterSettings;
 use crate::{Error, Result};
 
@@ -63,7 +64,7 @@ macro_rules! argv {
     }};
 }
 
-const REPOSITORY_ENV: [&str; 15] = [
+const REPOSITORY_ENV: [&str; 16] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
     "GIT_CONFIG_PARAMETERS",
@@ -79,6 +80,7 @@ const REPOSITORY_ENV: [&str; 15] = [
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+    "GIT_OPTIONAL_LOCKS",
 ];
 
 const STDERR_LIMIT: usize = 64 * 1024;
@@ -126,6 +128,7 @@ pub(crate) struct Place {
     ends_as_a_group: bool,
     pub(crate) refused_filters: Vec<String>,
     _lfs_folder: Option<TempDir>,
+    _settings: Option<CheckedSettings>,
 }
 
 impl Place {
@@ -137,6 +140,7 @@ impl Place {
             ends_as_a_group: false,
             refused_filters: Vec::new(),
             _lfs_folder: None,
+            _settings: None,
         }
     }
 
@@ -153,6 +157,7 @@ impl Place {
             ends_as_a_group: false,
             refused_filters: Vec::new(),
             _lfs_folder: None,
+            _settings: None,
         }
     }
 
@@ -165,6 +170,21 @@ impl Place {
             .iter()
             .find(|(name, _)| name == "GIT_DIR")
             .map_or_else(|| self.dir.join(".git"), |(_, value)| value.into())
+    }
+
+    pub(crate) fn common_dir(&self) -> PathBuf {
+        self.environment
+            .iter()
+            .find(|(name, _)| name == "GIT_COMMON_DIR")
+            .map_or_else(|| self.git_dir(), |(_, value)| value.into())
+    }
+
+    pub(crate) fn with_checked_settings(mut self, settings: CheckedSettings) -> Self {
+        self.environment
+            .retain(|(name, _)| name != "GIT_COMMON_DIR");
+        self.environment.extend(settings.environment());
+        self._settings = Some(settings);
+        self
     }
 
     pub(crate) fn ended_as_a_group(mut self) -> Self {

@@ -84,3 +84,70 @@ async fn the_table_has_room_for_names_and_dates_only() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_database_from_before_service_keys_opens_with_its_rows_and_keeps_a_key() {
+    const BEFORE: [&str; 31] = [
+        include_str!("../migrations/0001_initial.sql"),
+        include_str!("../migrations/0002_inbox.sql"),
+        include_str!("../migrations/0003_ui.sql"),
+        include_str!("../migrations/0004_crew_sessions.sql"),
+        include_str!("../migrations/0005_decision_expiry.sql"),
+        include_str!("../migrations/0006_settings.sql"),
+        include_str!("../migrations/0007_first_mate.sql"),
+        include_str!("../migrations/0008_first_mate_cards.sql"),
+        include_str!("../migrations/0009_first_mate_reply.sql"),
+        include_str!("../migrations/0010_waiting_decisions.sql"),
+        include_str!("../migrations/0011_card_resume.sql"),
+        include_str!("../migrations/0012_card_purpose.sql"),
+        include_str!("../migrations/0013_recovery.sql"),
+        include_str!("../migrations/0014_first_mate_prompt_done.sql"),
+        include_str!("../migrations/0015_review.sql"),
+        include_str!("../migrations/0016_session_model_identity.sql"),
+        include_str!("../migrations/0017_assistant.sql"),
+        include_str!("../migrations/0018_keyboard.sql"),
+        include_str!("../migrations/0019_key_hints_shown.sql"),
+        include_str!("../migrations/0020_schedules.sql"),
+        include_str!("../migrations/0021_worker_location.sql"),
+        include_str!("../migrations/0022_project_crew_agent.sql"),
+        include_str!("../migrations/0023_notify_and_stay_awake.sql"),
+        include_str!("../migrations/0024_directions.sql"),
+        include_str!("../migrations/0025_attachments.sql"),
+        include_str!("../migrations/0026_remembered_commands.sql"),
+        include_str!("../migrations/0027_assistant_agent.sql"),
+        include_str!("../migrations/0028_project_finish_mode.sql"),
+        include_str!("../migrations/0029_claude_models.sql"),
+        include_str!("../migrations/0030_merge_batches.sql"),
+        include_str!("../migrations/0031_card_shares.sql"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("crewdeck.db");
+    let old = Connection::open(&path).unwrap();
+    for migration in BEFORE {
+        old.execute_batch(migration).unwrap();
+    }
+    old.pragma_update(None, "user_version", 31).unwrap();
+    old.execute_batch(
+        "INSERT INTO projects (id, name, repo_path, share_cards, created_at_ms)
+         VALUES ('018f3f3c-7f42-7000-8000-000000000001', 'harbor', '/repos/harbor', 1, 1);",
+    )
+    .unwrap();
+    drop(old);
+
+    let store = Store::open(&path).unwrap();
+    let key = ServiceKey {
+        id: ServiceKeyId::new(),
+        service: "Azure DevOps".to_owned(),
+        name: "Outreach".to_owned(),
+        created_at_ms: 1_000,
+        updated_at_ms: 1_000,
+        only_in_memory: None,
+    };
+    store.writer().add_service_key(key.clone()).await.unwrap();
+
+    let reader = store.reader().unwrap();
+    assert_eq!(reader.service_keys().unwrap(), [key]);
+    let project = reader.projects().unwrap().remove(0);
+    assert_eq!(project.name, "harbor");
+    assert!(project.share_cards);
+}

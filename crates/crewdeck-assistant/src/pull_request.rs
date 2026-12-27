@@ -357,11 +357,11 @@ where
         let local = self.local();
         let task_id = card.task_id;
         match local.discard_pull_request_task(card.id, url).await? {
-            LocalMergeAnswer::Discarded | LocalMergeAnswer::Landed => {
-                Ok(PullRequestAnswer::Discarded {
-                    url: url.to_owned(),
-                })
-            }
+            LocalMergeAnswer::Discarded
+            | LocalMergeAnswer::Landed
+            | LocalMergeAnswer::LandedTogether => Ok(PullRequestAnswer::Discarded {
+                url: url.to_owned(),
+            }),
             LocalMergeAnswer::Refused | LocalMergeAnswer::NotLocal => {
                 let state = local.state(task_id).await?;
                 let reason = local_refusal_reason(&state.events, card.id)
@@ -568,14 +568,13 @@ where
 
     async fn forge(&self) -> Forge {
         let forge = self.store_forge();
-        let path = match &self.gh_search_path {
-            Some(path) => Some(path.clone()),
-            None => crewdeck_acp::command_search_path("gh").await,
-        };
-        match path {
+        let forge = match &self.gh_search_path {
             Some(path) => forge.with_gh_search_path(path),
             None => forge,
-        }
+        };
+        forge
+            .with_found_gh(crewdeck_acp::command_search_path("gh"))
+            .await
     }
 }
 

@@ -1,4 +1,4 @@
-import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, ServiceKey, UpdateBlock, UpdateView } from "@contract";
+import type {AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, ServiceKey, SharedCard, UpdateBlock, UpdateView} from "@contract";
 
 import { dateTime } from "./record";
 
@@ -236,6 +236,18 @@ export function finishHelp(mode: FinishMode): string {
   return "Finished work is merged on this computer when you press Land. Nothing is pushed. With Pull request instead, crewdeck pushes each finished task branch to origin and opens a GitHub pull request without asking first.";
 }
 
+export function shareCardsHelp(on: boolean): string {
+  if (on) {
+    return "Decision and note cards have a Share button. It shows the text first, then puts a copy in a secret GitHub gist that anyone with the link can read. Nothing is sent before you press Create link. Turning this off keeps the links that exist.";
+  }
+  return "Cards of this project cannot be shared. Turn this on only if its cards may leave this computer.";
+}
+
+export interface SharedCardError {
+  cardId: string;
+  message: string;
+}
+
 export function projectCopy(project: Project): RowCopy {
   return { title: project.name, sentence: project.repoPath };
 }
@@ -280,6 +292,7 @@ export function statusForAgent(statuses: AgentStatusView[] | null, agent: AgentK
 
 export interface SettingRowsInput {
   projects: Project[];
+  sharedCards: SharedCard[];
   anthropicKey: KeyState | null;
   statuses: AgentStatusView[] | null;
   checking: boolean;
@@ -288,6 +301,7 @@ export interface SettingRowsInput {
 
 export function settingRowSpecs({
   projects,
+  sharedCards,
   anthropicKey,
   statuses,
   checking,
@@ -350,10 +364,22 @@ export function settingRowSpecs({
         "pull request",
         "github",
         "merge",
+        "share cards",
+        "gist",
+        "link",
         "remembered commands",
         "permission",
         ...(project.crewAgent === "devin" ? ["worker", "cloud", "local", "devin cloud"] : []),
       ],
+    });
+  }
+  for (const card of sharedCards) {
+    specs.push({
+      id: `shared-${card.cardId}`,
+      section: "projects",
+      title: card.title,
+      sentence: card.projectName,
+      keywords: ["shared cards", "share", "gist", "remove link", card.account, card.url ?? ""],
     });
   }
   specs.push(

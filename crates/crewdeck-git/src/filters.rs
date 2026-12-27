@@ -349,6 +349,7 @@ mod tests {
                 value: (*value).to_owned(),
                 of_task: *of_task,
                 file: String::new(),
+                ..Setting::default()
             })
             .collect()
     }

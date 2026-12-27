@@ -188,7 +188,7 @@ export function workerLine(record: TaskRecord): string {
   return "Working";
 }
 
-export type LaneId = "running" | "waiting" | "queued" | "review" | "unrecorded";
+export type LaneId = "running" | "waiting" | "queued" | "review" | "combinedReview" | "unrecorded";
 
 export interface Lane {
   id: LaneId;
@@ -210,6 +210,7 @@ const LANE_LABELS: Record<LaneId, string> = {
   waiting: "Waiting on you",
   queued: "In line",
   review: "In review",
+  combinedReview: "Combined review",
   unrecorded: "Not recorded",
 };
 
@@ -222,12 +223,14 @@ export function timeline(record: TaskRecord, now: number): Timeline {
     waiting: [],
     queued: [],
     review: [],
+    combinedReview: [],
     unrecorded: [],
   };
   let state: TaskState = "queued";
   let since = startMs;
   let changes = 0;
   let reviewSince: number | null = null;
+  let combined: { sessionId: string; startMs: number } | null = null;
   let endMs: number | null = null;
   const close = (at: number) => {
     if (state === "running" || state === "waiting" || state === "queued") {
@@ -246,6 +249,15 @@ export function timeline(record: TaskRecord, now: number): Timeline {
       if (isFinished(kind.to)) {
         endMs = event.atMs;
       }
+    } else if (event.combinedReview && kind.type === "reviewRequested") {
+      combined = { sessionId: kind.sessionId, startMs: event.atMs };
+    } else if (
+      combined !== null &&
+      (kind.type === "reviewed" || (kind.type === "sessionStateChanged" && kind.to !== "active")) &&
+      kind.sessionId === combined.sessionId
+    ) {
+      segments.combinedReview.push({ startMs: combined.startMs, endMs: event.atMs });
+      combined = null;
     } else if (kind.type === "reviewRequested") {
       reviewSince ??= event.atMs;
     } else if (kind.type === "reviewed" && reviewSince !== null) {
@@ -263,9 +275,12 @@ export function timeline(record: TaskRecord, now: number): Timeline {
   if (reviewSince !== null && lastMs > reviewSince) {
     segments.review.push({ startMs: reviewSince, endMs: lastMs });
   }
-  const order: LaneId[] = ["running", "waiting", "queued", "review", "unrecorded"];
+  if (combined !== null && lastMs > combined.startMs) {
+    segments.combinedReview.push({ startMs: combined.startMs, endMs: lastMs });
+  }
+  const order: LaneId[] = ["running", "waiting", "queued", "review", "combinedReview", "unrecorded"];
   const lanes = order
-    .filter((id) => id !== "unrecorded" || segments.unrecorded.length > 0)
+    .filter((id) => (id !== "unrecorded" && id !== "combinedReview") || segments[id].length > 0)
     .map((id) => ({
       id,
       label: LANE_LABELS[id],

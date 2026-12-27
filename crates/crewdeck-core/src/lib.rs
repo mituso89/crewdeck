@@ -1,6 +1,7 @@
 mod merge_change;
 mod secrets;
 mod service_keys;
+mod sharing;
 mod wsl;
 
 use std::fs::{File, OpenOptions, TryLockError};
@@ -19,6 +20,7 @@ pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
+pub use crewdeck_forge::Forge;
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
@@ -37,6 +39,7 @@ pub use secrets::{
 pub use service_keys::{
     SERVICE_KEY_MAX_CHARS, SERVICE_KEY_NAME_MAX_CHARS, ServiceKeyError, ServiceKeys,
 };
+pub use sharing::{card_sharing, open_forge, remove_card_link, share_card};
 use tokio::sync::{broadcast, watch};
 pub use wsl::{
     LocateWindowsProgram, WindowsAnswer, WindowsError, WindowsProgram, ask_windows,
@@ -481,6 +484,9 @@ where
     M::Session: Clone + 'static,
 {
     let agent = assistant_runtime.profile().agent;
+    if let Err(error) = crewdeck_git::remove_unused_settings(&worktrees_dir(dir)) {
+        eprintln!("crewdeck: old copies of Git settings could not be removed: {error}");
+    }
     let mcp = match McpServer::start(Arc::clone(&store)).await {
         Ok(mcp) => Arc::new(mcp),
         Err(error) => {

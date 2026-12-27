@@ -18,7 +18,7 @@ vi.mock("./ipc", async (importOriginal) => {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function project(id: string, name = id, repoPath = `/repos/${id}`): Project {
-  return { id, name, repoPath, care: "default", workerLocation: "local", finishMode: "land", crewAgent: "devin", createdAtMs: 0 };
+  return { id, name, repoPath, care: "default", workerLocation: "local", finishMode: "land", shareCards: false, crewAgent: "devin", createdAtMs: 0 };
 }
 
 const alpha = project("alpha");

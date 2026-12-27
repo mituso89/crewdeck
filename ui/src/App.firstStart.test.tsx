@@ -49,7 +49,7 @@ const project: Project = {
   repoPath: "/repo",
   care: "default",
   workerLocation: "local",
-finishMode: "land",
+finishMode: "land", shareCards: false,
   crewAgent: "devin",
   createdAtMs: 0,
 };
@@ -86,6 +86,7 @@ const settingsView: SettingsView = {
   anthropicKey: null,
   projects: [],
   rememberedCommands: [],
+  sharedCards: [],
   crewModels: [],
   notifyCards: true,
   stayAwake: true,

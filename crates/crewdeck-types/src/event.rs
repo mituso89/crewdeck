@@ -10,6 +10,16 @@ pub enum LocalMergeAction {
     Discard,
 }
 
+impl LocalMergeAction {
+    #[must_use]
+    pub const fn option_id(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::Discard => "discard",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PullRequestEnd {
@@ -60,6 +70,8 @@ pub struct TaskEvent {
     pub task_id: Option<TaskId>,
     pub at_ms: i64,
     pub kind: TaskEventKind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub combined_review: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,6 +104,12 @@ pub enum TaskEventKind {
     DecisionExpired {
         card_id: CardId,
         reason: String,
+    },
+    CardShared {
+        card_id: CardId,
+    },
+    CardLinkRemoved {
+        card_id: CardId,
     },
     PullRequestOpened {
         url: String,

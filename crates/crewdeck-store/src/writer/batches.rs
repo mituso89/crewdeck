@@ -1,0 +1,359 @@
+use crewdeck_types::{
+    Card, CardId, CardPurpose, CardShape, LocalMergeAction, TaskEventKind, TaskId, TaskState,
+};
+use rusqlite::{Transaction, params};
+use uuid::Uuid;
+
+use super::{
+    CardDraft, Writer, check_required, expire_decision_in_tx, insert_card, required,
+    validate_card_shape,
+};
+use crate::batches::{self, BatchState, BatchTask, MergeBatch, NewMergeBatch};
+use crate::queries::{self, CardOrigin};
+use crate::{Error, Result};
+
+pub const LANDED_TOGETHER_REASON: &str =
+    "the task already landed together with other tasks through their shared card";
+
+impl Writer {
+    pub async fn open_merge_batch(
+        &self,
+        new: NewMergeBatch,
+        replaced: impl Into<String>,
+    ) -> Result<Option<MergeBatch>> {
+        let replaced = required("replacement reason", replaced.into())?;
+        check_required("merge batch target", &new.base)?;
+        check_required("merge batch target head", &new.base_head)?;
+        check_required("merge batch head", &new.head)?;
+        let joined = new.tasks.iter().take_while(|task| task.left_out.is_none());
+        let joined = joined.count();
+        if joined < 2 || new.tasks.iter().skip(joined).any(|t| t.left_out.is_none()) {
+            return Err(Error::Invalid(
+                "a merge batch needs at least two tasks, listed before the ones left out"
+                    .to_owned(),
+            ));
+        }
+        self.write_batch(move |tx, now| {
+            for task in &new.tasks {
+                if queries::require_task(tx, task.task_id)?.project_id != new.project_id {
+                    return Err(Error::Invalid(format!(
+                        "task {} belongs to another project",
+                        task.task_id
+                    )));
+                }
+            }
+            for old in batches::open_batches(tx, new.project_id)? {
+                if old.base != new.base {
+                    continue;
+                }
+                if waits_to_land(tx, &old)? {
+                    return Ok(None);
+                }
+                close_in_tx(tx, &old, BatchState::Replaced, &replaced, now)?;
+            }
+            insert_in_tx(tx, &new, now).map(Some)
+        })
+        .await
+    }
+
+    pub async fn close_merge_batch(&self, id: Uuid, reason: impl Into<String>) -> Result<bool> {
+        let reason = required("closing reason", reason.into())?;
+        self.write_batch(move |tx, now| {
+            let batch = require_batch(tx, id)?;
+            if batch.state != BatchState::Open || waits_to_land(tx, &batch)? {
+                return Ok(false);
+            }
+            close_in_tx(tx, &batch, BatchState::Replaced, &reason, now)?;
+            Ok(true)
+        })
+        .await
+    }
+
+    pub async fn post_merge_batch_card(
+        &self,
+        id: Uuid,
+        title: impl Into<String>,
+        body_html: impl Into<String>,
+        shape: CardShape,
+    ) -> Result<Option<Card>> {
+        let title = required("card title", title.into())?;
+        let body_html = body_html.into();
+        let (kind, options) = validate_card_shape(&shape)?;
+        self.write_batch(move |tx, now| {
+            let batch = require_batch(tx, id)?;
+            if batch.state != BatchState::Open || batch.card_id.is_some() {
+                return Ok(None);
+            }
+            let card = insert_card(
+                tx,
+                CardDraft {
+                    id: CardId::new(),
+                    task_id: lead_of(&batch)?,
+                    title,
+                    body_html,
+                    shape,
+                    kind,
+                    options,
+                    posted_by: CardOrigin::Assistant,
+                    purpose: CardPurpose::Merge,
+                    remember_command: None,
+                    resume_on_resolve: false,
+                },
+                now,
+            )?;
+            tx.execute(
+                "UPDATE merge_batches SET card_id = ?1 WHERE id = ?2",
+                params![card.id.to_string(), id.to_string()],
+            )?;
+            queries::card(tx, card.id)
+        })
+        .await
+    }
+
+    pub async fn record_merge_batch_landed(&self, id: Uuid) -> Result<()> {
+        self.write_batch(move |tx, now| {
+            let batch = require_batch(tx, id)?;
+            if batch.state == BatchState::Landed {
+                return Ok(());
+            }
+            let card_id = require_card(&batch)?;
+            set_state(tx, id, BatchState::Landed)?;
+            for task in batch.joined() {
+                queries::append_event(
+                    tx,
+                    task.task_id,
+                    now,
+                    TaskEventKind::LocalMerged {
+                        card_id,
+                        branch: task.branch.clone(),
+                        base: batch.base.clone(),
+                        head: task.head.clone(),
+                    },
+                )?;
+                refuse_waiting_answers(tx, task.task_id, now)?;
+                for card in queries::open_decisions(tx, task.task_id)? {
+                    if card.purpose == CardPurpose::Merge {
+                        expire_decision_in_tx(tx, card.id, LANDED_TOGETHER_REASON, now)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn record_merge_batch_refused(
+        &self,
+        id: Uuid,
+        actual_head: Option<String>,
+        reason: impl Into<String>,
+    ) -> Result<()> {
+        let reason = required("merge refusal reason", reason.into())?;
+        self.write_batch(move |tx, now| {
+            let batch = require_batch(tx, id)?;
+            if matches!(batch.state, BatchState::Landed | BatchState::Refused) {
+                return Err(Error::Invalid(format!(
+                    "the batch on this card is already {}",
+                    batch.state.as_str()
+                )));
+            }
+            set_state(tx, id, BatchState::Refused)?;
+            let lead = batch
+                .joined()
+                .next()
+                .ok_or_else(|| Error::Corrupt(format!("merge batch {id} joins no task")))?;
+            queries::append_event(
+                tx,
+                lead.task_id,
+                now,
+                TaskEventKind::LocalMergeRefused {
+                    card_id: require_card(&batch)?,
+                    branch: lead.branch.clone(),
+                    base: batch.base.clone(),
+                    expected_head: batch.head.clone(),
+                    actual_head,
+                    reason,
+                    action: LocalMergeAction::Land,
+                },
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn write_batch<T, F>(&self, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
+    {
+        let cards_version = self.cards_version.clone();
+        let inbox_version = self.inbox_version.clone();
+        self.write_with_hook(op, move |_| {
+            cards_version.send_modify(|version| *version += 1);
+            inbox_version.send_modify(|version| *version += 1);
+        })
+        .await
+    }
+}
+
+fn require_batch(tx: &Transaction<'_>, id: Uuid) -> Result<MergeBatch> {
+    batches::batch(tx, id)?.ok_or_else(|| Error::NotFound {
+        kind: "merge batch",
+        id: id.to_string(),
+    })
+}
+
+fn require_card(batch: &MergeBatch) -> Result<CardId> {
+    batch
+        .card_id
+        .ok_or_else(|| Error::Invalid(format!("merge batch {} has no card yet", batch.id)))
+}
+
+fn lead_of(batch: &MergeBatch) -> Result<TaskId> {
+    batch
+        .lead()
+        .ok_or_else(|| Error::Corrupt(format!("merge batch {} joins no task", batch.id)))
+}
+
+fn set_state(tx: &Transaction<'_>, id: Uuid, state: BatchState) -> Result<()> {
+    tx.execute(
+        "UPDATE merge_batches SET state = ?1 WHERE id = ?2",
+        params![state.as_str(), id.to_string()],
+    )?;
+    Ok(())
+}
+
+fn refuse_waiting_answers(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
+    let events = queries::events(tx, task_id)?;
+    for event in &events {
+        let TaskEventKind::LocalMergeCardPosted {
+            card_id,
+            branch,
+            base,
+            head,
+            ..
+        } = &event.kind
+        else {
+            continue;
+        };
+        let has_outcome = events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                TaskEventKind::LocalMerged { card_id: ended, .. }
+                    | TaskEventKind::LocalMergeRefused { card_id: ended, .. }
+                    | TaskEventKind::LocalDiscarded { card_id: ended, .. }
+                    if ended == card_id
+            )
+        });
+        if has_outcome {
+            continue;
+        }
+        let Some(CardShape::Decision {
+            answer: Some(answer),
+            ..
+        }) = queries::card(tx, *card_id)?.map(|card| card.shape)
+        else {
+            continue;
+        };
+        let Some(action) = [LocalMergeAction::Land, LocalMergeAction::Discard]
+            .into_iter()
+            .find(|action| action.option_id() == answer)
+        else {
+            continue;
+        };
+        queries::append_event(
+            tx,
+            task_id,
+            now,
+            TaskEventKind::LocalMergeRefused {
+                card_id: *card_id,
+                branch: branch.clone(),
+                base: base.clone(),
+                expected_head: head.clone(),
+                actual_head: None,
+                reason: LANDED_TOGETHER_REASON.to_owned(),
+                action,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn waits_to_land(tx: &Transaction<'_>, batch: &MergeBatch) -> Result<bool> {
+    let Some(card_id) = batch.card_id else {
+        return Ok(false);
+    };
+    let answered = queries::card(tx, card_id)?.is_some_and(|card| {
+        matches!(
+            card.shape,
+            CardShape::Decision {
+                answer: Some(_),
+                ..
+            }
+        )
+    });
+    if !answered {
+        return Ok(false);
+    }
+    for task in batch.joined() {
+        if matches!(
+            queries::require_task(tx, task.task_id)?.state,
+            TaskState::Done | TaskState::Failed | TaskState::Cancelled
+        ) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn close_in_tx(
+    tx: &Transaction<'_>,
+    batch: &MergeBatch,
+    state: BatchState,
+    reason: &str,
+    now: i64,
+) -> Result<()> {
+    set_state(tx, batch.id, state)?;
+    if let Some(card_id) = batch.card_id {
+        expire_decision_in_tx(tx, card_id, reason, now)?;
+    }
+    Ok(())
+}
+
+fn insert_in_tx(tx: &Transaction<'_>, new: &NewMergeBatch, now: i64) -> Result<MergeBatch> {
+    let id = Uuid::now_v7();
+    tx.execute(
+        "INSERT INTO merge_batches (id, project_id, base, base_head, head, state, created_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id.to_string(),
+            new.project_id.to_string(),
+            new.base,
+            new.base_head,
+            new.head,
+            BatchState::Open.as_str(),
+            now
+        ],
+    )?;
+    for (position, task) in (0_i64..).zip(&new.tasks) {
+        let BatchTask {
+            task_id,
+            branch,
+            head,
+            left_out,
+        } = task;
+        tx.execute(
+            "INSERT INTO merge_batch_tasks (batch_id, position, task_id, branch, head, left_out)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                id.to_string(),
+                position,
+                task_id.to_string(),
+                branch,
+                head,
+                left_out
+            ],
+        )?;
+    }
+    require_batch(tx, id)
+}

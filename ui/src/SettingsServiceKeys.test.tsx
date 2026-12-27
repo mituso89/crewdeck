@@ -17,6 +17,7 @@ import { serviceKeysIntro } from "./settingsState";
 const view: SettingsView = {
   anthropicKey: null,
   projects: [],
+  sharedCards: [],
   rememberedCommands: [],
   crewModels: [],
   notifyCards: true,
