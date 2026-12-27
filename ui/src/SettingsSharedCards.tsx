@@ -55,9 +55,11 @@ export function SharedCardsList({ cards, ...actions }: SharedCardsProps) {
       <p className="settings-intro">
         Anyone with one of these links can read that card. Remove link deletes the copy on GitHub.
       </p>
-      {cards.map((card) => (
-        <SharedCardRow key={card.cardId} card={card} {...actions} />
-      ))}
+      <div className="settings-group">
+        {cards.map((card) => (
+          <SharedCardRow key={card.cardId} card={card} {...actions} />
+        ))}
+      </div>
     </section>
   );
 }

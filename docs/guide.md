@@ -93,12 +93,10 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) and for [sharing a card](#sharing-a-card-as-a-link).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
-
-[Sharing a card](#sharing-a-card-as-a-link) does not use this lookup: it finds `gh` only on the `PATH` that the app inherited when it started.
 
 ### Choosing the assistant and the reviewer
 

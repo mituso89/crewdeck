@@ -441,15 +441,14 @@ async fn sharing_cards_is_off_until_settings_turn_it_on_and_shared_cards_are_lis
     state.store.close().await;
 }
 
-fn fake_gh(dir: &Path, state: &Path, log: &Path) -> PathBuf {
+fn install_fake_gh(bin: &Path, state: &Path, log: &Path) {
     let built = Command::new(env!("CARGO"))
         .args(["build", "--locked", "-p", "crewdeck-forge", "--bins"])
         .status()
         .unwrap();
     assert!(built.success());
     let program = format!("crewdeck-fake-gh{}", std::env::consts::EXE_SUFFIX);
-    let bin = dir.join("gh-bin");
-    std::fs::create_dir(&bin).unwrap();
+    std::fs::create_dir_all(bin).unwrap();
     std::fs::copy(
         Path::new(env!("CARGO_BIN_EXE_crewdeck")).with_file_name(program),
         bin.join(format!("gh{}", std::env::consts::EXE_SUFFIX)),
@@ -459,7 +458,73 @@ fn fake_gh(dir: &Path, state: &Path, log: &Path) -> PathBuf {
         &bin.join("crewdeck-fake-gh-config.json"),
         &json!({ "state": state, "log": log }),
     );
-    bin
+}
+
+const GH_HOME: &str = "CREWDECK_TEST_GH_HOME";
+
+#[test]
+fn sharing_finds_gh_in_an_install_folder_outside_the_inherited_path() {
+    let home = tempfile::tempdir().unwrap();
+    let gh_state = home.path().join("gh-state.json");
+    write_json(&gh_state, &json!({ "account": "found-by-lookup" }));
+    install_fake_gh(
+        &home.path().join(".local").join("bin"),
+        &gh_state,
+        &home.path().join("gh-log.jsonl"),
+    );
+    let empty = home.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sharing_with_a_short_path_child", "--nocapture"])
+        .env(GH_HOME, home.path())
+        .env("PATH", &empty)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("SHELL", home.path().join("no-shell"))
+        .output()
+        .unwrap();
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}{errors}");
+    let log = std::fs::read_to_string(home.path().join("gh-log.jsonl")).unwrap();
+    assert!(log.contains("POST"), "{log}");
+    assert!(log.contains("DELETE"), "{log}");
+}
+
+#[tokio::test]
+async fn sharing_with_a_short_path_child() {
+    if std::env::var_os(GH_HOME).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (_memory, state) = memory_and_state(&dir, HashMap::new());
+    let writer = state.store.writer();
+    let project = writer.create_project("demo", "/repos/demo").await.unwrap();
+    writer
+        .set_project_share_cards(project.id, true)
+        .await
+        .unwrap();
+    let task = writer.create_task(project.id, "work", "").await.unwrap();
+    let card = writer
+        .emit_card(task.id, "Findings", "<p>x</p>", CardShape::Note)
+        .await
+        .unwrap();
+
+    let CardSharing::Preview { preview } = card_sharing(&state, card.id).await.unwrap() else {
+        unreachable!("the card is not shared yet");
+    };
+    assert_eq!(preview.account, "found-by-lookup");
+    let input = ShareCard {
+        card_id: card.id,
+        preview,
+    };
+    assert!(share_card(&state, input).await.unwrap().url.is_some());
+    let after = remove_card_link(&state, card.id).await.unwrap();
+    assert!(after.shared_cards.is_empty());
+    state.store.close().await;
 }
 
 #[tokio::test]
@@ -469,7 +534,8 @@ async fn settings_open_while_a_link_is_created_and_then_list_it() {
     let gh_state = dir.path().join("gh-state.json");
     let gh_log = dir.path().join("gh-log.jsonl");
     write_json(&gh_state, &json!({ "gistMode": "createsWhenReleased" }));
-    let gh = fake_gh(dir.path(), &gh_state, &gh_log);
+    let gh = dir.path().join("gh-bin");
+    install_fake_gh(&gh, &gh_state, &gh_log);
     state.forge = state.forge.with_gh_search_path(gh);
     let writer = state.store.writer();
     let project = writer.create_project("demo", "/repos/demo").await.unwrap();

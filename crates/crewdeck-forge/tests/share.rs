@@ -539,6 +539,24 @@ async fn a_missing_or_signed_out_gh_says_what_to_do() {
 }
 
 #[tokio::test]
+async fn a_given_search_path_is_the_only_place_for_gh() {
+    let fixture = Fixture::new().await;
+    let card = fixture.decision().await;
+    let empty = fixture.temp.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+
+    let error = Forge::new(Arc::clone(&fixture.store), fixture.temp.path())
+        .with_gh_search_path(empty)
+        .with_found_gh(async { panic!("gh was looked up elsewhere") })
+        .await
+        .card_sharing(card.id)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::GhMissing { .. }), "{error}");
+}
+
+#[tokio::test]
 async fn a_long_card_arrives_whole() {
     let fixture = Fixture::new().await;
     let body = format!("<pre>{}</pre>", "0123456789abcde\n".repeat(4_000));

@@ -568,14 +568,13 @@ where
 
     async fn forge(&self) -> Forge {
         let forge = self.store_forge();
-        let path = match &self.gh_search_path {
-            Some(path) => Some(path.clone()),
-            None => crewdeck_acp::command_search_path("gh").await,
-        };
-        match path {
+        let forge = match &self.gh_search_path {
             Some(path) => forge.with_gh_search_path(path),
             None => forge,
-        }
+        };
+        forge
+            .with_found_gh(crewdeck_acp::command_search_path("gh"))
+            .await
     }
 }
 

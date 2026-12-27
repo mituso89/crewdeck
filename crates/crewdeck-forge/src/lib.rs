@@ -101,6 +101,17 @@ impl Forge {
     }
 
     #[must_use]
+    pub async fn with_found_gh(self, lookup: impl Future<Output = Option<OsString>>) -> Self {
+        if self.gh.search_path.is_some() {
+            return self;
+        }
+        match lookup.await {
+            Some(search_path) => self.with_gh_search_path(search_path),
+            None => self,
+        }
+    }
+
+    #[must_use]
     pub fn with_gh_timeout(mut self, timeout: Duration) -> Self {
         self.gh.timeout = timeout;
         self
