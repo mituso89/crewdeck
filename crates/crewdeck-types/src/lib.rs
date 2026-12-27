@@ -2,6 +2,7 @@ mod attachment;
 mod card;
 mod change;
 mod clock;
+mod commit;
 mod direction;
 mod event;
 mod ids;
@@ -33,6 +34,7 @@ pub use change::{
     MergeFiles, MergeReview,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use commit::CommitIntoTarget;
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
     LocalMergeAction, PullRequestEnd, PullRequestNeed, SavedStart, TaskEvent, TaskEventKind,

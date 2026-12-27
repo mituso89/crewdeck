@@ -702,10 +702,12 @@ fn task_shows_its_own_review_and_not_the_review_of_tasks_joined_together() {
         let batch = writer
             .open_merge_batch(
                 crewdeck_store::NewMergeBatch {
-                    project_id: project.id,
-                    base: "main".to_owned(),
-                    base_head: "base".to_owned(),
-                    head: "combined".to_owned(),
+                    change: crewdeck_types::CommitIntoTarget {
+                        project_id: project.id,
+                        base: "main".to_owned(),
+                        base_head: "base".to_owned(),
+                        head: "combined".to_owned(),
+                    },
                     tasks: tasks
                         .iter()
                         .map(|task_id| crewdeck_store::BatchTask {
