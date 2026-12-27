@@ -217,6 +217,9 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["schedule", "pause", id],
         &["schedule", "resume", id],
         &["schedule", "delete", id],
+        &["service-key", "list"],
+        &["service-key", "add", "--service", "GitLab", "--name", "a"],
+        &["service-key", "delete", id],
     ] {
         let output = run(args);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1185,6 +1188,105 @@ fn finish_mode_goes_through_the_running_core() {
         &["finish-mode", "pull-request", "--project", repo_arg],
     );
     assert!(!stopped.status.success());
+}
+
+fn add_key(data: &std::path::Path, name: &str, input: &[u8]) -> std::process::Output {
+    let file = data.with_file_name("input");
+    std::fs::write(&file, input).expect("write the key");
+    support::cli_command(data)
+        .args(["service-key", "add", "--service", "GitLab", "--name", name])
+        .stdin(std::fs::File::open(&file).expect("open the key"))
+        .output()
+        .expect("add the key")
+}
+
+#[test]
+fn service_keys_are_added_from_standard_input_listed_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let turns = json!([immediate_turn()]);
+    let core = start_core(dir.path(), &data, &turns, &turns);
+    let value = "glpat-top-secret";
+    assert_eq!(
+        printed(&data, &["service-key", "list"]),
+        "No service keys.\n"
+    );
+
+    let added = add_key(&data, "work\tplace", format!("{value}\n").as_bytes());
+    let added_text = String::from_utf8_lossy(&added.stdout).into_owned();
+    assert!(added.status.success(), "{added:?}");
+    let listed = printed(&data, &["service-key", "list"]);
+    assert_eq!(added_text, format!("added {listed}"));
+    assert!(
+        listed.contains("  GitLab  work place  saved 20"),
+        "{listed}"
+    );
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+
+    let json = printed(&data, &["service-key", "list", "--json"]);
+    let keys: Vec<crewdeck_types::ServiceKey> = serde_json::from_str(&json).expect("keys");
+    assert_eq!(keys.len(), 1);
+    for shown in [&added_text, &json, &core.stdout(), &core.stderr()] {
+        assert!(!shown.contains(value), "{shown}");
+    }
+
+    let again = add_key(&data, "Work place", b"other");
+    assert_eq!(again.status.code(), Some(1));
+    let refusal = String::from_utf8_lossy(&again.stderr);
+    assert!(refusal.contains("there is already a key named work place for GitLab"));
+
+    let id = keys[0].id.to_string();
+    assert_eq!(
+        printed(&data, &["service-key", "delete", &id]),
+        format!("deleted service key {id}\n")
+    );
+    assert_eq!(
+        printed(&data, &["service-key", "list"]),
+        "No service keys.\n"
+    );
+}
+
+#[test]
+fn a_key_that_is_empty_or_not_one_line_of_text_is_refused_with_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let long = "k".repeat(1281);
+    for (input, reason) in [
+        (&b"\n"[..], "write the key first"),
+        (b"one\ntwo", "a key is one line of text"),
+        (long.as_bytes(), "at most 1280 characters"),
+        (b"\xff\xfe", "could not be read from standard input"),
+    ] {
+        let output = add_key(&data, "work", input);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    }
+    assert_eq!(
+        printed(&data, &["service-key", "list"]),
+        "No service keys.\n"
+    );
+}
+
+#[test]
+fn service_keys_need_a_running_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let id = "00000000-0000-0000-0000-000000000000";
+    let outputs = [
+        add_key(&data, "work", b"value"),
+        run_cli(&data, &["service-key", "list"]),
+        run_cli(&data, &["service-key", "delete", id]),
+    ];
+    for output in outputs {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains("no crewdeck core is running"), "{stderr}");
+    }
+    assert!(!data.exists());
 }
 
 #[cfg(unix)]

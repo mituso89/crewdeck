@@ -4,17 +4,15 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use crewdeck_types::{
-    CommandError, MovePreview, MoveResult, MoveTask, MoveView, MovedAnswer, MovedFile, MovedTasks,
+    MovePreview, MoveResult, MoveTask, MoveView, MovedAnswer, MovedFile, MovedTasks,
     RepoVisibility, TaskId, TaskStartedAgain, attachment_size,
 };
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiError, ControlState, checked_response, clean_line, clean_text, control_auth,
-    late_request_error, require_running_core,
+    ApiError, ControlState, ask, clean_line, clean_text, control_auth, unless_client_leaves,
 };
 
 const WORK_CHANGED: &str = "The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped.\nTo keep the task here instead, ask the assistant to go on with it.";
@@ -24,17 +22,6 @@ const MOVE_ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TaskRequest {
     id: TaskId,
-}
-
-async fn unless_client_leaves<T: Send + 'static>(
-    work: impl Future<Output = Result<T, CommandError>> + Send + 'static,
-) -> Result<Json<T>, ApiError> {
-    let failed = |status, message: String| ApiError(status, CommandError { message });
-    match tokio::spawn(work).await {
-        Ok(Ok(done)) => Ok(Json(done)),
-        Ok(Err(error)) => Err(ApiError(StatusCode::BAD_REQUEST, error)),
-        Err(error) => Err(failed(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
-    }
 }
 
 pub(crate) async fn preview_handler(
@@ -81,26 +68,6 @@ pub(crate) async fn open_handler(
     .await
 }
 
-async fn ask<T: DeserializeOwned>(
-    data_dir: &Path,
-    path: &str,
-    input: &impl Serialize,
-) -> Result<T, String> {
-    let control = require_running_core(data_dir).await?;
-    let late = |error: reqwest::Error| late_request_error(&error, MOVE_ANSWER_WAIT);
-    let response = reqwest::Client::builder()
-        .timeout(MOVE_ANSWER_WAIT)
-        .build()
-        .map_err(|error| error.to_string())?
-        .post(format!("{}{path}", control.url))
-        .bearer_auth(&control.token)
-        .json(input)
-        .send()
-        .await
-        .map_err(late)?;
-    checked_response(response).await?.json().await.map_err(late)
-}
-
 fn parse_id(id: &str) -> Result<TaskId, String> {
     id.parse()
         .map_err(|error| format!("task id {id} is not a valid id: {error}"))
@@ -114,7 +81,14 @@ pub(crate) async fn move_task(
     let task_id = parse_id(task_id)?;
     let version = match confirm {
         Some(version) => Some(version),
-        None => match ask(data_dir, "/move/preview", &TaskRequest { id: task_id }).await? {
+        None => match ask(
+            data_dir,
+            "/move/preview",
+            &TaskRequest { id: task_id },
+            MOVE_ANSWER_WAIT,
+        )
+        .await?
+        {
             MoveView::Ready { preview } => {
                 print!("{}", preview_text(task_id, &preview));
                 return Ok(());
@@ -122,7 +96,14 @@ pub(crate) async fn move_task(
             MoveView::Sent { .. } => None,
         },
     };
-    let task = match ask(data_dir, "/move", &MoveTask { task_id, version }).await? {
+    let task = match ask(
+        data_dir,
+        "/move",
+        &MoveTask { task_id, version },
+        MOVE_ANSWER_WAIT,
+    )
+    .await?
+    {
         MoveResult::Moved { task } => task,
         MoveResult::Changed { preview } => {
             println!("{WORK_CHANGED}\n");
@@ -142,7 +123,7 @@ pub(crate) async fn move_task(
 }
 
 pub(crate) async fn moved(data_dir: &Path, json: bool) -> Result<(), String> {
-    let moved: MovedTasks = ask(data_dir, "/moved", &()).await?;
+    let moved: MovedTasks = ask(data_dir, "/moved", &(), MOVE_ANSWER_WAIT).await?;
     if json {
         println!(
             "{}",
@@ -156,7 +137,13 @@ pub(crate) async fn moved(data_dir: &Path, json: bool) -> Result<(), String> {
 
 pub(crate) async fn open_moved(data_dir: &Path, id: &str) -> Result<(), String> {
     let id = parse_id(id)?;
-    let opened: TaskStartedAgain = ask(data_dir, "/moved/open", &TaskRequest { id }).await?;
+    let opened: TaskStartedAgain = ask(
+        data_dir,
+        "/moved/open",
+        &TaskRequest { id },
+        MOVE_ANSWER_WAIT,
+    )
+    .await?;
     println!(
         "{} task {} ({})",
         if opened.created {
