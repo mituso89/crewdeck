@@ -1,7 +1,7 @@
 # crewdeck user guide
 
 This guide is for a first-time user.
-It follows the app as it works in v0.4.
+It follows the app as it works in v0.5.
 
 ## Install
 
@@ -552,7 +552,7 @@ It never updates to an older version.
 | Debian package | No. The row says so and shows no button. Download the new `.deb` and install it with `apt`. |
 | Unpacked AppImage, or a program that does not come from one of these packages, such as a plain `cargo build` | No. The row says so and shows no button. |
 
-crewdeck v0.2.0 has no updater, so the step from v0.2.0 to v0.4.0 is a normal download and install.
+crewdeck v0.2.0 has no updater, so the step from v0.2.0 to a newer version is a normal download and install.
 
 On macOS, crewdeck is not signed with an Apple developer certificate.
 The update does not need one: it is checked with crewdeck's own update key.
