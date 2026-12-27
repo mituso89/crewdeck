@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AddDirection,
   AddProject,
+  AddServiceKey,
   AgentKind,
   AgentStatusView,
   AllowAndRemember,
@@ -31,7 +32,9 @@ import type {
   PictureSupport,
   ProjectCommand,
   RemoveProject,
+  ReplaceServiceKey,
   Schedule,
+  ServiceKey,
   SetAppSwitch,
   SetFinishMode,
   SetAssistantAgent,
@@ -211,6 +214,22 @@ export function updateDirection(input: UpdateDirection): Promise<Direction[]> {
 
 export function deleteDirection(directionId: string): Promise<Direction[]> {
   return invoke<Direction[]>("delete_direction", { directionId });
+}
+
+export function serviceKeys(): Promise<ServiceKey[]> {
+  return invoke<ServiceKey[]>("service_keys");
+}
+
+export function addServiceKey(input: AddServiceKey): Promise<ServiceKey[]> {
+  return invoke<ServiceKey[]>("add_service_key", { input });
+}
+
+export function replaceServiceKey(input: ReplaceServiceKey): Promise<ServiceKey[]> {
+  return invoke<ServiceKey[]>("replace_service_key", { input });
+}
+
+export function deleteServiceKey(serviceKeyId: string): Promise<ServiceKey[]> {
+  return invoke<ServiceKey[]>("delete_service_key", { serviceKeyId });
 }
 
 export function settings(): Promise<SettingsView> {

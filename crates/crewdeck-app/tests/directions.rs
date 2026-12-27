@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
-use crewdeck_app::{
-    AppState, MemorySecretStore, add_direction, delete_direction, directions, update_direction,
-};
+use crewdeck_app::{AppState, add_direction, delete_direction, directions, update_direction};
+use crewdeck_core::MemorySecretStore;
 use crewdeck_types::{AddDirection, DirectionId, UpdateDirection};
 
 #[tokio::test]

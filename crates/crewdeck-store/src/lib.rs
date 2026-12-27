@@ -6,6 +6,7 @@ mod migrations;
 mod picture;
 mod queries;
 mod reader;
+mod service_keys;
 mod shares;
 mod writer;
 

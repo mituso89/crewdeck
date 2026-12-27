@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev build-essential pkg-config zsh
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev build-essential pkg-config zsh gnome-keyring
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -56,6 +56,15 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --no-fail-fast
+      - name: Test the key store of the system
+        shell: bash
+        run: |
+          check=(cargo test --locked -p crewdeck-core --test secret_stores -- --ignored --exact the_key_store_of_this_computer_keeps_replaces_and_deletes_a_value)
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- bash -c 'printf test | gnome-keyring-daemon --unlock --components=secrets > /dev/null; "$@"' key-store "${check[@]}"
+          else
+            "${check[@]}"
+          fi
       - name: Contract drift
         run: cargo xtask contract --check
       - name: Build the app crate

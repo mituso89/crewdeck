@@ -39,7 +39,7 @@ async fn seeded() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open_with_parts(
         &dir.path().join("crewdeck.db"),
-        Arc::new(crewdeck_app::MemorySecretStore::default()),
+        Arc::new(crewdeck_core::MemorySecretStore::default()),
         std::collections::HashMap::new(),
         dir.path().to_path_buf(),
     )
@@ -1314,7 +1314,7 @@ async fn a_move_finds_the_task_folder_when_the_cache_folder_is_somewhere_else() 
     git(&repo, &["push", "-q", "origin", "main"]);
     let mut state = AppState::open_with_parts(
         &data.join("crewdeck.db"),
-        Arc::new(crewdeck_app::MemorySecretStore::default()),
+        Arc::new(crewdeck_core::MemorySecretStore::default()),
         std::collections::HashMap::new(),
         dir.path().join("cache"),
     )

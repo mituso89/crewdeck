@@ -5,7 +5,7 @@ mod directions;
 mod merge_change;
 mod moving;
 mod notices;
-mod secrets;
+mod service_keys;
 mod sharing;
 mod updates;
 mod window;
@@ -20,7 +20,8 @@ use crewdeck_acp::{
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{
-    AgentProfiles, DataDirLock, Forge, TaskMover, command_error, open_forge, read,
+    AgentProfiles, DataDirLock, Forge, KeyringSecretStore, LEGACY_ANTHROPIC_KEY, SecretStore,
+    ServiceKeys, TaskMover, command_error, inside_wsl, open_forge, read, system_secret_store,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -44,10 +45,10 @@ pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use notices::{
-    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WindowsProgram,
-    WslNotices, inside_wsl, notices_for, system_notices,
+    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WslNotices, notices_for,
+    system_notices,
 };
-pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
+pub use service_keys::{add_service_key, delete_service_key, replace_service_key, service_keys};
 pub use sharing::{card_sharing, remove_card_link, set_share_cards, share_card};
 pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
 
@@ -59,6 +60,7 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub forge: Forge,
     pub secrets: Arc<dyn SecretStore>,
+    pub service_keys: ServiceKeys,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
@@ -70,11 +72,18 @@ pub struct AppState {
 impl AppState {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let check_root = path.parent().unwrap_or_else(|| Path::new("."));
-        Self::open_with_parts(
+        Self::open_with_system_secrets(path, check_root.to_path_buf())
+    }
+
+    fn open_with_system_secrets(path: &Path, check_root: PathBuf) -> Result<Self, StoreError> {
+        let inside_wsl = inside_wsl();
+        Self::build(
             path,
-            Arc::new(OsSecretStore),
+            Arc::new(KeyringSecretStore),
+            system_secret_store(inside_wsl),
             default_agent_profiles(),
-            check_root.to_path_buf(),
+            check_root,
+            inside_wsl,
         )
     }
 
@@ -84,11 +93,30 @@ impl AppState {
         agent_profiles: HashMap<AgentKind, AgentProfile>,
         check_root: PathBuf,
     ) -> Result<Self, StoreError> {
-        let inside_wsl = inside_wsl();
+        let service_secrets = Arc::clone(&secrets);
+        Self::build(
+            path,
+            secrets,
+            service_secrets,
+            agent_profiles,
+            check_root,
+            inside_wsl(),
+        )
+    }
+
+    fn build(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        service_secrets: Arc<dyn SecretStore>,
+        agent_profiles: HashMap<AgentKind, AgentProfile>,
+        check_root: PathBuf,
+        inside_wsl: bool,
+    ) -> Result<Self, StoreError> {
         let store = Arc::new(Store::open(path)?);
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
+            service_keys: ServiceKeys::new(Arc::clone(&store), service_secrets),
             forge: open_forge(Arc::clone(&store), &check_root),
             store,
             secrets,
@@ -201,10 +229,11 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     })
     .await?;
     let secrets = Arc::clone(&state.secrets);
-    let key_state = tokio::task::spawn_blocking(move || secrets.has_key())
+    let key_state = tokio::task::spawn_blocking(move || secrets.read(LEGACY_ANTHROPIC_KEY))
         .await
         .ok()
-        .and_then(|result| result.ok());
+        .and_then(|result| result.ok())
+        .map(|key| key.is_some());
     let anthropic_key = match key_state {
         Some(true) => Some(KeyState::Saved),
         Some(false) => None,
@@ -308,7 +337,7 @@ pub async fn mark_key_shown(
 
 pub async fn remove_anthropic_key(state: &AppState) -> Result<SettingsView, CommandError> {
     let secrets = Arc::clone(&state.secrets);
-    tokio::task::spawn_blocking(move || secrets.delete())
+    tokio::task::spawn_blocking(move || secrets.delete(LEGACY_ANTHROPIC_KEY))
         .await
         .map_err(|error| CommandError {
             message: error.to_string(),
@@ -1174,12 +1203,8 @@ fn install_ready_state(
     data_dir: PathBuf,
     cache_dir: PathBuf,
 ) -> Result<(), StoreError> {
-    let state = AppState::open_with_parts(
-        &data_dir.join(crewdeck_core::DB_FILE),
-        Arc::new(OsSecretStore),
-        default_agent_profiles(),
-        cache_dir,
-    )?;
+    let state =
+        AppState::open_with_system_secrets(&data_dir.join(crewdeck_core::DB_FILE), cache_dir)?;
     app.manage(state);
     let store = Arc::clone(&app.state::<AppState>().store);
     let notices = Arc::clone(&app.state::<AppState>().notices);
@@ -1456,6 +1481,10 @@ pub fn run() -> Result<(), StartupError> {
             directions::add_direction_command,
             directions::update_direction_command,
             directions::delete_direction_command,
+            service_keys::service_keys_command,
+            service_keys::add_service_key_command,
+            service_keys::replace_service_key_command,
+            service_keys::delete_service_key_command,
             merge_change::merge_review_command,
             merge_change::merge_files_command,
             merge_change::merge_file_diff_command,
@@ -1529,6 +1558,7 @@ mod fake_agent;
 #[cfg(test)]
 mod tests {
     use crewdeck_acp::Launch;
+    use crewdeck_core::MemorySecretStore;
 
     use super::*;
 

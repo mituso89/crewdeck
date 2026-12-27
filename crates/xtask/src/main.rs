@@ -5,16 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crewdeck_types::{
-    AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
-    AllowAndRemember, AnswerCard, AttachmentContent, Card, CardSharing, ClipboardPicture,
-    CommandError, Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage,
-    KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveResult,
-    MoveTask, MoveView, MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project,
-    ProjectCommand, RememberedCommand, RemoveProject, Schedule, SetAppSwitch, SetAssistantAgent,
-    SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
-    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation,
-    SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task,
-    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
+    AddDirection, AddProject, AddServiceKey, AgentModel, AgentModelOption, AgentSession,
+    AgentStatusView, AllowAndRemember, AnswerCard, AttachmentContent, Card, CardSharing,
+    ClipboardPicture, CommandError, Conversation, CreateSchedule, Direction, DroppedFiles,
+    FileDrag, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles,
+    MergeReview, MoveResult, MoveTask, MoveView, MovedTasks, NotificationsChanged, OpenMovedTask,
+    PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey,
+    Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings,
+    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation, SettingsView, ShareCard,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
+    TaskStartedAgain, Timer, UpdateDirection, UpdateView,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -132,6 +133,9 @@ fn schema_document() -> Value {
     generator.subschema_for::<Direction>();
     generator.subschema_for::<AddDirection>();
     generator.subschema_for::<UpdateDirection>();
+    generator.subschema_for::<ServiceKey>();
+    generator.subschema_for::<AddServiceKey>();
+    generator.subschema_for::<ReplaceServiceKey>();
     generator.subschema_for::<AllowAndRemember>();
     generator.subschema_for::<ProjectCommand>();
     generator.subschema_for::<RememberedCommand>();
