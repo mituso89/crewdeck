@@ -404,6 +404,30 @@ An empty list prints `No schedules.`.
 Schedules fire only while a core, either the desktop app or `crewdeck-cli run`, owns the data folder.
 When a core starts after a schedule missed one or more runs, that schedule runs once right away and then continues on its rule.
 
+### `service-key`
+
+```sh
+crewdeck-cli --data-dir ./data service-key add --service GitLab --name work < token.txt
+crewdeck-cli --data-dir ./data service-key list
+crewdeck-cli --data-dir ./data service-key list --json
+crewdeck-cli --data-dir ./data service-key delete <KEY_ID>
+```
+
+`service-key` manages the keys described in [Service keys](service-keys.md).
+`add` reads the key from standard input, and spaces and line breaks around it are dropped.
+It refuses to read from a terminal, because the key would show on the screen.
+`list` prints one line per key, and never the key itself:
+
+```text
+<key-id>  <service>  <name>  saved <date>
+```
+
+A key that is only in memory has a second, indented line with the reason; see [When the key store does not work](service-keys.md#when-the-key-store-does-not-work).
+An empty list prints `No service keys.`.
+`--json` prints a JSON array of `ServiceKey` values.
+`add` prints `added` and the same text as `list`, and `delete` prints `deleted service key <key-id>`.
+All three require a running `crewdeck-cli run` process, because only the core knows the keys that are only in memory.
+
 ## Process model
 
 One core owns one data folder at a time, and only that core writes to the database.
@@ -418,11 +442,12 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `service-key`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
+`service-key` waits up to 60 seconds, because a key store can be slow.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
@@ -458,6 +483,8 @@ They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a c
 The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, `assistant.answer.before-act`, `assistant.pull-request.after-cleanup`, `forge.open.after-push`, `forge.open.after-create`, `forge.merge.after-intent`, `forge.merge.after-send`, `forge.merge.after-record`, `forge.move.after-lock`, `forge.move.after-push`, and `forge.open-moved.after-claim`.
 Release builds do not contain the hook.
 
+`CREWDECK_TEST_KEYS_IN_MEMORY` is a test-only hook as well: when it is set, a test build of the CLI keeps service keys in memory, so that tests never touch the key store of the computer.
+
 ## Restart recovery
 
 A core that is restarted on the same data folder picks up where it stopped.
@@ -479,7 +506,7 @@ For the assistant, a message that never finishes after several attempts is repor
 For a crewmate, the session is marked stopped after three unfinished attempts and the assistant is told instead of looping.
 Normal quits alone never reach that limit, and once crewdeck starts shutting down the assistant and crew, no crewmate message is delivered.
 A quit does not wait for an assistant that is still starting, also when crewdeck is starting it again by itself or after an agent check in Settings: crewdeck gives up that start, ends its agent process together with the programs it started, and then stops the crew as in any other quit.
-An agent check that is still running, such as the model check before a review, is ended the same way, together with the programs it started; on Windows only the short lookups named in [Known limits](guide.md#known-limits) in the user guide are an exception.
+An agent check that is still running, such as the model check before a review, is ended the same way, together with the programs it started.
 A quit does not wait for a Git command that hangs while it removes a finished reviewer's checkout: crewdeck ends that command after about one second and removes the checkout at the next start.
 A review turn that ends because the quit closes the reviewer does not count as finished either; the review itself counts only when the reviewer reported its verdict.
 A crewmate turn that ends because the quit took away its open permission request does not count as finished: its message is delivered again with the note.
