@@ -448,6 +448,11 @@ No part of this version uses these keys yet.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
 
+## Hooks
+
+[Hooks: message formats and signing](hooks.md) describes the messages that crewdeck will send to your own system, Slack or Teams.
+No part of this version sends them yet.
+
 ## Schedules
 
 A schedule gives the assistant the same message again and again, for example every weekday at 09:00: `update dependencies and open a PR`.
