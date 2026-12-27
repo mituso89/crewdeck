@@ -1,7 +1,7 @@
 # crewdeck user guide
 
 This guide is for a first-time user.
-It follows the app as it works in v0.2.
+It follows the app as it works in v0.4.
 
 ## Install
 
@@ -514,7 +514,7 @@ It never updates to an older version.
 | Debian package | No. The row says so and shows no button. Download the new `.deb` and install it with `apt`. |
 | Unpacked AppImage, or a program that does not come from one of these packages, such as a plain `cargo build` | No. The row says so and shows no button. |
 
-crewdeck v0.2.0 has no updater, so the step from v0.2.0 to the next version is a normal download and install.
+crewdeck v0.2.0 has no updater, so the step from v0.2.0 to v0.4.0 is a normal download and install.
 
 On macOS, crewdeck is not signed with an Apple developer certificate.
 The update does not need one: it is checked with crewdeck's own update key.
@@ -1264,6 +1264,11 @@ Programs that a crewmate puts into a task folder do not run because of that, apa
   For any other setting, such as a remote, crewdeck stops, names the setting and changes nothing.
   The message also says how to remove the setting.
   If the setting has a name with unusual characters, the message shows only a part of that name and the file to open in a text editor.
+- Git uses exactly the settings that crewdeck checked just before, also in another folder that has your target branch checked out.
+  It gets a private copy of them, so a setting that is added after the check is not used.
+  crewdeck keeps this copy in its data folder and removes it when Git is done, or at the next start after a crash.
+  On Windows, the copy may not work when your project is on a network drive; this has not been tried.
+  crewdeck then stops with a message that contains `could not copy the Git settings`; move the project to a drive of the computer itself to use it with crewdeck.
 - File monitors, automatic Git maintenance and signature checks are off for these calls.
 - Git in a task folder never contacts a remote or asks for a password by itself.
   In a partial clone, crewdeck first fetches the missing files from the project folder, with your project's settings.
@@ -1318,8 +1323,10 @@ Ordinary settings do not point into a task folder.
 
 These limits remain for a program of a crewmate that is still running at that moment:
 
-- crewdeck checks the Git settings of a folder just before it uses Git there.
-  Such a program, if it can write the Git settings of the project or of that folder, could add a filter, or a submodule with one, in between, and Git would then start that filter.
+- In your project folder, Git reads your project's settings and your own directly.
+  Such a program, if it can write these settings, could add a filter, a hook, or a submodule with a filter at the moment when crewdeck uses Git there, for example while it makes a new task folder, lands in your project folder or pushes a task's branch, and Git would then start it.
+  It could also change these settings for good, and they are then used as your own.
+  For the other folders, a program that can change files in crewdeck's data folder could still change the private copy there.
 - When crewdeck removes a task folder, a program left running from the task can still write in the moment of removal, and what it writes then is lost, as with Git's own removal.
   What is committed on the task's branch when you choose Discard is always kept.
 - On macOS and Windows, a folder that is replaced by another one just after crewdeck checked it can still be the one that Git changes files in.
@@ -1653,7 +1660,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
-- If reviewer startup is interrupted after the review session is created and both close attempts fail, v0.2 can leave that session untracked.
+- If reviewer startup is interrupted after the review session is created and both close attempts fail, crewdeck can leave that session untracked.
 - On Windows, a quit ends the short programs that crewdeck runs to look up a sign-in or the Node.js version, but programs that these started themselves can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).

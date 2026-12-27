@@ -54,7 +54,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEUzMTgyQUEwNjk2RjNCQjAKUldTd08yOXBvQ29ZNDNJbkE0Tk5HQ0I4UkZ2dHRSTWZ3L0JJM3gybnlGMjN5MWY2VUQ1ZFhya1gK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU5MDlCMDBEREIwMkQ2NUYKUldSZjFnTGJEYkFKNldVdThmaklHdVBMcENHbGpmVXZoRld5Sk5PQ1I5dFhGMEQrTlZxa1BVMUsK",
       "endpoints": [
         "https://github.com/mituso89/crewdeck/releases/latest/download/latest.json"
       ],

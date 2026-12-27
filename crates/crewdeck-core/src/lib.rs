@@ -467,6 +467,9 @@ where
     M::Session: Clone + 'static,
 {
     let agent = assistant_runtime.profile().agent;
+    if let Err(error) = crewdeck_git::remove_unused_settings(&worktrees_dir(dir)) {
+        eprintln!("crewdeck: old copies of Git settings could not be removed: {error}");
+    }
     let mcp = match McpServer::start(Arc::clone(&store)).await {
         Ok(mcp) => Arc::new(mcp),
         Err(error) => {

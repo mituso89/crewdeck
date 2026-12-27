@@ -153,3 +153,30 @@ async fn assistant_startup_marks_an_open_review_session_dead_before_starting() {
     seat.shutdown().await;
     store.close().await;
 }
+
+#[tokio::test]
+async fn a_start_removes_copies_of_git_settings_that_a_crash_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let left = data.join("git-settings").join("git-left");
+    std::fs::create_dir_all(left.join("common")).unwrap();
+    std::fs::write(left.join("common").join("config"), "").unwrap();
+    let store = Arc::new(Store::open(data.join("crewdeck.db")).unwrap());
+    let mut profile = crewdeck_acp::AgentProfile::devin();
+    profile.launch.program = dir.path().join("missing-devin");
+
+    let seat = crewdeck_core::start_assistant(
+        Arc::clone(&store),
+        &data,
+        crewdeck_acp::AcpRuntime::new(profile.clone()),
+        crewdeck_core::CrewRuntimes::new([crewdeck_core::CrewRuntime {
+            runtime: crewdeck_acp::AcpRuntime::new(profile),
+            builder_model: Some("swe-2".to_owned()),
+        }]),
+    )
+    .await;
+
+    assert!(!left.exists());
+    seat.shutdown().await;
+    store.close().await;
+}
