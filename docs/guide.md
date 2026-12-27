@@ -1275,6 +1275,8 @@ Both computers need:
 - an `origin` remote on github.com that this computer may push to
 - the target branch, with every commit the task started from, on `origin`
 
+The computer that sends the task also needs Git 2.31 or newer.
+
 **On the first computer.**
 
 1. Open the task's record and press `Move`.
