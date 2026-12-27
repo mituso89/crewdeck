@@ -45,6 +45,10 @@ export function eventWords(event: TaskEvent): string {
       return "You acknowledged it";
     case "decisionExpired":
       return "Card expired";
+    case "cardShared":
+      return "You shared a card as a link";
+    case "cardLinkRemoved":
+      return "You removed the link of a card";
     case "pullRequestOpened":
       return "Pull request opened";
     case "pullRequestMergeCardPosted":
@@ -92,9 +96,9 @@ export function eventWords(event: TaskEvent): string {
     case "statusReported":
       return `Reported: ${kind.reason}`;
     case "reviewRequested":
-      return `Review requested (${kind.request.reviewerModel})`;
+      return `${event.combinedReview ? "Combined review" : "Review"} requested (${kind.request.reviewerModel})`;
     case "reviewed":
-      return kind.review.verdict === "looksGood" ? "Reviewed: looks good" : "Reviewed: needs changes";
+      return `${event.combinedReview ? "Combined review" : "Reviewed"}: ${kind.review.verdict === "looksGood" ? "looks good" : "needs changes"}`;
     case "sessionStateChanged":
       switch (kind.to) {
         case "active":

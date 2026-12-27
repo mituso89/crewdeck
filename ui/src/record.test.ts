@@ -144,6 +144,48 @@ describe("timeline", () => {
     expect(view.lanes.find((lane) => lane.id === "running")?.totalMs).toBe(30 * MIN);
   });
 
+  it("keeps the combined review of several tasks out of the task's own review time", () => {
+    const requested = (atMs: number, sessionId: string) =>
+      event(atMs, {
+        type: "reviewRequested",
+        sessionId,
+        request: { reviewerModel: "m", builderModel: "b", head: "h", base: "main" },
+      });
+    const reviewed = (atMs: number, sessionId: string) =>
+      event(atMs, {
+        type: "reviewed",
+        sessionId,
+        review: { head: "h", verdict: "looksGood", reviewerModel: "m", summary: "fine", findings: [] },
+      });
+    const together = (of: TaskEvent): TaskEvent => ({ ...of, combinedReview: true });
+    const view = timeline(
+      record({
+        task: task("waiting"),
+        events: [
+          event(0, { type: "created", title: "Fix sync" }),
+          changed(0, "queued", "running"),
+          requested(5 * MIN, "own"),
+          reviewed(10 * MIN, "own"),
+          changed(10 * MIN, "running", "waiting"),
+          together(requested(12 * MIN, "stopped")),
+          event(14 * MIN, { type: "sessionStateChanged", sessionId: "stopped", from: "active", to: "closed" }),
+          together(requested(20 * MIN, "combined")),
+          together(reviewed(26 * MIN, "combined")),
+        ],
+      }),
+      60 * MIN,
+    );
+    expect(view.lanes.find((lane) => lane.id === "review")?.segments).toEqual([
+      { startMs: 5 * MIN, endMs: 10 * MIN },
+    ]);
+    const combined = view.lanes.find((lane) => lane.id === "combinedReview");
+    expect(combined?.label).toBe("Combined review");
+    expect(combined?.segments).toEqual([
+      { startMs: 12 * MIN, endMs: 14 * MIN },
+      { startMs: 20 * MIN, endMs: 26 * MIN },
+    ]);
+  });
+
   it("marks time after the last change as not recorded when the state disagrees", () => {
     const view = timeline(
       record({

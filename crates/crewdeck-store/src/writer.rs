@@ -1,4 +1,7 @@
+mod batches;
 mod moving;
+
+pub use batches::LANDED_TOGETHER_REASON;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -185,7 +188,7 @@ impl Writer {
         self.write(move |tx, now| {
             let existing = tx
                 .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model FROM projects WHERE repo_path = ?1",
+                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards FROM projects WHERE repo_path = ?1",
                     [&repo_path],
                     |row| {
                         Ok((
@@ -198,11 +201,12 @@ impl Writer {
                             row.get::<_, String>(6)?,
                             row.get::<_, String>(7)?,
                             row.get::<_, Option<String>>(8)?,
+                            row.get::<_, bool>(9)?,
                         ))
                     },
                 )
                 .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model)) = existing {
+            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards)) = existing {
                 if removed_at_ms.is_none() {
                     return Err(Error::ProjectAlreadyAdded(repo_path));
                 }
@@ -230,6 +234,7 @@ impl Writer {
                     finish_mode: finish_mode
                         .parse::<crewdeck_types::FinishMode>()
                         .map_err(|e| Error::Corrupt(e.to_string()))?,
+                    share_cards,
                     created_at_ms,
                 });
             }
@@ -245,6 +250,7 @@ impl Writer {
                     .assistant_agent
                     .unwrap_or(AgentKind::Devin),
                 finish_mode: crewdeck_types::FinishMode::Land,
+                share_cards: false,
                 created_at_ms: now,
             };
             tx.execute(
@@ -279,7 +285,7 @@ impl Writer {
                 return Err(Error::ProjectHasOpenTasks(project_id));
             }
             tx.execute(
-                "UPDATE projects SET removed_at_ms = ?1 WHERE id = ?2",
+                "UPDATE projects SET removed_at_ms = ?1, share_cards = 0 WHERE id = ?2",
                 params![now, project_id.to_string()],
             )?;
             tx.execute(
@@ -1989,8 +1995,8 @@ impl Writer {
                         "review session {session_id} has no review request"
                     )));
                 };
-                let sessions = queries::sessions(tx, session.task_id)?;
-                let models = queries::session_model_identities(tx, session.task_id)?;
+                let (sessions, models) =
+                    crate::batches::review_builders(tx, session.task_id, &request.head)?;
                 let reviewer_model = models
                     .get(&session_id)
                     .unwrap_or(&request.reviewer_model)
@@ -3073,6 +3079,7 @@ fn answer_decision_in_tx(
         return Err(Error::CardExpired(card_id));
     }
     moving::refuse_while_moving(tx, card.task_id)?;
+    batches::refuse_answer_while_moving(tx, card_id)?;
     let Some(option_label) = options
         .iter()
         .find(|option| option.id == option_id)
@@ -3422,6 +3429,7 @@ fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card>
         remember_command: draft.remember_command,
         created_at_ms: now,
         resolved_at_ms: None,
+        together: Vec::new(),
     };
     tx.execute(
         "INSERT INTO cards (id, task_id, title, body_html, kind, options, answer, created_at_ms, posted_by, purpose, resume_on_resolve, remember_command)
@@ -3726,8 +3734,7 @@ fn require_review_builder_model(
     task_id: TaskId,
     request: &ReviewRequest,
 ) -> Result<()> {
-    let sessions = queries::sessions(tx, task_id)?;
-    let identities = queries::session_model_identities(tx, task_id)?;
+    let (sessions, identities) = crate::batches::review_builders(tx, task_id, &request.head)?;
     let found = crewdeck_types::builder_model_identity(&sessions, &identities);
     if !found.is_some_and(|found| found.known() == request.builder_model.as_deref()) {
         return Err(Error::Invalid(

@@ -18,6 +18,7 @@ pub struct Project {
     pub claude_builder_model: Option<String>,
     pub crew_agent: AgentKind,
     pub finish_mode: FinishMode,
+    pub share_cards: bool,
     pub created_at_ms: i64,
 }
 
@@ -181,6 +182,7 @@ mod tests {
             crew_agent: AgentKind::Devin,
             worker_location: WorkerLocation::Local,
             finish_mode: FinishMode::Land,
+            share_cards: false,
             created_at_ms: 0,
         }
     }

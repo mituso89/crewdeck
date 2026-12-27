@@ -48,6 +48,8 @@ describe("eventWords", () => {
       ),
     ).toBe('You chose "Merge"');
     expect(eventWords(event({ type: "noteAcknowledged", cardId: "c" }))).toBe("You acknowledged it");
+    expect(eventWords(event({ type: "cardShared", cardId: "c" }))).toBe("You shared a card as a link");
+    expect(eventWords(event({ type: "cardLinkRemoved", cardId: "c" }))).toBe("You removed the link of a card");
     expect(eventWords(event({ type: "sessionRecorded", sessionId: "s" }))).toBe(
       "Crewmate joined",
     );
@@ -191,6 +193,14 @@ describe("eventWords", () => {
         event({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
       ),
     ).toBe("Reviewed: needs changes");
+    const combined = (kind: TaskEvent["kind"]) => eventWords({ ...event(kind), combinedReview: true });
+    expect(combined({ type: "reviewRequested", sessionId: "s", request })).toBe(
+      "Combined review requested (opus)",
+    );
+    expect(combined({ type: "reviewed", sessionId: "s", review })).toBe("Combined review: looks good");
+    expect(
+      combined({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
+    ).toBe("Combined review: needs changes");
   });
 });
 

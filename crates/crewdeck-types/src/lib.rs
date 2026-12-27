@@ -16,6 +16,7 @@ mod schedule;
 mod secret_names;
 mod session;
 mod settings;
+mod share;
 mod task;
 mod update;
 
@@ -74,6 +75,7 @@ pub use settings::{
     SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
     SetReviewerAgent, SetWorkerLocation, SettingsView,
 };
+pub use share::{CardSharing, SetShareCards, ShareCard, SharePreview, SharedCard};
 pub use task::{Task, TaskState, UnknownVariant};
 pub use update::{UpdateBlock, UpdateStep, UpdateView};
 

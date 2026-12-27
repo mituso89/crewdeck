@@ -107,6 +107,7 @@ Plain output starts with the same task line as `tasks`, then a `review:` line fo
 A pending request newer than a completed review wins, and the completed review follows as `previous review:`.
 A request counts as pending only while its reviewer is active; after that reviewer stops, the output falls back to the latest completed review.
 A completed review also prints its summary and one finding per line.
+The review of several tasks joined into one commit never shows here, because it is not the review of this task alone; see [Landing several tasks together](guide.md#landing-several-tasks-together).
 `--json` prints an object with `task`, `review`, and `reviewRequest` fields.
 
 ### `care <quick|default>`
@@ -288,6 +289,8 @@ Finish those tasks with git by hand.
 When landing would not be a fast-forward because the target branch moved, the merge card offers only `discard` until the crewmate rebases the task branch onto the current target and the assistant posts a fresh card.
 When one task's `land` moves the target branch, crewdeck replaces the open merge cards of other tasks on that branch that can no longer fast-forward with `discard`-only cards, and tells the assistant to have those task branches rebased.
 If such a card cannot be replaced, for example while a rebase is in progress or because a branch that can still fast-forward needs a new review, crewdeck withdraws it and tells the assistant what that task needs before a fresh card.
+When two or more finished tasks can land on the same branch now, crewdeck also posts one card that offers only `land` and lands all of them; `cards --json` lists their ids in `together`.
+See [Landing several tasks together](guide.md#landing-several-tasks-together) in the user guide.
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.

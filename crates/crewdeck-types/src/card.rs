@@ -15,6 +15,8 @@ pub struct Card {
     pub remember_command: Option<String>,
     pub created_at_ms: i64,
     pub resolved_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub together: Vec<TaskId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -35,6 +37,11 @@ impl CardPurpose {
             Self::Permission => "permission",
             Self::Merge => "merge",
         }
+    }
+
+    #[must_use]
+    pub fn can_be_shared(self) -> bool {
+        matches!(self, Self::Decision | Self::Note)
     }
 
     pub fn from_db_str(value: &str) -> Option<Self> {

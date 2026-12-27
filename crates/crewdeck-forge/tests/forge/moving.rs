@@ -1,6 +1,6 @@
 use crewdeck_forge::MoveStep;
 use crewdeck_git::{Claim, TaskWorktree};
-use crewdeck_store::{AttachmentFile, NewMovedTask};
+use crewdeck_store::{AttachmentFile, BatchTask, NewMergeBatch, NewMovedTask};
 use crewdeck_types::{
     InboxMessageBody, InboxRecipient, MovePreview, MoveResult, MoveView, MovedHere, MovedTasks,
     Project, RepoVisibility, SessionState, TaskState, WorkerLocation, moved_here, saved_start,
@@ -1692,4 +1692,59 @@ async fn a_project_without_github_has_no_moved_tasks_and_an_unreachable_one_says
 
     assert!(waiting.tasks.is_empty());
     assert_eq!(waiting.problems.len(), 1);
+}
+
+#[tokio::test]
+async fn a_task_that_moves_takes_its_shared_card_and_its_joined_commit_away() {
+    let fixture = Fixture::new();
+    let (task, _worktree, head) = fixture.moving_task().await;
+    let writer = fixture.store.writer();
+    let other = writer
+        .create_task(task.project_id, "stays here", "brief")
+        .await
+        .unwrap();
+    let repo = Git::new(fixture.repo.clone(), fixture.worktrees.clone());
+    repo.keep_batch(&head).await.unwrap();
+    let joined = |task_id| BatchTask {
+        task_id,
+        branch: Git::branch_name(task_id),
+        head: head.clone(),
+        left_out: None,
+    };
+    writer
+        .open_merge_batch(
+            NewMergeBatch {
+                project_id: task.project_id,
+                base: "main".to_owned(),
+                base_head: head.clone(),
+                head: head.clone(),
+                tasks: vec![joined(other.id), joined(task.id)],
+            },
+            "changed",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let batches = || {
+        git(
+            &fixture.repo,
+            &argv![
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/crewdeck/batches"
+            ],
+        )
+    };
+    assert!(batches().contains(&head), "{}", batches());
+
+    fixture.send(task.id).await;
+
+    let open = fixture
+        .store
+        .reader()
+        .unwrap()
+        .open_merge_batches(task.project_id)
+        .unwrap();
+    assert_eq!(open, []);
+    assert_eq!(batches(), "");
 }

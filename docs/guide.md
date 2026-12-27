@@ -93,7 +93,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) and by [Move](#moving-a-task-to-another-computer).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request), for [sharing a card](#sharing-a-card-as-a-link), and by [Move](#moving-a-task-to-another-computer).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -230,6 +230,8 @@ A task keeps the agent of its first builder for every later builder, even if the
 The `Finish` choice on the row is `Land here` or `Pull request`.
 `Land here` is the default and pushes nothing.
 With `Pull request`, crewdeck pushes each finished task branch to GitHub and opens a pull request; read [Pull request](#pull-request) before you choose it.
+
+`Share cards` is off for every project until you turn it on; see [Sharing a card as a link](#sharing-a-card-as-a-link).
 
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
@@ -541,6 +543,8 @@ Cards you put aside are counted separately.
 `N NEW` means N cards in the deck have not been shown yet, and a small dot marks the arrow that leads to them.
 The count drops as you reach each new card.
 
+In a project where you turned it on, a Share button on decision and note cards makes a link for someone else; see [Sharing a card as a link](#sharing-a-card-as-a-link).
+
 Three small buttons beside the pager switch how the deck is shown:
 
 - The list shows one row per waiting card with its kind, task key, title, task, and time. Click a row to open that card.
@@ -747,6 +751,8 @@ git log --stat <target-branch>..<task-branch>
 git diff <target-branch>...<task-branch>
 ```
 
+A card that lands [several tasks together](#landing-several-tasks-together) names no task branch; use the combined commit shown on it instead.
+
 The usual choices are `Land` and `Discard`.
 In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
 `Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
@@ -756,6 +762,54 @@ The question starts on `Go back`, and number keys do nothing while it is open, s
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
+When several finished tasks fit together, one more merge card can land them in one press; see [Landing several tasks together](#landing-several-tasks-together).
+
+### Sharing a card as a link
+
+You can give a decision or note card to someone else as a link.
+They read the question and its options in a browser.
+They cannot answer it, and comments they write on the page do not come back to crewdeck.
+
+Sharing is off for every project.
+To allow it, open Settings, open the Projects section, and turn on `Share cards` for that project.
+Do this only if the project's cards may leave this computer: a card can hold work content, and the link lives in your own GitHub account.
+
+It needs the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`.
+The project itself does not have to be on GitHub.
+
+1. Press the Share button, the arrow pointing up, at the top right of the card.
+2. Check the text. It is exactly what will be sent, with the name of the GitHub account it goes to.
+3. Press `Create link`. Nothing is sent before that.
+4. Press `Copy link` and send the link to the reader.
+
+**What is sent.**
+crewdeck puts one text file in a secret GitHub gist: the title, the text and the options of the card, and a last line that says it is a copy.
+The description of the gist names crewdeck and the card's internal id.
+Your answer, your note, and later changes are not sent.
+Permission and merge cards have no Share button, because they can show commands and code details.
+Scripts, styles and pictures are removed, and the real address of each web link is written out.
+Your home folder path, passwords inside web addresses, and tokens in well-known formats are replaced with `[removed]`.
+crewdeck cannot recognize other secrets, names or company details, so read the text before you create the link.
+
+**Who can read it.**
+"Secret" means that the gist is not listed or found by search.
+Anyone who has the link can open it without signing in, and GitHub can read it too.
+
+**Removing a link.**
+Press Share on the card again, or find the card under `Shared cards` at the end of Settings > Projects, and press `Remove link`.
+This deletes the gist.
+The page can stay visible for a short time after that.
+It cannot undo what someone already read or copied.
+Turning `Share cards` off, or removing the project from crewdeck, keeps the links that exist, and you can still remove them in that list.
+If you add a removed project again, `Share cards` starts off.
+
+`gh` can be signed in to several accounts and uses one at a time; `gh auth switch` changes it.
+A link can only be removed with the account that made it, so crewdeck tells you when `gh` uses another one.
+While a link is being created, you can close the Share dialog and come back; the dialog and the list then show `Creating link...`.
+If GitHub does not confirm a new link, for example because the network failed, the card stays in the list without an address.
+Remove it there, then share the card again.
+
+Crewmates and the assistant cannot share a card.
 
 ### Card notifications
 
@@ -883,7 +937,7 @@ Click a task on the board, a task in the expanded Tasks dock, or a worker dot ci
 The record shows the task's status, key, and title above five tabs:
 
 - `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks. For a task that moved here or away, it says so.
-- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
+- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. A `Combined review` bar appears when the review of [several tasks together](#landing-several-tasks-together) is recorded on this task. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
@@ -933,6 +987,7 @@ On either agent it never chooses `fable` by itself, also when another model was 
 If only `fable` is left, the review does not run and the task stays open.
 When other models were refused, the reason names them.
 A model that built any part of the task cannot review it, also when a later builder used another model.
+When tasks [land together](#landing-several-tasks-together), the combined work gets a review of its own, and a model that built any of those tasks cannot do it.
 If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
 It does the same for a picked name that is not a Claude model when Claude runs the review.
 If Claude answers a review with the builder's model instead of the one that was asked, crewdeck stops that review, does not count it, and the next one uses automatic selection.
@@ -993,6 +1048,7 @@ See [the CLI guide](cli.md) for the full process model.
 The reviewer receives the task brief, commit log, changed file list, and diff for the exact commit range.
 It also gets the [files you attached](#what-the-crew-gets) that the crewmate got.
 crewdeck also creates a detached checkout of the builder's commit.
+When tasks [land together](#landing-several-tasks-together), the reviewer gets the brief of every joined task, and the commit range and the checkout are those of the combined commit.
 
 The reviewer can read files in that checkout and read the diff file.
 It cannot edit files, commit, push, use shell commands, or use web search or fetch.
@@ -1016,6 +1072,61 @@ Landing also refuses when the target checkout has uncommitted changes to tracked
 After a successful Land, the work is in the target branch on this machine.
 The task worktree and task branch are gone.
 The landed commits are also kept at `refs/crewdeck/kept/<task-id>`.
+
+### Landing several tasks together
+
+Each Land moves the target branch, so the other finished tasks then need a rebase, and under `Default` care a new review.
+To save you that, crewdeck offers one extra card when two or more finished tasks of a `Land here` project can land on the same branch now: `Land these 3 tasks together?`.
+You do not ask for this card, and the assistant does not write it; crewdeck makes it.
+
+The card lists:
+
+- every task that lands, with every one of its commits;
+- the tasks that were left out, with the reason, for example the files where their changes conflict with the tasks above;
+- the combined commit, and the commit of the target branch it was made for.
+
+`See the change` shows the files and the diff of all the tasks together.
+Each task also keeps its own merge card.
+Use that card to land or discard one task alone, and press nothing on the shared card if you do not want it.
+
+**How the tasks are joined.**
+crewdeck adds each task to the target branch with one merge commit, named after the task, such as `Merge CR-4: Add search`.
+The commits of the task stay exactly as they were reviewed.
+crewdeck prepares this in Git's own storage, so no folder changes until you press Land.
+The merge commits carry the name and email from your Git settings and are not signed.
+crewdeck starts with the oldest task and adds each later task that fits.
+If no other task fits with the oldest one, crewdeck leaves the oldest one out and tries again with the rest.
+Your own merge programs (`merge.<name>.driver`) do not run; files that need them are joined as text.
+If the `.gitattributes` file of the target branch says that a file must not be merged as text, for example with `-merge`, two tasks that both change that file conflict.
+
+**The review.**
+Under `Default` care, an independent reviewer first reads the combined work, and the card appears after its report.
+The reviewer's model differs from the model of every builder of these tasks, as far as crewdeck knows those models; see [Review](#review) for cloud builders.
+If the reviewer finds problems, the card still appears and shows them, but Land is not the bright button.
+crewdeck keeps this review in the record of the first task on the card, where it is called `Combined review`.
+The review of that task alone stays in the record as it was, and `crewdeck-cli task` shows only that one.
+If no such model is available, there is no shared card, and each task keeps its own.
+Under `Quick` care, the card appears at once.
+crewdeck runs no tests, and a reviewer cannot run any, so run your tests after you land tasks together.
+
+**What one press does.**
+`Land 3 tasks` lands exactly the commits on the card, all of them or none.
+crewdeck checks the target branch, each task's commit and the review again first.
+If something moved, or the target checkout has uncommitted changes to tracked files, nothing lands and a note says why.
+The same happens when you chose `Discard` for one of these tasks first: the Discard counts, and nothing lands.
+A Discard that you choose after the shared Land changes nothing, because the work already landed.
+Every task then finishes on its own: it gets its own receipt and record, its worktree and branch are removed, and its commits are kept at `refs/crewdeck/kept/<task-id>`.
+
+**When the card changes.**
+crewdeck replaces the card when another task becomes ready, or when a task on it gets a new commit and is offered again.
+It takes the card away when the target branch moves through another Land, or when fewer than two of its tasks can still land together.
+After you press Land, crewdeck leaves the card as it is until it has carried out your answer, unless a task on it finished in the meantime.
+A task that was left out, or that was not ready, needs a rebase after the others land, as after any Land.
+
+This needs Git 2.41 or newer.
+With an older Git, there is no shared card and everything else works as before.
+Tasks that finish through a pull request are never on a shared card.
+While a task on the card [moves to another computer](#moving-a-task-to-another-computer), you cannot land the card; once the task has moved, crewdeck takes the card away and offers a new one for the others when another task is ready.
 
 ### Discard
 
@@ -1225,7 +1336,7 @@ These checks know common names and formats only, so read the preview yourself.
 
 - no crewmate has started on the task yet, or the task is finished
 - the task already has a pull request
-- you answered its merge card and crewdeck is still carrying out the answer
+- you answered its merge card, or a card that lands it together with other tasks, and crewdeck is still carrying out the answer
 - the crewmate runs in Devin's cloud, which does not depend on this computer
 - the target branch is not on `origin`, or `origin` misses commits that the task started from
 - your GitHub account may not push to the repository
@@ -1694,6 +1805,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Tasks move between computers through github.com only.
 - Moving a task has been tested with scripted agents and a local Git server, not on github.com itself, and not by hand on macOS or Windows.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
+- Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
+- Sharing a card was tried by hand on Linux against GitHub itself; on macOS and Windows only the automated tests ran.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
@@ -1706,6 +1819,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
+- Landing several tasks together works only for `Land here` projects, needs Git 2.41 or newer, and does not run your tests on the combined work.
+- The reviewer of tasks that land together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.

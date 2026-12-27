@@ -6,6 +6,7 @@ mod merge_change;
 mod moving;
 mod notices;
 mod secrets;
+mod sharing;
 mod updates;
 mod window;
 
@@ -18,7 +19,9 @@ use crewdeck_acp::{
     AgentProfile, AgentRuntime, CheckRequest, DevinAuthStatus, Error as AcpError, LaunchResolution,
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
-use crewdeck_core::{AgentProfiles, DataDirLock, TaskMover, command_error, read};
+use crewdeck_core::{
+    AgentProfiles, DataDirLock, Forge, TaskMover, command_error, open_forge, read,
+};
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AllowAndRemember,
@@ -45,6 +48,7 @@ pub use notices::{
     WslNotices, inside_wsl, notices_for, system_notices,
 };
 pub use secrets::{MemorySecretStore, OsSecretStore, SecretError, SecretStore};
+pub use sharing::{card_sharing, remove_card_link, set_share_cards, share_card};
 pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
 
 const AGENT_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
@@ -53,6 +57,7 @@ const DEVIN_NOT_SIGNED_IN_DETAIL: &str = "Devin is not signed in.";
 
 pub struct AppState {
     pub store: Arc<Store>,
+    pub forge: Forge,
     pub secrets: Arc<dyn SecretStore>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub check_root: PathBuf,
@@ -84,6 +89,7 @@ impl AppState {
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
+            forge: open_forge(Arc::clone(&store), &check_root),
             store,
             secrets,
             agent_profiles,
@@ -184,11 +190,13 @@ pub async fn delete_schedule(
 }
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
-    let (stored, projects, remembered_commands) = read(&state.store, |reader| {
+    let creating_link = state.forge.creating_link();
+    let (stored, projects, remembered_commands, shared_cards) = read(&state.store, |reader| {
         Ok((
             reader.settings()?,
             reader.projects()?,
             reader.remembered_commands()?,
+            reader.shared_cards()?,
         ))
     })
     .await?;
@@ -208,6 +216,8 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         projects,
         remembered_commands,
+        shared_cards,
+        creating_link,
         crew_models: crewdeck_core::crew_models(),
         assistant_agent: stored.assistant_agent,
         reviewer_agent: stored.reviewer_agent,
@@ -1449,6 +1459,11 @@ pub fn run() -> Result<(), StartupError> {
             merge_change::merge_review_command,
             merge_change::merge_files_command,
             merge_change::merge_file_diff_command,
+            sharing::set_share_cards_command,
+            sharing::card_sharing_command,
+            sharing::creating_link_command,
+            sharing::share_card_command,
+            sharing::remove_card_link_command,
             settings_command,
             set_app_switch_command,
             set_assistant_agent_command,

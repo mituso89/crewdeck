@@ -42,15 +42,15 @@ const rows: SettingRowSpec[] = [
 
 describe("setting row specs", () => {
   it("includes project rows and the key row only when a legacy key is present", () => {
-    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, claudeBuilderModel: null, workerLocation: "local" as const, finishMode: "land" as const, crewAgent: "devin" as const, createdAtMs: 1 };
+    const project = { id: "p1", name: "crewdeck", repoPath: "/repos/crewdeck", care: "default" as const, reviewerModel: null, claudeBuilderModel: null, workerLocation: "local" as const, finishMode: "land" as const, shareCards: false, crewAgent: "devin" as const, createdAtMs: 1 };
     const input = { projects: [project], statuses: null, checking: false, assistantAgent: null };
-    const ids = settingRowSpecs({ ...input, anthropicKey: "saved" }).map((row) => row.id);
+    const ids = settingRowSpecs({ sharedCards: [], ...input, anthropicKey: "saved" }).map((row) => row.id);
     expect(ids).toContain("project-p1");
     expect(ids).toContain("agent-devin");
     expect(ids).toContain("agent-claude");
     expect(ids).toContain("agent-codex");
     expect(ids).toContain("anthropic-key");
-    expect(settingRowSpecs({ ...input, anthropicKey: null }).map((row) => row.id)).not.toContain(
+    expect(settingRowSpecs({ sharedCards: [], ...input, anthropicKey: null }).map((row) => row.id)).not.toContain(
       "anthropic-key",
     );
   });

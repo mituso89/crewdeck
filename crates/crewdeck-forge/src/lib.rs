@@ -2,9 +2,11 @@ mod card;
 mod ending;
 mod error;
 mod gh;
+mod markdown;
 mod moving;
 mod pr;
 mod process;
+mod share;
 mod text;
 
 use std::collections::HashMap;
@@ -19,7 +21,7 @@ use crewdeck_types::{
     Card, CardId, Project, Task, TaskEvent, TaskEventKind, TaskId, crash_point, unsettled_move,
     unsettled_pull_request_merge,
 };
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
 use ending::{Ended, Standing, TaskWork};
@@ -62,6 +64,8 @@ pub struct Forge {
     worktrees_dir: PathBuf,
     gh: gh::Gh,
     read_delay: Duration,
+    sharing: Arc<Mutex<()>>,
+    creating: Arc<watch::Sender<Option<CardId>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +108,8 @@ impl Forge {
             gh: gh::Gh::new(worktrees_dir.clone()),
             worktrees_dir,
             read_delay: READ_DELAY,
+            sharing: Arc::default(),
+            creating: Arc::new(watch::Sender::new(None)),
         }
     }
 
@@ -111,6 +117,17 @@ impl Forge {
     pub fn with_gh_search_path(mut self, search_path: impl Into<OsString>) -> Self {
         self.gh.search_path = Some(search_path.into());
         self
+    }
+
+    #[must_use]
+    pub async fn with_found_gh(self, lookup: impl Future<Output = Option<OsString>>) -> Self {
+        if self.gh.search_path.is_some() {
+            return self;
+        }
+        match lookup.await {
+            Some(search_path) => self.with_gh_search_path(search_path),
+            None => self,
+        }
     }
 
     #[must_use]

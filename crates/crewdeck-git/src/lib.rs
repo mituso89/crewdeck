@@ -1,3 +1,4 @@
+mod batch;
 mod change;
 mod checked;
 mod error;
@@ -20,6 +21,7 @@ use filters::{WorkIn, in_task_folder};
 use process::{Place, argv};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+pub use batch::{Combined, Commit, JoinOutcome, Joining};
 pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use checked::{end_checked_calls, remove_unused_settings};
 pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};

@@ -205,6 +205,11 @@ impl Forge {
                 (!gone).then(|| error.to_string())
             }
         };
+        let project_id = state.project.id;
+        let mut shared = self
+            .read_store(move |reader| reader.open_merge_batches(project_id))
+            .await?;
+        shared.retain(|batch| batch.joins(task_id));
         let body = moved_receipt(&repo, &kept_ref, left_behind.as_deref());
         let task = self
             .store
@@ -217,6 +222,11 @@ impl Forge {
                 body,
             )
             .await?;
+        for batch in shared {
+            if let Err(error) = git.release_batch(&batch.head).await {
+                tracing::warn!(%error, batch_id = %batch.id, "the ref of a merge batch with a moved task could not be removed");
+            }
+        }
         Ok(MoveResult::Moved {
             task: Box::new(task),
         })

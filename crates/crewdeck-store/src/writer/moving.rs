@@ -4,7 +4,7 @@ use crewdeck_types::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
-use super::{insert_task_in_tx, required, settle_task_in_tx, transition_task_in_tx};
+use super::{batches, insert_task_in_tx, required, settle_task_in_tx, transition_task_in_tx};
 use crate::{AttachmentFile, Error, Reader, Result, Writer, attachments, queries};
 
 const MOVED_REASON: &str = "the user moved it to another computer";
@@ -17,8 +17,8 @@ pub struct NewMovedTask {
     pub files: Vec<AttachmentFile>,
 }
 
-pub(super) fn refuse_while_moving(conn: &Connection, task_id: TaskId) -> Result<()> {
-    let latest = conn
+fn latest_step(conn: &Connection, task_id: TaskId) -> Result<Option<String>> {
+    Ok(conn
         .query_row(
             "SELECT json_extract(body, '$.type') FROM task_events
              WHERE task_id = ?1
@@ -27,8 +27,19 @@ pub(super) fn refuse_while_moving(conn: &Connection, task_id: TaskId) -> Result<
             [task_id.to_string()],
             |row| row.get::<_, String>(0),
         )
-        .optional()?;
-    if latest.as_deref() == Some("moveStarted") {
+        .optional()?)
+}
+
+pub(super) fn is_leaving(conn: &Connection, task_id: TaskId) -> Result<bool> {
+    let latest = latest_step(conn, task_id)?;
+    Ok(matches!(
+        latest.as_deref(),
+        Some("moveStarted" | "movedAway")
+    ))
+}
+
+pub(super) fn refuse_while_moving(conn: &Connection, task_id: TaskId) -> Result<()> {
+    if latest_step(conn, task_id)?.as_deref() == Some("moveStarted") {
         return Err(Error::TaskMoving(task_id));
     }
     Ok(())
@@ -61,6 +72,9 @@ fn merge_answer_is_pending(tx: &Transaction<'_>, events: &[TaskEvent]) -> Result
     };
     let mut replaced = false;
     for event in events.iter().rev() {
+        if !replaced && matches!(event.kind, TaskEventKind::LocalMerged { .. }) {
+            return Ok(true);
+        }
         let TaskEventKind::LocalMergeCardPosted { card_id, .. } = &event.kind else {
             continue;
         };
@@ -115,7 +129,9 @@ impl Writer {
                     task.state
                 )));
             }
-            if merge_answer_is_pending(tx, &queries::events(tx, task_id)?)? {
+            if merge_answer_is_pending(tx, &queries::events(tx, task_id)?)?
+                || batches::is_landing_together(tx, &task)?
+            {
                 return Err(Error::Invalid(
                     "the answer to its merge card is still being carried out; try again in a moment"
                         .to_owned(),
@@ -157,6 +173,7 @@ impl Writer {
                     now,
                     TaskEventKind::MovedAway { repo, kept_ref },
                 )?;
+                batches::close_batches_of(tx, &task, now)?;
                 if is_finished(task.state) {
                     return Ok(task);
                 }

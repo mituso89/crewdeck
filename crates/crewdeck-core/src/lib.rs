@@ -1,5 +1,6 @@
 mod merge_change;
 mod moving;
+mod sharing;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
@@ -17,6 +18,7 @@ pub use crewdeck_assistant::AssistantEvent;
 use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
+pub use crewdeck_forge::Forge;
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
@@ -29,6 +31,7 @@ use crewdeck_types::{
 };
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
+pub use sharing::{card_sharing, open_forge, remove_card_link, share_card};
 use tokio::sync::{broadcast, watch};
 
 pub const APP_IDENTIFIER: &str = "io.github.mituso89.crewdeck";

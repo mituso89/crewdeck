@@ -49,7 +49,7 @@ const task: Task = {
 
 const snap: Snapshot = {
   lastSeq: 1,
-  projects: [{ id: "project-1", name: "demo", repoPath: "/repo", care: "default", workerLocation: "local", finishMode: "land", crewAgent: "claude", createdAtMs: 0 }],
+  projects: [{ id: "project-1", name: "demo", repoPath: "/repo", care: "default", workerLocation: "local", finishMode: "land", shareCards: false, crewAgent: "claude", createdAtMs: 0 }],
   tasks: [task],
   taskKeys: [{ taskId: "task-1", key: "DE-4" }],
   openCards: [],

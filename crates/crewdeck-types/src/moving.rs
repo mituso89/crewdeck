@@ -171,6 +171,7 @@ mod tests {
             .into_iter()
             .zip(1..)
             .map(|(kind, seq)| TaskEvent {
+                combined_review: false,
                 seq,
                 task_id: None,
                 at_ms: 0,

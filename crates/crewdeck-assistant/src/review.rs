@@ -26,6 +26,14 @@ pub(crate) struct ReviewGate<'a, C: AgentRuntime> {
     model_identities: &'a SessionModels,
 }
 
+pub(crate) struct ReviewSubject<'a> {
+    pub(crate) task: &'a Task,
+    pub(crate) git: &'a Git,
+    pub(crate) dir: &'a Path,
+    pub(crate) base: &'a str,
+    pub(crate) head: &'a str,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GateOutcome {
     Pass,
@@ -110,8 +118,32 @@ where
         if inspection.ahead_of_base == 0 {
             return Ok(GateOutcome::Pass);
         }
-        let head = inspection.head;
-        if verified_review_at(self.events, self.sessions, self.model_identities, &head).is_some() {
+        self.review_of(
+            ReviewSubject {
+                task,
+                git: &git,
+                dir: &worktree.path,
+                base: &inspection.base_head,
+                head: &inspection.head,
+            },
+            |request, material| reviewer_brief(task, request, material),
+        )
+        .await
+    }
+
+    pub(crate) async fn review_of(
+        &self,
+        subject: ReviewSubject<'_>,
+        brief: impl Fn(&ReviewRequest, &ReviewMaterial) -> String,
+    ) -> Result<GateOutcome, AssistantToolError> {
+        let ReviewSubject {
+            task,
+            git,
+            dir,
+            base,
+            head,
+        } = subject;
+        if verified_review_at(self.events, self.sessions, self.model_identities, head).is_some() {
             return Ok(GateOutcome::Pass);
         }
         if let Some((session_id, request)) = latest_review_request(self.events)
@@ -130,7 +162,8 @@ where
             })));
         }
         for session in self.sessions.iter().filter(|session| {
-            session.role == SessionRole::Reviewer
+            session.task_id == task.id
+                && session.role == SessionRole::Reviewer
                 && matches!(session.state, SessionState::Active | SessionState::Dead)
         }) {
             if let Err(error) = self.crew.close(session.id).await {
@@ -154,7 +187,7 @@ where
             .filter(|model| !model.is_empty());
         let is_builder =
             |model: &str| built_with_model(self.sessions, self.model_identities, model);
-        let failed = self.failed_reviewers(reviewer_agent, &head);
+        let failed = self.failed_reviewers(reviewer_agent, head);
         let mut advertised = Vec::new();
         if configured.is_none() || reviewer_agent == AgentKind::Claude {
             advertised = self.advertised_models(reviewer_agent).await?;
@@ -210,29 +243,24 @@ where
         while index < candidates.len() {
             let reviewer_model = candidates[index].clone();
             let request = ReviewRequest {
-                head: head.clone(),
-                base: inspection.base_head.clone(),
+                head: head.to_owned(),
+                base: base.to_owned(),
                 builder_model: builder_model.map(str::to_owned),
                 asked_model: Some(reviewer_model.clone()),
                 reviewer_model,
             };
             let reviewer_session_id = AgentSessionId::new();
-            let (material, diff_guard) = owned_review_material(
-                &git,
-                &worktree.path,
-                &inspection.base_head,
-                &head,
-                &reviewer_session_id.to_string(),
-            )
-            .await
-            .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?;
+            let (material, diff_guard) =
+                owned_review_material(git, dir, base, head, &reviewer_session_id.to_string())
+                    .await
+                    .map_err(|error| AssistantToolError::Refused(error_chain(&error)))?;
             let session = match self
                 .crew
                 .spawn_reviewer(ReviewSpawn {
                     session_id: reviewer_session_id,
                     task_id: task.id,
                     reviewer_agent,
-                    prompt: reviewer_brief(task, &request, &material),
+                    prompt: brief(&request, &material),
                     request: request.clone(),
                     diff_guard,
                 })
