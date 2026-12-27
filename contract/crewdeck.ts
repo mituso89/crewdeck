@@ -101,6 +101,10 @@ export type CardShape =
   | { kind: "decision"; options: DecisionOption[]; answer?: string | null; expiredAtMs?: number | null }
   | { kind: "note" };
 
+export type CardSharing =
+  | { kind: "preview"; preview: SharePreview }
+  | { kind: "shared"; shared: SharedCard };
+
 export type CareLevel = "quick" | "default";
 
 export interface ClipboardPicture {
@@ -280,6 +284,7 @@ export interface Project {
   claudeBuilderModel?: string | null;
   crewAgent: AgentKind;
   finishMode: FinishMode;
+  shareCards: boolean;
   createdAtMs: number;
 }
 
@@ -409,6 +414,11 @@ export interface SetSchedulePaused {
   paused: boolean;
 }
 
+export interface SetShareCards {
+  projectId: ProjectId;
+  on: boolean;
+}
+
 export interface SetWorkerLocation {
   projectId: ProjectId;
   workerLocation: WorkerLocation;
@@ -418,6 +428,8 @@ export interface SettingsView {
   anthropicKey?: KeyState | null;
   projects: Project[];
   rememberedCommands: RememberedCommand[];
+  sharedCards: SharedCard[];
+  creatingLink?: CardId | null;
   crewModels: AgentModel[];
   assistantAgent?: AgentKind | null;
   reviewerAgent?: AgentKind | null;
@@ -425,6 +437,27 @@ export interface SettingsView {
   stayAwake: boolean;
   notificationProblem?: NotificationProblem | null;
   insideWsl: boolean;
+}
+
+export interface ShareCard {
+  cardId: CardId;
+  preview: SharePreview;
+}
+
+export interface SharePreview {
+  account: string;
+  fileName: string;
+  description: string;
+  text: string;
+}
+
+export interface SharedCard {
+  cardId: CardId;
+  title: string;
+  projectName: string;
+  account: string;
+  url?: string | null;
+  sharedAtMs: number;
 }
 
 export interface Snapshot {
@@ -482,6 +515,8 @@ export type TaskEventKind =
   | { type: "decisionAnswered"; cardId: CardId; optionId: string; label: string; note?: string | null }
   | { type: "noteAcknowledged"; cardId: CardId }
   | { type: "decisionExpired"; cardId: CardId; reason: string }
+  | { type: "cardShared"; cardId: CardId }
+  | { type: "cardLinkRemoved"; cardId: CardId }
   | { type: "pullRequestOpened"; url: string; head: string; number: number; branch: string }
   | { type: "pullRequestMergeCardPosted"; cardId: CardId; url: string; head: string; base?: string | null; baseHead?: string | null; checks?: string[] | null; taskHead?: string | null; ended?: PullRequestEnd | null; need?: PullRequestNeed | null }
   | { type: "pullRequestMergeSent"; cardId: CardId; url: string; head: string }

@@ -6,15 +6,15 @@ use std::process::ExitCode;
 
 use crewdeck_types::{
     AddDirection, AddProject, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
-    AllowAndRemember, AnswerCard, AttachmentContent, Card, ClipboardPicture, CommandError,
-    Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage, KeyBinding,
-    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, NotificationsChanged,
-    PictureSupport, Project, ProjectCommand, RememberedCommand, RemoveProject, Schedule,
-    SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings, SetProjectAgent,
-    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
-    SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, StartupView, SteerTask,
-    StoreChanged, SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer,
-    UpdateDirection, UpdateView,
+    AllowAndRemember, AnswerCard, AttachmentContent, Card, CardSharing, ClipboardPicture,
+    CommandError, Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, InboxMessage,
+    KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview,
+    NotificationsChanged, PictureSupport, Project, ProjectCommand, RememberedCommand,
+    RemoveProject, Schedule, SetAppSwitch, SetAssistantAgent, SetFinishMode, SetKeyBindings,
+    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation, SettingsView, ShareCard,
+    Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
+    TaskStartedAgain, Timer, UpdateDirection, UpdateView,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -140,6 +140,9 @@ fn schema_document() -> Value {
     generator.subschema_for::<MergeFileRequest>();
     generator.subschema_for::<MergeFileDiff>();
     generator.subschema_for::<UpdateView>();
+    generator.subschema_for::<CardSharing>();
+    generator.subschema_for::<ShareCard>();
+    generator.subschema_for::<SetShareCards>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

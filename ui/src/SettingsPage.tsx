@@ -8,6 +8,7 @@ import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { UpdatesRow } from "./SettingsUpdates";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
+import { SharedCardRow } from "./SettingsSharedCards";
 import { checkAgents, errorText } from "./ipc";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
@@ -71,6 +72,10 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     changeProjectAgent,
     changeWorkerLocation,
     changeFinishMode,
+    changeShareCards,
+    removingLink,
+    linkError,
+    removeLink,
     addProjectPath,
     pickProjectFolder,
     confirmRemoveProject,
@@ -141,6 +146,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     () => [
       ...settingRowSpecs({
         projects: view?.projects ?? [],
+        sharedCards: view?.sharedCards ?? [],
         anthropicKey: view?.anthropicKey ?? null,
         statuses,
         checking,
@@ -181,6 +187,15 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     onReviewerModelChange: changeReviewerModel,
     onBuilderModelChange: changeBuilderModel,
     onFinishModeChange: changeFinishMode,
+    onShareCardsChange: changeShareCards,
+  };
+
+  const shared = {
+    cards: view?.sharedCards ?? [],
+    creating: view?.creatingLink ?? null,
+    removing: removingLink,
+    error: linkError,
+    onRemove: removeLink,
   };
 
   const remembered = {
@@ -269,6 +284,10 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
           {...projectRowProps}
         />
       ) : null;
+    }
+    if (id.startsWith("shared-")) {
+      const card = shared.cards.find((candidate) => `shared-${candidate.cardId}` === id);
+      return card ? <SharedCardRow key={id} card={card} {...shared} /> : null;
     }
     if (id.startsWith("agent-")) {
       const agent = id.slice("agent-".length) as AgentKind;
@@ -360,6 +379,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
                   removeState={removeState}
                   review={review}
                   remembered={remembered}
+                  shared={shared}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}
                   statuses={statuses}

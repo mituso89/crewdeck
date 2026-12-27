@@ -9,6 +9,7 @@ publish.workspace = true
 base64.workspace = true
 crewdeck-acp.workspace = true
 crewdeck-crew.workspace = true
+crewdeck-forge.workspace = true
 crewdeck-git.workspace = true
 crewdeck-inbox.workspace = true
 crewdeck-assistant.workspace = true

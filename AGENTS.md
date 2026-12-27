@@ -57,8 +57,11 @@ Stop any process started for a check by its own PID, never by a name pattern.
 - Every task change appends a `TaskEvent` in the same transaction. `task_events` is append-only.
 - Task and session state changes must pass `TaskState::can_transition_to` and `SessionState::can_transition_to`.
 - Migrations are forward-only: add `crates/crewdeck-store/migrations/NNNN_name.sql` and list it in `MIGRATIONS`. Never edit a shipped migration.
+- The database version is the position in `MIGRATIONS`, not the file number: always append a new step after the last step on main, in merge order, whatever its file number.
+  When a branch is brought up to main before it merges, its step goes after every step that landed first, and its file is renamed to the next number then.
 - Reads use `Store::reader()` connections; they are blocking, so call them off the async runtime in async code.
 - Card bodies are untrusted agent HTML: store and pass them as text, never parse or render them outside a sandboxed frame.
+  The only exception: `crewdeck-forge` may parse a card body, and only to make the plain-text copy for sharing.
 
 ## Code style
 

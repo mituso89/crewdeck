@@ -45,6 +45,10 @@ export function eventWords(event: TaskEvent): string {
       return "You acknowledged it";
     case "decisionExpired":
       return "Card expired";
+    case "cardShared":
+      return "You shared a card as a link";
+    case "cardLinkRemoved":
+      return "You removed the link of a card";
     case "pullRequestOpened":
       return "Pull request opened";
     case "pullRequestMergeCardPosted":

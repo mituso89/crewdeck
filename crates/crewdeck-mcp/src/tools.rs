@@ -215,6 +215,7 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
         StoreError::ProjectAlreadyAdded(_) => "project already added",
         StoreError::Corrupt(_) => "corrupt",
         StoreError::Spawn(_) => "spawn",
+        StoreError::Share(_) => "share refused",
         StoreError::Closed => "closed",
     }
 }

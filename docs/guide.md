@@ -93,7 +93,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) and for [sharing a card](#sharing-a-card-as-a-link).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -230,6 +230,8 @@ A task keeps the agent of its first builder for every later builder, even if the
 The `Finish` choice on the row is `Land here` or `Pull request`.
 `Land here` is the default and pushes nothing.
 With `Pull request`, crewdeck pushes each finished task branch to GitHub and opens a pull request; read [Pull request](#pull-request) before you choose it.
+
+`Share cards` is off for every project until you turn it on; see [Sharing a card as a link](#sharing-a-card-as-a-link).
 
 Removing a project only removes it from crewdeck.
 It never deletes the folder or any files.
@@ -540,6 +542,8 @@ Cards you put aside are counted separately.
 `N NEW` means N cards in the deck have not been shown yet, and a small dot marks the arrow that leads to them.
 The count drops as you reach each new card.
 
+In a project where you turned it on, a Share button on decision and note cards makes a link for someone else; see [Sharing a card as a link](#sharing-a-card-as-a-link).
+
 Three small buttons beside the pager switch how the deck is shown:
 
 - The list shows one row per waiting card with its kind, task key, title, task, and time. Click a row to open that card.
@@ -758,6 +762,53 @@ The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
 When several finished tasks fit together, one more merge card can land them in one press; see [Landing several tasks together](#landing-several-tasks-together).
+
+### Sharing a card as a link
+
+You can give a decision or note card to someone else as a link.
+They read the question and its options in a browser.
+They cannot answer it, and comments they write on the page do not come back to crewdeck.
+
+Sharing is off for every project.
+To allow it, open Settings, open the Projects section, and turn on `Share cards` for that project.
+Do this only if the project's cards may leave this computer: a card can hold work content, and the link lives in your own GitHub account.
+
+It needs the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`.
+The project itself does not have to be on GitHub.
+
+1. Press the Share button, the arrow pointing up, at the top right of the card.
+2. Check the text. It is exactly what will be sent, with the name of the GitHub account it goes to.
+3. Press `Create link`. Nothing is sent before that.
+4. Press `Copy link` and send the link to the reader.
+
+**What is sent.**
+crewdeck puts one text file in a secret GitHub gist: the title, the text and the options of the card, and a last line that says it is a copy.
+The description of the gist names crewdeck and the card's internal id.
+Your answer, your note, and later changes are not sent.
+Permission and merge cards have no Share button, because they can show commands and code details.
+Scripts, styles and pictures are removed, and the real address of each web link is written out.
+Your home folder path, passwords inside web addresses, and tokens in well-known formats are replaced with `[removed]`.
+crewdeck cannot recognize other secrets, names or company details, so read the text before you create the link.
+
+**Who can read it.**
+"Secret" means that the gist is not listed or found by search.
+Anyone who has the link can open it without signing in, and GitHub can read it too.
+
+**Removing a link.**
+Press Share on the card again, or find the card under `Shared cards` at the end of Settings > Projects, and press `Remove link`.
+This deletes the gist.
+The page can stay visible for a short time after that.
+It cannot undo what someone already read or copied.
+Turning `Share cards` off, or removing the project from crewdeck, keeps the links that exist, and you can still remove them in that list.
+If you add a removed project again, `Share cards` starts off.
+
+`gh` can be signed in to several accounts and uses one at a time; `gh auth switch` changes it.
+A link can only be removed with the account that made it, so crewdeck tells you when `gh` uses another one.
+While a link is being created, you can close the Share dialog and come back; the dialog and the list then show `Creating link...`.
+If GitHub does not confirm a new link, for example because the network failed, the card stays in the list without an address.
+Remove it there, then share the card again.
+
+Crewmates and the assistant cannot share a card.
 
 ### Card notifications
 
@@ -1644,6 +1695,8 @@ A second `crewdeck-cli run` exits with an already-running error.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
 - If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
   Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
+- Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
+- Sharing a card was tried by hand on Linux against GitHub itself; on macOS and Windows only the automated tests ran.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
