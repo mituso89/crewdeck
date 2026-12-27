@@ -26,12 +26,21 @@ pub(crate) fn pull_request_title(task_title: &str) -> String {
 }
 
 fn title_without(task_title: &str, homes: &[String]) -> String {
-    let title = shorten(&without_private_words(task_title, homes), TITLE_LIMIT);
+    let title = short_line_without(task_title, homes);
     if title.is_empty() {
         "Task from crewdeck".to_owned()
     } else {
         title
     }
+}
+
+#[must_use]
+pub fn short_public_line(text: &str) -> String {
+    short_line_without(text, &home_folders())
+}
+
+fn short_line_without(text: &str, homes: &[String]) -> String {
+    shorten(&without_private_words(text, homes), TITLE_LIMIT)
 }
 
 pub(crate) fn pull_request_body(task_key: &str, commits: usize, files: usize) -> String {
@@ -180,7 +189,7 @@ pub(crate) fn shorten(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        command_message, pull_request_body, pull_request_title, title_without,
+        command_message, pull_request_body, pull_request_title, short_public_line, title_without,
         without_private_parts, without_private_text,
     };
 
@@ -248,6 +257,16 @@ mod tests {
         );
         assert_eq!(pull_request_title(" \n "), "Task from crewdeck");
         assert_eq!(pull_request_title(&"a ".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn a_public_line_is_short_and_has_no_private_words() {
+        assert_eq!(
+            short_public_line("Use\n ghp_abcdefghijklmnopqrstuvwxyz0123456789  now"),
+            "Use [removed] now"
+        );
+        assert_eq!(short_public_line(&"a ".repeat(200)).chars().count(), 120);
+        assert_eq!(short_public_line(" \n "), "");
     }
 
     #[test]
