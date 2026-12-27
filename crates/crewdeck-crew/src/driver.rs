@@ -296,6 +296,8 @@ pub(crate) fn emit(sender: &broadcast::Sender<CrewEvent>, event: CrewEvent) {
     }
 }
 
+const AGENT_EXITED: &str = "the agent process exited";
+
 pub(crate) async fn run_driver<S>(parts: DriverParts<S>) -> Vec<InboxMessageId>
 where
     S: AgentSession + Clone + 'static,
@@ -367,7 +369,7 @@ where
             _ = &mut death => {
                 let stopping = context.stop.load(Ordering::SeqCst);
                 if !stopping {
-                    mark_dead(&context, "the agent process exited".to_owned()).await;
+                    mark_dead(&context, AGENT_EXITED.to_owned()).await;
                 }
                 break stopping;
             }
@@ -618,9 +620,11 @@ where
             return flow;
         }
         Err(AcpError::Closed) => {
-            if context.stop.load(Ordering::SeqCst) {
-                interrupted.push(completion.message_id);
+            if !context.stop.load(Ordering::SeqCst) {
+                mark_dead(context, AGENT_EXITED.to_owned()).await;
+                return ControlFlow::Break(false);
             }
+            interrupted.push(completion.message_id);
         }
         Err(error @ AcpError::SignInRequired { .. }) => {
             end_session(context, format!("sign-in required: {error}")).await;
@@ -1478,6 +1482,31 @@ mod tests {
             .expect("the driver handled the ended prompt")
             .expect("crew event");
 
+        assert_eq!(session.prompts.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.message().delivery_attempts, 1);
+        fixture.supervisor.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_dies_during_a_turn_uses_one_attempt_only() {
+        let session = FakeSession::new(false);
+        let fixture = Fixture::with_waiting_prompt(&session, 0).await;
+        let mut crew_events = fixture.supervisor.subscribe();
+
+        session.connection_closed.send_replace(true);
+        let reason = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let CrewEvent::SessionDied { reason, .. } =
+                    crew_events.recv().await.expect("crew event")
+                {
+                    return reason;
+                }
+            }
+        })
+        .await
+        .expect("the driver noticed the death");
+
+        assert_eq!(reason, "the agent process exited");
         assert_eq!(session.prompts.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.message().delivery_attempts, 1);
         fixture.supervisor.shutdown().await;
