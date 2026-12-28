@@ -283,12 +283,10 @@ where
                     review_html.as_deref(),
                 ),
                 merge_card_shape(rebase_needed),
-                LocalMergeCardDetails {
-                    branch: inspection.branch.clone(),
-                    base: inspection.base.clone(),
-                    base_head: inspection.base_head.clone(),
-                    head: inspection.head.clone(),
-                },
+                LocalMergeCardDetails::new(
+                    inspection.branch.clone(),
+                    inspection.change(state.project.id),
+                ),
                 assistant_action,
             )
             .await
@@ -668,12 +666,10 @@ where
                     review_html.as_deref(),
                 ),
                 merge_card_shape(rebase_needed),
-                LocalMergeCardDetails {
-                    branch: inspection.branch.clone(),
-                    base: inspection.base.clone(),
-                    base_head: inspection.base_head.clone(),
-                    head: inspection.head.clone(),
-                },
+                LocalMergeCardDetails::new(
+                    inspection.branch.clone(),
+                    inspection.change(state.project.id),
+                ),
                 TARGET_MOVED_REASON,
             )
             .await

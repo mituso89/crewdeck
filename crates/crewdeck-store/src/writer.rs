@@ -9,11 +9,11 @@ use std::thread;
 
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Attachment, AttachmentId, Card, CardId, CardPurpose,
-    CardShape, CareLevel, Clock, DecisionOption, FiredTimer, InboxMessage, InboxMessageBody,
-    InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project, ProjectId,
-    PullRequestEnd, PullRequestNeed, Review, ReviewFinding, ReviewRequest, ReviewVerdict,
-    SavedStart, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, Timer, TimerId, check_rememberable,
+    CardShape, CareLevel, Clock, CommitIntoTarget, DecisionOption, FiredTimer, InboxMessage,
+    InboxMessageBody, InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project,
+    ProjectId, PullRequestEnd, PullRequestNeed, Review, ReviewFinding, ReviewRequest,
+    ReviewVerdict, SavedStart, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId, check_rememberable,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -75,6 +75,18 @@ pub struct LocalMergeCardDetails {
     pub base: String,
     pub base_head: String,
     pub head: String,
+}
+
+impl LocalMergeCardDetails {
+    #[must_use]
+    pub fn new(branch: String, change: CommitIntoTarget) -> Self {
+        Self {
+            branch,
+            base: change.base,
+            base_head: change.base_head,
+            head: change.head,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

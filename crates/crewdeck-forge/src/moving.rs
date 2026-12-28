@@ -223,7 +223,7 @@ impl Forge {
             )
             .await?;
         for batch in shared {
-            if let Err(error) = git.release_batch(&batch.head).await {
+            if let Err(error) = git.release_batch(&batch.change.head).await {
                 tracing::warn!(%error, batch_id = %batch.id, "the ref of a merge batch with a moved task could not be removed");
             }
         }

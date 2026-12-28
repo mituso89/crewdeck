@@ -8,9 +8,9 @@ use crewdeck_store::{
     BatchTask, LocalMergeCardDetails, NewAgentSession, NewMergeBatch, PullRequestCardDetails, Store,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardId, CardShape, DecisionOption, DiffLineKind, FileChange,
-    MergeFileRequest, MergeFiles, PullRequestEnd, ReviewFinding, ReviewRequest, ReviewVerdict,
-    SessionRole, SessionState, TaskId, TaskState, WorkerLocation,
+    AgentKind, AgentSessionId, Card, CardId, CardShape, CommitIntoTarget, DecisionOption,
+    DiffLineKind, FileChange, MergeFileRequest, MergeFiles, PullRequestEnd, ReviewFinding,
+    ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskId, TaskState, WorkerLocation,
 };
 
 struct Fixture {
@@ -512,10 +512,12 @@ async fn a_shared_card_shows_the_combined_change_and_the_review_of_it() {
         .id;
     let findings = vec![finding(Some(3), "the two tasks disagree")];
     let new = NewMergeBatch {
-        project_id,
-        base: "main".to_owned(),
-        base_head: base,
-        head: combined.clone(),
+        change: CommitIntoTarget {
+            project_id,
+            base: "main".to_owned(),
+            base_head: base,
+            head: combined.clone(),
+        },
         tasks: [first, second]
             .map(|task_id| BatchTask {
                 task_id,

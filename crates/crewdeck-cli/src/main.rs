@@ -1,4 +1,5 @@
 mod moving;
+mod service_keys;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -18,7 +19,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
-use crewdeck_core::{AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock, TaskMover};
+use crewdeck_core::{
+    AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock, ServiceKeys, TaskMover,
+};
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
@@ -26,6 +29,7 @@ use crewdeck_types::{
     SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
     latest_review_request,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -129,6 +133,10 @@ enum Command {
         #[command(subcommand)]
         command: ScheduleCommand,
     },
+    ServiceKey {
+        #[command(subcommand)]
+        command: ServiceKeyCommand,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -171,6 +179,23 @@ enum ScheduleCommand {
     },
     Delete {
         schedule_id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceKeyCommand {
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Add {
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        name: String,
+    },
+    Delete {
+        key_id: String,
     },
 }
 
@@ -244,6 +269,7 @@ struct ControlState {
     assistant_changed: Arc<Notify>,
     crew: watch::Receiver<Option<Crew>>,
     mover: TaskMover,
+    service_keys: Arc<ServiceKeys>,
     store: Arc<Store>,
     token: Arc<str>,
 }
@@ -315,6 +341,7 @@ impl Command {
             | Self::Move { .. }
             | Self::Moved { .. }
             | Self::OpenMoved { .. }
+            | Self::ServiceKey { .. }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
@@ -372,6 +399,13 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::Moved { json } => moving::moved(&data_dir, json).await,
         Command::OpenMoved { moved_id } => moving::open_moved(&data_dir, &moved_id).await,
         Command::Schedule { command } => schedule(&data_dir, cli.project, command).await,
+        Command::ServiceKey { command } => match command {
+            ServiceKeyCommand::List { json } => service_keys::list(&data_dir, json).await,
+            ServiceKeyCommand::Add { service, name } => {
+                service_keys::add(&data_dir, &service, &name).await
+            }
+            ServiceKeyCommand::Delete { key_id } => service_keys::delete(&data_dir, &key_id).await,
+        },
     }
 }
 
@@ -438,6 +472,9 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/schedules/pause", post(pause_schedule_handler))
         .route("/schedules/resume", post(resume_schedule_handler))
         .route("/schedules/delete", post(delete_schedule_handler))
+        .route("/service-keys", post(service_keys::list_handler))
+        .route("/service-keys/add", post(service_keys::add_handler))
+        .route("/service-keys/delete", post(service_keys::delete_handler))
         .route("/crew-agent", post(crew_agent_handler))
         .route("/assistant-agent", post(assistant_agent_handler))
         .route("/reviewer-agent", post(reviewer_agent_handler))
@@ -445,6 +482,10 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             assistant_changed: Arc::clone(&assistant_changed),
             crew: crew_of_seat,
             mover: TaskMover::new(Arc::clone(&store), data_dir),
+            service_keys: Arc::new(ServiceKeys::new(
+                Arc::clone(&store),
+                service_keys::key_store(),
+            )),
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
         });
@@ -1038,6 +1079,36 @@ async fn delete_schedule_handler(
         .await
         .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn unless_client_leaves<T: Send + 'static>(
+    work: impl Future<Output = Result<T, CommandError>> + Send + 'static,
+) -> Result<Json<T>, ApiError> {
+    let failed = |status, message: String| ApiError(status, CommandError { message });
+    match tokio::spawn(work).await {
+        Ok(Ok(done)) => Ok(Json(done)),
+        Ok(Err(error)) => Err(ApiError(StatusCode::BAD_REQUEST, error)),
+        Err(error) => Err(failed(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
+    }
+}
+
+pub(crate) async fn ask<T: DeserializeOwned>(
+    data_dir: &Path,
+    path: &str,
+    input: &impl Serialize,
+    wait: Duration,
+) -> Result<T, String> {
+    let control = require_running_core(data_dir).await?;
+    let late = |error: reqwest::Error| late_request_error(&error, wait);
+    let response = client()?
+        .post(format!("{}{path}", control.url))
+        .timeout(wait)
+        .bearer_auth(&control.token)
+        .json(input)
+        .send()
+        .await
+        .map_err(late)?;
+    checked_response(response).await?.json().await.map_err(late)
 }
 
 async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<(), String> {
@@ -1811,6 +1882,7 @@ async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .no_proxy()
         .timeout(CONTROL_ANSWER_WAIT)
         .build()
         .map_err(|error| error.to_string())
@@ -1944,10 +2016,11 @@ mod tests {
         for command in cli.get_subcommands() {
             let name = command.get_name();
             names.push(name);
-            if name == "schedule" {
+            if command.has_subcommands() {
                 for action in command.get_subcommands() {
-                    let acts = acts_as_user(&[name, action.get_name()], action, false);
-                    assert_eq!(acts, action.get_name() != "list");
+                    let path = [name, action.get_name()];
+                    let acts = acts_as_user(&path, action, false);
+                    assert_eq!(acts, path != ["schedule", "list"], "{path:?}");
                 }
                 continue;
             }

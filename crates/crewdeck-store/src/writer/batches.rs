@@ -24,9 +24,9 @@ impl Writer {
         replaced: impl Into<String>,
     ) -> Result<Option<MergeBatch>> {
         let replaced = required("replacement reason", replaced.into())?;
-        check_required("merge batch target", &new.base)?;
-        check_required("merge batch target head", &new.base_head)?;
-        check_required("merge batch head", &new.head)?;
+        check_required("merge batch target", &new.change.base)?;
+        check_required("merge batch target head", &new.change.base_head)?;
+        check_required("merge batch head", &new.change.head)?;
         let joined = new.tasks.iter().take_while(|task| task.left_out.is_none());
         let joined = joined.count();
         if joined < 2 || new.tasks.iter().skip(joined).any(|t| t.left_out.is_none()) {
@@ -37,7 +37,7 @@ impl Writer {
         }
         self.write_batch(move |tx, now| {
             for task in &new.tasks {
-                if queries::require_task(tx, task.task_id)?.project_id != new.project_id {
+                if queries::require_task(tx, task.task_id)?.project_id != new.change.project_id {
                     return Err(Error::Invalid(format!(
                         "task {} belongs to another project",
                         task.task_id
@@ -47,8 +47,8 @@ impl Writer {
                     return Ok(None);
                 }
             }
-            for old in batches::open_batches(tx, new.project_id)? {
-                if old.base != new.base {
+            for old in batches::open_batches(tx, new.change.project_id)? {
+                if old.change.base != new.change.base {
                     continue;
                 }
                 if waits_to_land(tx, &old)? {
@@ -131,7 +131,7 @@ impl Writer {
                     TaskEventKind::LocalMerged {
                         card_id,
                         branch: task.branch.clone(),
-                        base: batch.base.clone(),
+                        base: batch.change.base.clone(),
                         head: task.head.clone(),
                     },
                 )?;
@@ -174,8 +174,8 @@ impl Writer {
                 TaskEventKind::LocalMergeRefused {
                     card_id: require_card(&batch)?,
                     branch: lead.branch.clone(),
-                    base: batch.base.clone(),
-                    expected_head: batch.head.clone(),
+                    base: batch.change.base.clone(),
+                    expected_head: batch.change.head.clone(),
                     actual_head,
                     reason,
                     action: LocalMergeAction::Land,
@@ -365,10 +365,10 @@ fn insert_in_tx(tx: &Transaction<'_>, new: &NewMergeBatch, now: i64) -> Result<M
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             id.to_string(),
-            new.project_id.to_string(),
-            new.base,
-            new.base_head,
-            new.head,
+            new.change.project_id.to_string(),
+            new.change.base,
+            new.change.base_head,
+            new.change.head,
             BatchState::Open.as_str(),
             now
         ],

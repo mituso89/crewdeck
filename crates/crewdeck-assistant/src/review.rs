@@ -6,10 +6,10 @@ use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, Project, ReviewRequest,
-    SessionModels, SessionRole, SessionState, Task, TaskEventKind, builder_model_identity,
-    builder_models, built_with_model, is_claude_family_name, latest_review_request,
-    names_claude_model, reviewer_agent, same_model, verified_review_at,
+    AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, CommitIntoTarget, Project,
+    ReviewRequest, SessionModels, SessionRole, SessionState, Task, TaskEventKind,
+    builder_model_identity, builder_models, built_with_model, is_claude_family_name,
+    latest_review_request, names_claude_model, reviewer_agent, same_model, verified_review_at,
 };
 use serde_json::{Value, json};
 
@@ -30,8 +30,7 @@ pub(crate) struct ReviewSubject<'a> {
     pub(crate) task: &'a Task,
     pub(crate) git: &'a Git,
     pub(crate) dir: &'a Path,
-    pub(crate) base: &'a str,
-    pub(crate) head: &'a str,
+    pub(crate) change: &'a CommitIntoTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,8 +122,7 @@ where
                 task,
                 git: &git,
                 dir: &worktree.path,
-                base: &inspection.base_head,
-                head: &inspection.head,
+                change: &inspection.change(self.project.id),
             },
             |request, material| reviewer_brief(task, request, material),
         )
@@ -140,9 +138,9 @@ where
             task,
             git,
             dir,
-            base,
-            head,
+            change,
         } = subject;
+        let (base, head) = (change.base_head.as_str(), change.head.as_str());
         if verified_review_at(self.events, self.sessions, self.model_identities, head).is_some() {
             return Ok(GateOutcome::Pass);
         }
