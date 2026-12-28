@@ -23,7 +23,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
 | `ui/` | The React/TypeScript UI (Vite) |
-| `contract/` | Generated JSON Schema and TypeScript types for the UI |
+| `contract/` | Generated JSON Schema and TypeScript types for the UI, and the hook message format |
 
 The headless CLI is documented in [the CLI reference](cli.md).
 It runs the same assistant and crewmates as the app, without a window.
@@ -184,6 +184,7 @@ node --test scripts/*.test.mjs
 ## Contract
 
 The JSON Schema in `contract/crewdeck.schema.json` is the published contract between Rust and the UI.
+It also holds `HookMessage`, the format of the [hook messages](hooks.md) for other systems.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.
 Enum tags are `type` for events and `kind` for card shapes.
