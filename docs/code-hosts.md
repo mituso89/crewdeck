@@ -69,8 +69,9 @@ Rules for a new host:
 The GitHub part is `src/gh.rs`.
 `src/host/tests.rs` runs the shared rules with a second, scripted host.
 
-Three things are still written for GitHub only, because no other host needs them yet:
+These parts are still written for GitHub only, because no other host needs them yet:
 
 - crewdeck does not choose a host: every project uses GitHub, and `origin` must be on github.com.
-- The error texts for sign-in, network and push problems, and the assistant's receipts and prompts, name GitHub.
+- Some texts name GitHub or say pull request: the errors for sign-in, network and push problems, the assistant's receipts and prompts, the description of a new pull request, the message when a card's commit is not on this computer, and the app's own labels and Settings texts.
+- The rule that stops a builder from printing the [stored sign-in](guide.md#github-pull-requests) knows only `gh`.
 - [Shared cards](guide.md#sharing-a-card-as-a-link) and [moved tasks](guide.md#moving-a-task-to-another-computer) do not use this interface.
