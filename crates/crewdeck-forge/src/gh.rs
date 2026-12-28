@@ -6,8 +6,9 @@ use crewdeck_git::Git;
 use crewdeck_types::RepoVisibility;
 use serde::Deserialize;
 
+use crate::host::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
 use crate::pr::{
-    CheckResult, CheckState, MergeRules, MergeState, Mergeable, PullRequest, PullRequestState,
+    CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
 };
 use crate::{Error, Result, process};
@@ -19,11 +20,65 @@ const GIST_HOST: &str = "github.com";
 
 const RULES_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on PullRequest { isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt } reviewDecision baseRepository { viewerPermission squashMergeAllowed } } } }";
 
+impl HostWords {
+    pub const GITHUB: Self = Self {
+        host: "GitHub",
+        request: "pull request",
+        request_title: "Pull request",
+        number_mark: '#',
+    };
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Gh {
     worktrees_dir: PathBuf,
     pub(crate) search_path: Option<OsString>,
     pub(crate) timeout: Duration,
+}
+
+impl CodeHost for Gh {
+    fn words(&self) -> HostWords {
+        HostWords::GITHUB
+    }
+
+    fn find<'a>(
+        &'a self,
+        dir: &'a Path,
+        repo: &'a str,
+        branch: &'a str,
+    ) -> HostCall<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            Ok(self
+                .list_open(dir, repo, branch)
+                .await?
+                .into_iter()
+                .find(|pr| !pr.is_cross_repository)
+                .map(|pr| pr.url))
+        })
+    }
+
+    fn create<'a>(
+        &'a self,
+        dir: &'a Path,
+        repo: &'a str,
+        new: NewPullRequest<'a>,
+    ) -> HostCall<'a, Result<String>> {
+        Box::pin(self.create_pull_request(dir, repo, new))
+    }
+
+    fn read<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<PullRequest>> {
+        Box::pin(self.view(dir, url))
+    }
+
+    fn merge<'a>(&'a self, dir: &'a Path, url: &'a str, head: &'a str) -> HostCall<'a, MergeReply> {
+        Box::pin(async move {
+            match self.squash(dir, url, head).await {
+                Ok(()) => MergeReply::Accepted,
+                Err(error) if error.proves_merge_was_not_applied() => MergeReply::Refused(error),
+                Err(_) => MergeReply::Unclear,
+            }
+        })
+    }
 }
 
 impl Gh {
@@ -35,7 +90,7 @@ impl Gh {
         }
     }
 
-    pub(crate) async fn list_open(
+    async fn list_open(
         &self,
         dir: &Path,
         repo: &str,
@@ -62,14 +117,11 @@ impl Gh {
             .map_err(|error| Error::MalformedOutput(format!("pull request list JSON: {error}")))
     }
 
-    pub(crate) async fn create(
+    async fn create_pull_request(
         &self,
         dir: &Path,
         repo: &str,
-        base: &str,
-        branch: &str,
-        title: &str,
-        body: &str,
+        new: NewPullRequest<'_>,
     ) -> Result<String> {
         let output = self
             .execute(
@@ -80,13 +132,13 @@ impl Gh {
                     "--repo",
                     host_repo(repo),
                     "--base",
-                    base.to_owned(),
+                    new.base.to_owned(),
                     "--head",
-                    branch.to_owned(),
+                    new.branch.to_owned(),
                     "--title",
-                    title.to_owned(),
+                    new.title.to_owned(),
                     "--body",
-                    body.to_owned(),
+                    new.body.to_owned(),
                 ],
             )
             .await?;
@@ -99,17 +151,17 @@ impl Gh {
         Ok(url)
     }
 
-    pub(crate) async fn view(&self, dir: &Path, pr: &str) -> Result<PullRequest> {
+    async fn view(&self, dir: &Path, pr: &str) -> Result<PullRequest> {
         let output = self
             .execute(dir, argv!["pr", "view", pr.to_owned(), "--json", PR_FIELDS])
             .await?;
         let raw: RawPullRequest = serde_json::from_slice(&output.stdout)
             .map_err(|error| Error::MalformedOutput(format!("pull request JSON: {error}")))?;
         let rules = self.rules(dir, &raw.url).await?;
-        PullRequest::try_from_raw(raw, rules)
+        PullRequest::try_from_raw(raw, &rules)
     }
 
-    pub(crate) async fn merge(&self, dir: &Path, pr: &str, head: &str) -> Result<()> {
+    async fn squash(&self, dir: &Path, pr: &str, head: &str) -> Result<()> {
         self.execute(
             dir,
             argv![
@@ -341,9 +393,19 @@ pub(crate) struct Gist {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct OpenPullRequest {
-    pub(crate) url: String,
-    pub(crate) is_cross_repository: bool,
+struct OpenPullRequest {
+    url: String,
+    is_cross_repository: bool,
+}
+
+#[derive(Debug)]
+struct MergeRules {
+    queued: bool,
+    auto_merge: bool,
+    merge_queue: bool,
+    can_write: bool,
+    squash_allowed: bool,
+    review: ReviewDecision,
 }
 
 #[derive(Debug, Deserialize)]
@@ -422,7 +484,7 @@ struct RawCheck {
 }
 
 impl PullRequest {
-    fn try_from_raw(raw: RawPullRequest, rules: MergeRules) -> Result<Self> {
+    fn try_from_raw(raw: RawPullRequest, rules: &MergeRules) -> Result<Self> {
         if raw.number == 0 {
             return Err(Error::MalformedOutput(
                 "pull request number was zero".to_owned(),
@@ -452,17 +514,50 @@ impl PullRequest {
             number: raw.number,
             url: raw.url,
             title: raw.title,
-            state: PullRequestState::parse(&raw.state),
-            draft: raw.is_draft,
-            mergeable: Mergeable::parse(&raw.mergeable),
-            merge_state: MergeState::parse(&raw.merge_state_status),
+            state: pull_request_state(&raw.state),
             head: raw.head_ref_oid,
             branch: raw.head_ref_name,
             base: raw.base_ref_name,
             cross_repository: raw.is_cross_repository,
             checks,
-            rules,
+            readiness: MergeReadiness {
+                draft: raw.is_draft,
+                merges_by_itself: rules.queued || rules.auto_merge,
+                needs_queue: rules.merge_queue,
+                conflicts: raw.mergeable.eq_ignore_ascii_case("CONFLICTING")
+                    || raw.merge_state_status.eq_ignore_ascii_case("DIRTY"),
+                may_merge: rules.can_write,
+                squash_allowed: rules.squash_allowed,
+                review: rules.review,
+                answer: merge_answer(&raw.mergeable, &raw.merge_state_status),
+            },
+            words: HostWords::GITHUB,
         })
+    }
+}
+
+fn pull_request_state(value: &str) -> PullRequestState {
+    match value.to_ascii_uppercase().as_str() {
+        "OPEN" => PullRequestState::Open,
+        "CLOSED" => PullRequestState::Closed,
+        "MERGED" => PullRequestState::Merged,
+        _ => PullRequestState::Other(value.to_owned()),
+    }
+}
+
+fn merge_answer(mergeable: &str, merge_state: &str) -> MergeAnswer {
+    match (
+        mergeable.to_ascii_uppercase().as_str(),
+        merge_state.to_ascii_uppercase().as_str(),
+    ) {
+        ("UNKNOWN", _) | (_, "UNKNOWN") => MergeAnswer::Undecided,
+        ("MERGEABLE", "CLEAN") => MergeAnswer::Ready,
+        (_, "BEHIND") => MergeAnswer::Behind,
+        (_, "BLOCKED") => MergeAnswer::Blocked,
+        (_, known @ ("CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNSTABLE")) => {
+            MergeAnswer::Other(known.to_ascii_lowercase().replace('_', " "))
+        }
+        _ => MergeAnswer::Other(merge_state.to_owned()),
     }
 }
 
@@ -562,4 +657,34 @@ fn check_result(raw: RawCheck) -> CheckResult {
         }
     };
     CheckResult { name, state, url }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clean_and_mergeable_pull_request_is_ready() {
+        let other = |state: &str| MergeAnswer::Other(state.to_owned());
+        for (mergeable, merge_state, expected) in [
+            ("MERGEABLE", "CLEAN", MergeAnswer::Ready),
+            ("mergeable", "clean", MergeAnswer::Ready),
+            ("MERGEABLE", "UNKNOWN", MergeAnswer::Undecided),
+            ("UNKNOWN", "CLEAN", MergeAnswer::Undecided),
+            ("MERGEABLE", "BEHIND", MergeAnswer::Behind),
+            ("MERGEABLE", "BLOCKED", MergeAnswer::Blocked),
+            ("MERGEABLE", "DRAFT", other("draft")),
+            ("MERGEABLE", "HAS_HOOKS", other("has hooks")),
+            ("MERGEABLE", "UNSTABLE", other("unstable")),
+            ("MERGEABLE", "New_State", other("New_State")),
+            ("NEW_VALUE", "CLEAN", other("clean")),
+            ("", "", other("")),
+        ] {
+            assert_eq!(
+                merge_answer(mergeable, merge_state),
+                expected,
+                "{mergeable} {merge_state}"
+            );
+        }
+    }
 }

@@ -22,6 +22,7 @@ use crate::finish::{
     LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
 };
 use crate::keyed_task::task_json;
+use crate::on_heap;
 use crate::prompt::{
     ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, attachment_list, crewmate_brief, overtaken_guidance,
 };
@@ -289,17 +290,16 @@ where
                 prompt,
                 base,
                 attachments,
-            } => {
-                self.spawn_crewmate(task_id, prompt, base, attachments)
-                    .await
-            }
+            } => on_heap(|| self.spawn_crewmate(task_id, prompt, base, attachments)).await,
             AssistantCall::SteerCrewmate {
                 task_id,
                 text,
                 attachments,
             } => self.steer_crewmate(task_id, text, attachments).await,
             AssistantCall::InterruptCrewmate { task_id } => self.interrupt_crewmate(task_id).await,
-            AssistantCall::RecoverCrewmate { task_id } => self.recover_crewmate(task_id).await,
+            AssistantCall::RecoverCrewmate { task_id } => {
+                on_heap(|| self.recover_crewmate(task_id)).await
+            }
             AssistantCall::ReadState { task_id } => self.read_state(task_id).await,
             AssistantCall::ReadAttachment {
                 attachment_id,
@@ -315,7 +315,7 @@ where
                 task_id,
                 outcome,
                 reason,
-            } => self.settle_task(task_id, outcome, reason).await,
+            } => on_heap(|| self.settle_task(task_id, outcome, reason)).await,
             AssistantCall::SaveDirection { scope, text } => self.save_direction(scope, &text).await,
         }
     }
@@ -735,8 +735,8 @@ where
                 }));
             }
         }
-        let mut result = self.settle_one(task_id, outcome, reason).await;
-        let news = self.offer_batches(task_id).await;
+        let mut result = on_heap(|| self.settle_one(task_id, outcome, reason)).await;
+        let news = on_heap(|| self.offer_batches(task_id)).await;
         if let Ok(Value::Object(fields)) = &mut result
             && !news.is_empty()
         {
@@ -792,7 +792,7 @@ where
         reason: String,
     ) -> Result<Value, AssistantToolError> {
         if outcome == SettleOutcome::Done {
-            if let Some(resumed) = self.resume_discard(task_id).await? {
+            if let Some(resumed) = on_heap(|| self.resume_discard(task_id)).await? {
                 return Ok(resumed);
             }
             self.fetch_cloud_work(task_id).await?;
@@ -824,7 +824,7 @@ where
             &model_identities,
         );
         if verify_reviewed_head {
-            match gate.before_done(&task).await? {
+            match on_heap(|| gate.before_done(&task)).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
@@ -844,13 +844,15 @@ where
                 task.state
             )));
         }
-        if settling_done && let Some(result) = self.offer_pull_request(task_id, &project).await? {
+        if settling_done
+            && let Some(result) = on_heap(|| self.offer_pull_request(task_id, &project)).await?
+        {
             return Ok(result);
         }
         if settling_done {
             let finish = LocalFinish::new(Arc::clone(&self.store), self.crew.clone());
             let merge_action = self.journal_action(task_id, &ActionKind::WaitingOnLocalMerge);
-            match finish.prepare_done(task_id, merge_action).await? {
+            match on_heap(|| finish.prepare_done(task_id, merge_action)).await? {
                 PrepareLocalMerge::Ready => {}
                 PrepareLocalMerge::Waiting {
                     task,
@@ -915,7 +917,7 @@ where
             self.fetch_cloud_work(task_id).await?;
         }
         if verify_reviewed_head {
-            match gate.before_done(&task).await? {
+            match on_heap(|| gate.before_done(&task)).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
@@ -1122,15 +1124,15 @@ where
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let turn = self.batches.lock().await;
         let finish = self.local();
-        let answer = match finish.answer_batch(card_id).await? {
+        let answer = match on_heap(|| finish.answer_batch(card_id)).await? {
             Some(answer) => answer,
-            None => finish.answer_card(card_id).await?,
+            None => on_heap(|| finish.answer_card(card_id)).await?,
         };
         drop(turn);
         if answer != LocalMergeAnswer::NotLocal {
             let card = read_store(&self.store, move |reader| reader.card(card_id)).await?;
             if let Some(card) = card {
-                self.offer_batches(card.task_id).await;
+                on_heap(|| self.offer_batches(card.task_id)).await;
             }
         }
         Ok(answer)

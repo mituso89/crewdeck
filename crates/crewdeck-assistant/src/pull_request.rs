@@ -19,6 +19,7 @@ use crate::finish::{
     clean_up_unasked, is_open_decision, latest_local_merged_head, local_refusal_reason,
     map_git_error, open_local_merge_card, review_html_at,
 };
+use crate::on_heap;
 use crate::prompt::ENDED_GUIDANCE;
 use crate::seat::{Stop, stop_requested};
 
@@ -118,9 +119,9 @@ where
             return Ok(None);
         };
         let forge = self.forge().await;
-        match self.carry_out(&forge, card_id).await? {
+        match on_heap(|| self.carry_out(&forge, card_id)).await? {
             PullRequestAnswer::Held { .. } => {
-                let ended = self.finish_ended(&forge, task_id, None).await?;
+                let ended = on_heap(|| self.finish_ended(&forge, task_id, None)).await?;
                 self.settled(task_id, ended).await
             }
             answer => self.after_answer(task_id, card_id, answer).await,
@@ -134,7 +135,7 @@ where
         action: Option<AssistantAction>,
     ) -> Result<PreparePullRequest, AssistantToolError> {
         let _turn = self.turn().await;
-        if let Some(resumed) = self.finish_answered_discard(task_id).await? {
+        if let Some(resumed) = on_heap(|| self.finish_answered_discard(task_id)).await? {
             return Ok(resumed);
         }
         let local = self.local();
@@ -145,7 +146,7 @@ where
         let opened = has_pull_request(&state.events);
         let forge = self.forge().await;
         if opened {
-            match self.finish_ended(&forge, task_id, action.clone()).await? {
+            match on_heap(|| self.finish_ended(&forge, task_id, action.clone())).await? {
                 EndedFinish::StillOpen => {}
                 ended => return self.settled(task_id, ended).await,
             }
@@ -203,11 +204,11 @@ where
                 })
             }
             MergeCardOutcome::Waiting { ended: true, .. } | MergeCardOutcome::Finish(_) => {
-                let ended = self.finish_ended(&forge, task_id, action).await?;
+                let ended = on_heap(|| self.finish_ended(&forge, task_id, action)).await?;
                 self.settled(task_id, ended).await
             }
             MergeCardOutcome::Answered(card) => {
-                let answer = self.carry_out(&forge, card.id).await?;
+                let answer = on_heap(|| self.carry_out(&forge, card.id)).await?;
                 self.after_answer(task_id, card.id, answer).await
             }
         }
@@ -251,7 +252,7 @@ where
             return Ok(PullRequestAnswer::NotPullRequest);
         }
         let forge = self.forge().await;
-        self.carry_out(&forge, card_id).await
+        on_heap(|| self.carry_out(&forge, card_id)).await
     }
 
     pub(crate) async fn watch(&self, every: std::time::Duration, mut stop: watch::Receiver<Stop>) {
@@ -332,7 +333,7 @@ where
             MergeOutcome::Merged { .. } | MergeOutcome::Ended => {
                 self.answer_ended(forge, task_id).await
             }
-            MergeOutcome::Discard { url } => self.discard(forge, &card, &url).await,
+            MergeOutcome::Discard { url } => on_heap(|| self.discard(forge, &card, &url)).await,
             MergeOutcome::CheckedAgain => Ok(PullRequestAnswer::CheckedAgain),
             MergeOutcome::Refused { reason } => {
                 self.note_unfinished(task_id, "Not merged", reason).await
@@ -356,7 +357,7 @@ where
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         let local = self.local();
         let task_id = card.task_id;
-        match local.discard_pull_request_task(card.id, url).await? {
+        match on_heap(|| local.discard_pull_request_task(card.id, url)).await? {
             LocalMergeAnswer::Discarded
             | LocalMergeAnswer::Landed
             | LocalMergeAnswer::LandedTogether => Ok(PullRequestAnswer::Discarded {

@@ -141,3 +141,34 @@ async fn a_very_long_folder_link_is_refused_in_time() {
         assert!(start.elapsed() < Duration::from_mins(1), "{file}");
     }
 }
+
+#[tokio::test]
+async fn a_task_folder_opens_while_the_settings_are_locked_unless_a_creation_note_is_left() {
+    let fixture = Fixture::new();
+    let worktree = fixture.task().await;
+    let key = format!("crewdeck.task-{}.creating", worktree.task_id);
+    let lock = fixture.repo.join(".git/config.lock");
+
+    std::fs::write(&lock, "").expect("lock the settings");
+    let without_note = fixture.git.open_worktree(worktree.task_id).await;
+    std::fs::remove_file(&lock).expect("unlock the settings");
+    assert_eq!(without_note.expect("open the folder").path, worktree.path);
+
+    git(&fixture.repo, &["config", &key, "left"]);
+    std::fs::write(&lock, "").expect("lock the settings");
+    let with_note = fixture.git.open_worktree(worktree.task_id).await;
+    std::fs::remove_file(&lock).expect("unlock the settings");
+    let refusal = with_note
+        .expect_err("the note cannot be removed")
+        .to_string();
+    assert!(refusal.contains("could not lock config file"), "{refusal}");
+    assert_eq!(git(&fixture.repo, &["config", "--get", &key]), "left");
+
+    fixture
+        .git
+        .open_worktree(worktree.task_id)
+        .await
+        .expect("open the folder");
+    let note = git_output(&fixture.repo, &["config", "--get", &key]);
+    assert_eq!(note.status.code(), Some(1));
+}

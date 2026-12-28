@@ -270,6 +270,19 @@ impl Fixture {
     }
 }
 
+pub fn run_with_three_quarters_of_the_stack(work: impl Future<Output = ()>) {
+    const USUAL_STACK: usize = 2 * 1024 * 1024;
+
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("smaller-stack")
+        .thread_stack_size(USUAL_STACK / 4 * 3)
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(work);
+}
+
 fn fake_runtime(
     mut profile: AgentProfile,
     program: &Path,
