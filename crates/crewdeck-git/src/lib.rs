@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError};
 
-use crewdeck_types::{SavedStart, TaskId};
+use crewdeck_types::{CommitIntoTarget, ProjectId, SavedStart, TaskId};
 use filters::{WorkIn, in_task_folder};
 use process::{Place, argv};
 pub use task_branch::{HELD_REF_FOLDER, shared_name};
@@ -2666,6 +2666,18 @@ pub struct Inspection {
     pub ahead_of_base: usize,
     pub landed: bool,
     pub can_fast_forward: bool,
+}
+
+impl Inspection {
+    #[must_use]
+    pub fn change(&self, project_id: ProjectId) -> CommitIntoTarget {
+        CommitIntoTarget {
+            project_id,
+            base: self.base.clone(),
+            base_head: self.base_head.clone(),
+            head: self.head.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]

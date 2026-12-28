@@ -57,8 +57,8 @@ fn offered_commits<'a>(
 ) -> Option<Offered<'a>> {
     if let Some(batch) = batch {
         return Some(Offered {
-            base_head: Some(&batch.base_head),
-            head: &batch.head,
+            base_head: Some(&batch.change.base_head),
+            head: &batch.change.head,
             pull_request: false,
         });
     }

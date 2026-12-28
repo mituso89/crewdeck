@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use crate::group_output::group_output;
+use crewdeck_process::group_output;
 
 const DEVIN_AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -19,7 +19,7 @@ pub async fn devin_auth_status(program: &Path, path: &str) -> DevinAuthStatus {
         .args(["auth", "status"])
         .env("PATH", path)
         .stdin(Stdio::null());
-    let output = match tokio::time::timeout(DEVIN_AUTH_TIMEOUT, group_output(&mut command)).await {
+    let output = match tokio::time::timeout(DEVIN_AUTH_TIMEOUT, group_output(command)).await {
         Ok(Ok(output)) => output,
         Ok(Err(_)) | Err(_) => return DevinAuthStatus::CheckFailed,
     };

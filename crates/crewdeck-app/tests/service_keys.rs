@@ -49,7 +49,7 @@ async fn settings_commands_return_the_keys_without_their_values_after_every_chan
     let refused = add_service_key(&state, input).await.unwrap_err();
     assert_eq!(
         refused.message,
-        "there is already a key named Outreach for Azure DevOps; replace that one, or choose another name"
+        "there is already a key named Outreach for Azure DevOps; choose another name, replace that one in Settings > Service keys, or delete it first with crewdeck-cli service-key delete"
     );
 
     let replaced = replace_service_key(

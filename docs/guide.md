@@ -442,38 +442,11 @@ They stay in crewdeck's data folder and come back if you add the same repository
 
 ## Service keys
 
-Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for Azure DevOps.
-crewdeck uses a saved key itself.
-It never gives one to the assistant or a crewmate, and it never writes one to a card, a log, a task record or its data folder.
+Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for GitLab or Azure DevOps.
+crewdeck uses a saved key itself and never gives one to the assistant or a crewmate.
+No part of this version uses these keys yet.
 
-**No part of this version uses these keys yet.**
-The store comes first, so that service connections can build on it.
-
-To add a key, fill in the service, a name you will recognise and the key, then press `Save`.
-A key is one line of up to 1,280 characters, and a name can be used once for each service.
-The list then shows the service, the name and the date, never the key again.
-`Replace` saves a new value under the same name, and `Delete` removes the key after a second press.
-
-The keys are kept in the key store of your system:
-
-| System | Key store |
-|---|---|
-| Linux | The Secret Service of your desktop, such as GNOME Keyring or KWallet |
-| macOS | Keychain |
-| Windows | Windows Credential Manager |
-| Linux inside WSL | Windows Credential Manager, reached through the Windows PowerShell that comes with Windows 10 and 11 |
-
-In crewdeck's own data folder are only the service, the name and the dates.
-So a copy of the data folder does not carry your keys to another computer.
-
-If the key store cannot be used, crewdeck keeps the key in memory and the row says so, with the reason.
-Such a key is gone when crewdeck quits, and you have to add it again.
-crewdeck never writes it to a file instead.
-If the key store was found but could not be used, for example because it was locked, `Replace` moves the key there once it works.
-On Linux outside WSL, crewdeck looks for a key store only once, when it first needs one.
-If no key store was running then, start the key store, restart crewdeck and add the key again.
-
-A crewmate's command that plainly reads one of these key stores is refused; see [What workers can read](#what-workers-can-read).
+[Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
 
 ## Schedules
 
@@ -649,7 +622,7 @@ See [What workers can read](#what-workers-can-read) before approving access outs
 
 A crewmate is not allowed to answer your cards or change your settings with `crewdeck-cli`.
 `crewdeck-cli` refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
-This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
+That is every command except the reading commands listed in [the CLI reference](cli.md#global-flags).
 A crewmate can still ask to run such a command, and you see a card for it like for any other command.
 Choose Reject: a crewmate has no reason to run it.
 
@@ -1861,7 +1834,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.
 - [Service keys](#service-keys) can be saved, but no part of crewdeck uses them yet.
 - A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
-- `crewdeck-cli` has no command for service keys; use Settings > Service keys in the desktop app.
+- `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Schedules run only while the crewdeck app or the headless CLI is running.
@@ -1880,7 +1853,6 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
 - If reviewer startup is interrupted after the review session is created and both close attempts fail, crewdeck can leave that session untracked.
-- On Windows, a quit ends the short programs that crewdeck runs to look up a sign-in or the Node.js version, but programs that these started themselves can keep running.
 - Quitting crewdeck while a reviewer is still starting can leave its review checkout, diff file, and temporary reviewer state folder behind.
 - Some credential-file forms are not specially protected inside the task worktree; see [What workers can read](#what-workers-can-read).
 - Shell command path checking is best effort, so command permission cards need careful review.

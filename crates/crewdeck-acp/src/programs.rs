@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(unix)]
+use crewdeck_process::session_output;
+#[cfg(unix)]
 use tokio::sync::OnceCell;
 
 use crate::AgentProfile;
-#[cfg(unix)]
-use crate::group_output::session_output;
 
 #[cfg(unix)]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -780,10 +780,9 @@ mod tests {
         pid_file: &Path,
     ) -> (Option<OsString>, String) {
         let started = async {
-            let pid =
-                tokio::time::timeout(START_LIMIT, crate::group_output::tests::child_pid(pid_file))
-                    .await
-                    .expect("the shell starts its program");
+            let pid = tokio::time::timeout(START_LIMIT, crate::test_script::child_pid(pid_file))
+                .await
+                .expect("the shell starts its program");
             tokio::time::pause();
             pid
         };
@@ -794,7 +793,7 @@ mod tests {
 
     #[cfg(unix)]
     async fn assert_hanging_startup_leaves_nothing(quit: bool) {
-        use crate::group_output::tests::{assert_ends, child_pid};
+        use crate::test_script::{assert_ends, child_pid};
 
         for (shell, startup_file) in LOGIN_SHELLS {
             let home = tempfile::tempdir().expect("home");
@@ -876,7 +875,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_probe_timeout_leaves_the_callers_own_group_running() {
-        use crate::group_output::tests::assert_ends;
+        use crate::test_script::assert_ends;
 
         if std::env::var_os(IN_SESSION).is_none() {
             return run_with_terminal(
