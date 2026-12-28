@@ -1705,7 +1705,7 @@ Then keep the copy, and make a new clone of the project.
 ## Task branches
 
 In the project on your computer, the branch of a task is `crewdeck/work/<task id>/task`, so every task branch has its own ref folder.
-On GitHub, on cards and in messages, the same branch is called `crewdeck/task/<task id>`.
+On GitHub, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
 Use the first name for Git commands in the project folder or a task folder, and the second name for the branch on `origin`.
 
 Version 0.5.0 and older used `crewdeck/task/<task id>` in both places.
