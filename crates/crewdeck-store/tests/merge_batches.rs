@@ -4,9 +4,9 @@ use crewdeck_store::{
     BatchState, BatchTask, Error, MergeBatch, NewAgentSession, NewMergeBatch, Store,
 };
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardPurpose, CardShape, DecisionOption, MoveStart, Project,
-    ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskEvent, TaskEventKind, TaskId,
-    TaskState, WorkerLocation,
+    AgentKind, AgentSessionId, Card, CardPurpose, CardShape, CommitIntoTarget, DecisionOption,
+    MoveStart, Project, ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskEvent,
+    TaskEventKind, TaskId, TaskState, WorkerLocation,
 };
 use tempfile::TempDir;
 
@@ -45,10 +45,12 @@ impl Fixture {
 
     fn joined(&self, count: usize, head: &str) -> NewMergeBatch {
         NewMergeBatch {
-            project_id: self.project.id,
-            base: "main".to_owned(),
-            base_head: "base-head".to_owned(),
-            head: head.to_owned(),
+            change: CommitIntoTarget {
+                project_id: self.project.id,
+                base: "main".to_owned(),
+                base_head: "base-head".to_owned(),
+                head: head.to_owned(),
+            },
             tasks: self.tasks[..count]
                 .iter()
                 .map(|task_id| BatchTask {
@@ -212,7 +214,7 @@ async fn a_new_batch_replaces_the_open_one_for_the_same_target_only() {
     let old = fixture.open(fixture.joined(2, "first")).await;
     let old_card = fixture.post(&old).await.unwrap();
     let mut other = fixture.joined(2, "other");
-    other.base = "release".to_owned();
+    other.change.base = "release".to_owned();
     fixture.open(other).await;
     let new = fixture.open(fixture.joined(3, "second")).await;
 
@@ -222,8 +224,11 @@ async fn a_new_batch_replaces_the_open_one_for_the_same_target_only() {
     assert!(card.body_html.ends_with("<p>the tasks changed</p>"));
     assert!(card.resolved_at_ms.is_some());
     let open = reader.open_merge_batches(fixture.project.id).unwrap();
-    let heads = open.iter().map(|batch| batch.head.as_str());
-    assert_eq!(heads.collect::<Vec<_>>(), [new.head.as_str(), "other"]);
+    let heads = open.iter().map(|batch| batch.change.head.as_str());
+    assert_eq!(
+        heads.collect::<Vec<_>>(),
+        [new.change.head.as_str(), "other"]
+    );
 }
 
 #[tokio::test]

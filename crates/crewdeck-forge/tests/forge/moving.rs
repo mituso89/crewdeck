@@ -1773,10 +1773,12 @@ async fn a_task_that_moves_takes_its_shared_card_and_its_joined_commit_away() {
     writer
         .open_merge_batch(
             NewMergeBatch {
-                project_id: task.project_id,
-                base: "main".to_owned(),
-                base_head: head.clone(),
-                head: head.clone(),
+                change: crewdeck_types::CommitIntoTarget {
+                    project_id: task.project_id,
+                    base: "main".to_owned(),
+                    base_head: head.clone(),
+                    head: head.clone(),
+                },
                 tasks: vec![joined(other.id), joined(task.id)],
             },
             "changed",

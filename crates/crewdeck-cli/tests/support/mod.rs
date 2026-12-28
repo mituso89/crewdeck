@@ -38,6 +38,7 @@ pub fn cli_command(data_dir: &Path) -> Command {
         .arg("--data-dir")
         .arg(data_dir)
         .env_remove(crewdeck_types::AGENT_SESSION_VAR)
+        .env("CREWDECK_TEST_KEYS_IN_MEMORY", "1")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY");
     command

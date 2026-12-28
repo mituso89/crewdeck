@@ -11,6 +11,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-store` | SQLite store with migrations and the one-writer task service |
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
+| `crates/crewdeck-process` | Runs a program without a shell, with a time limit and cut output, and ends everything it started |
 | `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, kept refs, and the refs of moved tasks |
 | `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI, merge cards pinned to the reviewed head, cards shared as secret gists, and moving tasks between computers |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
@@ -85,6 +86,7 @@ npm run build
 CI also runs the release script tests; see [Update signing](#update-signing).
 
 `cargo test` skips the test of the real key store, because it writes to the key store of your computer and then deletes what it wrote.
+The CLI tests keep service keys in memory for the same reason.
 CI runs that test by name on Linux, macOS and Windows; run it yourself after changing how crewdeck talks to a key store:
 
 ```sh
@@ -167,6 +169,7 @@ Packaging stops with an error when `AppRun` is missing, is not the script that l
 The app itself keeps the AppImage's `LD_LIBRARY_PATH`, because the WebKit helper programs of its window need it.
 Every other program that crewdeck starts must get the user's own value, and must not get the AppImage's `PYTHONHOME`, which stops every Python program.
 Pass each new `Command` to `clean_program_env` from `crewdeck-types`, which does both.
+The functions of `crewdeck-process` already do this for the programs they start.
 
 ### Tests of the release scripts
 

@@ -1,4 +1,5 @@
 use std::fmt;
+use std::pin::Pin;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,49 @@ pub struct AddServiceKey {
 pub struct ReplaceServiceKey {
     pub service_key_id: ServiceKeyId,
     pub value: SecretText,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyLink {
+    pub service: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyRefusal {
+    Missing(KeyLink),
+    ValueMissing(KeyLink),
+    Unreadable { link: KeyLink, reason: String },
+}
+
+impl fmt::Display for KeyRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(KeyLink { service, name }) => write!(
+                formatter,
+                "the key {name} for {service} is missing; add it again in Settings > Service keys or with crewdeck-cli service-key add"
+            ),
+            Self::ValueMissing(KeyLink { service, name }) => write!(
+                formatter,
+                "the key {name} for {service} is missing from this computer's key store; replace it in Settings > Service keys, or delete it and add it again with crewdeck-cli service-key"
+            ),
+            Self::Unreadable {
+                link: KeyLink { service, name },
+                reason,
+            } => write!(
+                formatter,
+                "the key {name} for {service} could not be read: {reason}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for KeyRefusal {}
+
+pub type KeyAnswer<'a> = Pin<Box<dyn Future<Output = Result<SecretText, KeyRefusal>> + Send + 'a>>;
+
+pub trait KeySource: Send + Sync {
+    fn key<'a>(&'a self, link: &'a KeyLink) -> KeyAnswer<'a>;
 }
 
 #[cfg(test)]

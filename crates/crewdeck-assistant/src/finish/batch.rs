@@ -6,8 +6,8 @@ use crewdeck_git::{Combined, Git, JoinOutcome, Joining, TaskWorktree};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, DecisionOption, FinishMode, Project, ProjectId,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
+    Card, CardId, CardShape, CareLevel, CommitIntoTarget, DecisionOption, FinishMode, Project,
+    ProjectId, ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
     verified_review_at,
 };
 
@@ -103,13 +103,13 @@ where
             }
         }
         for batch in &open {
-            if !waiting.contains_key(&batch.base) {
+            if !waiting.contains_key(&batch.change.base) {
                 self.withdraw(&git, batch, NOT_TOGETHER_REASON).await?;
             }
         }
         let mut news = Vec::new();
         for (base, candidates) in waiting {
-            let current = open.iter().find(|batch| batch.base == base);
+            let current = open.iter().find(|batch| batch.change.base == base);
             news.extend(
                 self.offer_batch(&project, &git, candidates, current)
                     .await?,
@@ -168,10 +168,12 @@ where
             return Ok(None);
         };
         let new = NewMergeBatch {
-            project_id: project.id,
-            base: lead.record.base.clone(),
-            base_head: lead.base_head.clone(),
-            head,
+            change: CommitIntoTarget {
+                project_id: project.id,
+                base: lead.record.base.clone(),
+                base_head: lead.base_head.clone(),
+                head,
+            },
             tasks: joined
                 .iter()
                 .map(|candidate| candidate.batch_task(None))
@@ -185,10 +187,10 @@ where
         let batch = match current.filter(|batch| batch.offers_the_same_as(&new)) {
             Some(batch) => batch.clone(),
             None => {
-                git.keep_batch(&new.head)
+                git.keep_batch(&new.change.head)
                     .await
                     .map_err(|error| map_git_error(&error))?;
-                let head = new.head.clone();
+                let head = new.change.head.clone();
                 let opened = self
                     .store
                     .writer()
@@ -196,7 +198,7 @@ where
                     .await
                     .map_err(map_store_error)?;
                 let Some(batch) = opened else {
-                    if current.is_none_or(|batch| batch.head != head) {
+                    if current.is_none_or(|batch| batch.change.head != head) {
                         git.release_batch(&head)
                             .await
                             .map_err(|error| map_git_error(&error))?;
@@ -204,7 +206,7 @@ where
                     return Ok(None);
                 };
                 if let Some(old) = current {
-                    self.let_go(git, old, Some(&batch.head)).await;
+                    self.let_go(git, old, Some(&batch.change.head)).await;
                 }
                 batch
             }
@@ -231,7 +233,7 @@ where
         let mut review = None;
         if batch.card_id.is_none() && project.care == CareLevel::Default {
             let lead_id = lead.state.task.id;
-            let head = batch.head.clone();
+            let head = batch.change.head.clone();
             let (sessions, models) = read_store(&self.store, move |reader| {
                 reader.review_builders(lead_id, &head)
             })
@@ -254,8 +256,7 @@ where
                         task: &lead.state.task,
                         git,
                         dir: &lead.worktree.path,
-                        base: &batch.base_head,
-                        head: &batch.head,
+                        change: &batch.change,
                     },
                     |request, material| batch_reviewer_brief(&tasks, request, material),
                 )
@@ -273,7 +274,7 @@ where
                     ));
                 }
             }
-            review = verified_review_at(&lead.state.events, &sessions, &models, &batch.head)
+            review = verified_review_at(&lead.state.events, &sessions, &models, &batch.change.head)
                 .map(|(reviewer, review)| (review.summary_html(reviewer.agent), review.verdict));
         }
         if batch.card_id.is_none() {
@@ -338,20 +339,20 @@ where
         })
         .await?;
         let git = self.git(project);
-        for batch in open.iter().filter(|batch| batch.base == base) {
+        for batch in open.iter().filter(|batch| batch.change.base == base) {
             self.withdraw(&git, batch, reason).await?;
         }
         Ok(())
     }
 
     async fn let_go(&self, git: &Git, batch: &MergeBatch, still_used: Option<&str>) {
-        if still_used == Some(batch.head.as_str()) {
+        if still_used == Some(batch.change.head.as_str()) {
             return;
         }
         if let Err(error) = self.stop_batch_review(batch).await {
             tracing::warn!(?error, batch_id = %batch.id, "the review of a replaced merge batch could not be stopped");
         }
-        if let Err(error) = git.release_batch(&batch.head).await {
+        if let Err(error) = git.release_batch(&batch.change.head).await {
             tracing::warn!(%error, batch_id = %batch.id, "the ref of a finished merge batch could not be removed");
         }
     }
@@ -371,7 +372,7 @@ where
                     matches!(
                         &event.kind,
                         TaskEventKind::ReviewRequested { session_id, request }
-                            if *session_id == session.id && request.head == batch.head
+                            if *session_id == session.id && request.head == batch.change.head
                     )
                 })
         });
@@ -459,7 +460,7 @@ where
                 .await
                 .map_err(map_store_error)?;
         }
-        self.refresh_overtaken_cards(&lead.task, &batch.base)
+        self.refresh_overtaken_cards(&lead.task, &batch.change.base)
             .await?;
         self.finish_members(&git, &members).await?;
         self.let_go(&git, &batch, None).await;
@@ -473,7 +474,11 @@ where
         card: &Card,
         members: &[(LocalState, String)],
     ) -> Result<Option<(String, Option<String>)>, AssistantToolError> {
-        if matches!(git.base_contains(&batch.base, &batch.head).await, Ok(true)) {
+        if matches!(
+            git.base_contains(&batch.change.base, &batch.change.head)
+                .await,
+            Ok(true)
+        ) {
             return Ok(None);
         }
         if batch.state == BatchState::Replaced {
@@ -499,8 +504,8 @@ where
                 card_id: card.id,
                 posted_seq: 0,
                 branch: task.branch.clone(),
-                base: batch.base.clone(),
-                base_head: Some(batch.base_head.clone()),
+                base: batch.change.base.clone(),
+                base_head: Some(batch.change.base_head.clone()),
                 head: head.clone(),
             };
             let prepared = self
@@ -520,23 +525,23 @@ where
         if let Some((lead, _)) = members.first()
             && lead.project.care == CareLevel::Default
         {
-            let (lead_id, head) = (lead.task.id, batch.head.clone());
+            let (lead_id, head) = (lead.task.id, batch.change.head.clone());
             let (sessions, models) = read_store(&self.store, move |reader| {
                 reader.review_builders(lead_id, &head)
             })
             .await?;
-            if verified_review_at(&lead.events, &sessions, &models, &batch.head).is_none() {
+            if verified_review_at(&lead.events, &sessions, &models, &batch.change.head).is_none() {
                 return Ok(Some((
                     format!(
                         "the combined commit {} has no matching review; a new review is needed before the tasks can land together",
-                        short(&batch.head)
+                        short(&batch.change.head)
                     ),
                     None,
                 )));
             }
         }
         match git
-            .land_batch(&worktrees, &batch.head, &batch.base_head)
+            .land_batch(&worktrees, &batch.change.head, &batch.change.base_head)
             .await
         {
             Ok(_) => Ok(None),
@@ -746,7 +751,7 @@ async fn batch_card_body(
     let mut tasks = String::new();
     for candidate in joined {
         let commits = git
-            .commits(&batch.base_head, &candidate.record.head)
+            .commits(&batch.change.base_head, &candidate.record.head)
             .await
             .map_err(|error| map_git_error(&error))?;
         let commits = commits
@@ -782,7 +787,7 @@ async fn batch_card_body(
         format!("<p>Left out, still on their own cards:</p><ul>{items}</ul>")
     };
     let changed = git
-        .changed_files(&batch.base_head, &batch.head)
+        .changed_files(&batch.change.base_head, &batch.change.head)
         .await
         .map_err(|error| map_git_error(&error))?;
     let lines = |of: fn(&crewdeck_git::LineCounts) -> u64| {
@@ -791,7 +796,7 @@ async fn batch_card_body(
             .filter_map(|file| file.counts.as_ref().map(of))
             .fold(0, u64::saturating_add)
     };
-    let base = escape_html(&batch.base);
+    let base = escape_html(&batch.change.base);
     let review = review.map(|(html, _)| html.as_str()).unwrap_or_default();
     Ok(format!(
         "{review}<p>These finished tasks fit together. Landing puts exactly these commits into <code>{base}</code>:</p><ul>{tasks}</ul>{left_out}<p class=\"faint\">{} {} · +{} -{} · combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Each task gets one merge commit, and its own commits land unchanged. <code>{base}</code> moves forward on this machine, and every task then finishes with its own record. If anything on this card moved, nothing lands. To land or discard one task alone, use its own card.</p>",
@@ -799,7 +804,7 @@ async fn batch_card_body(
         plural(changed.len(), "file", "files"),
         lines(|counts| counts.added),
         lines(|counts| counts.removed),
-        escape_html(&short(&batch.head)),
-        escape_html(&short(&batch.base_head)),
+        escape_html(&short(&batch.change.head)),
+        escape_html(&short(&batch.change.base_head)),
     ))
 }

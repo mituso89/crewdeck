@@ -1,4 +1,4 @@
-use crewdeck_types::{AgentSession, CardId, ProjectId, SessionModels, TaskId};
+use crewdeck_types::{AgentSession, CardId, CommitIntoTarget, ProjectId, SessionModels, TaskId};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -45,20 +45,14 @@ pub struct BatchTask {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMergeBatch {
-    pub project_id: ProjectId,
-    pub base: String,
-    pub base_head: String,
-    pub head: String,
+    pub change: CommitIntoTarget,
     pub tasks: Vec<BatchTask>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeBatch {
     pub id: Uuid,
-    pub project_id: ProjectId,
-    pub base: String,
-    pub base_head: String,
-    pub head: String,
+    pub change: CommitIntoTarget,
     pub state: BatchState,
     pub card_id: Option<CardId>,
     pub tasks: Vec<BatchTask>,
@@ -81,11 +75,7 @@ impl MergeBatch {
 
     #[must_use]
     pub fn offers_the_same_as(&self, other: &NewMergeBatch) -> bool {
-        self.project_id == other.project_id
-            && self.base == other.base
-            && self.base_head == other.base_head
-            && self.head == other.head
-            && self.tasks == other.tasks
+        self.change == other.change && self.tasks == other.tasks
     }
 }
 
@@ -95,10 +85,12 @@ const SELECT: &str =
 fn batch_row(row: &Row<'_>) -> rusqlite::Result<MergeBatch> {
     Ok(MergeBatch {
         id: parse(row, 0)?,
-        project_id: parse(row, 1)?,
-        base: row.get(2)?,
-        base_head: row.get(3)?,
-        head: row.get(4)?,
+        change: CommitIntoTarget {
+            project_id: parse(row, 1)?,
+            base: row.get(2)?,
+            base_head: row.get(3)?,
+            head: row.get(4)?,
+        },
         state: parse(row, 5)?,
         card_id: parse_optional(row, 6)?,
         tasks: Vec::new(),
