@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     Fixture, WAIT, base_script, git_output, immediate_turn, mcp_results, received_prompts,
+    run_with_three_quarters_of_the_stack,
 };
 
 fn create_spawn_turn(title: &str) -> Value {
@@ -1941,31 +1942,33 @@ async fn a_reviewer_answered_by_the_builder_model_is_replaced_by_another_one_wit
     fixture.stop(assistant, crew).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_selection_moves_on_when_the_account_cannot_use_a_model() {
-    let (fixture, assistant, crew, settle) = claude_review_with(
-        AgentKind::Devin,
-        Some(AgentKind::Claude),
-        None,
-        None,
-        &json!({"refusedTurns":{"claude-sonnet-5-5":{
-            "code":-32603,
-            "message":"There's an issue with the selected model (sonnet).",
-            "data":{"errorKind":"model_not_found"}
-        }}}),
-    )
-    .await;
-    assert_eq!(settle["isError"], false, "{settle}");
-    fixture
-        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+#[test]
+fn automatic_selection_moves_on_when_the_account_cannot_use_a_model() {
+    run_with_three_quarters_of_the_stack(async {
+        let (fixture, assistant, crew, settle) = claude_review_with(
+            AgentKind::Devin,
+            Some(AgentKind::Claude),
+            None,
+            None,
+            &json!({"refusedTurns":{"claude-sonnet-5-5":{
+                "code":-32603,
+                "message":"There's an issue with the selected model (sonnet).",
+                "data":{"errorKind":"model_not_found"}
+            }}}),
+        )
         .await;
-    let task_id = fixture.tasks().remove(0).id;
-    assert_eq!(
-        reviewer_models(&fixture, task_id),
-        ["claude-sonnet-5-5", "claude-opus-5-5"]
-    );
-    assert_eq!(review_events(&fixture, task_id).len(), 1);
-    fixture.stop(assistant, crew).await;
+        assert_eq!(settle["isError"], false, "{settle}");
+        fixture
+            .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 3)
+            .await;
+        let task_id = fixture.tasks().remove(0).id;
+        assert_eq!(
+            reviewer_models(&fixture, task_id),
+            ["claude-sonnet-5-5", "claude-opus-5-5"]
+        );
+        assert_eq!(review_events(&fixture, task_id).len(), 1);
+        fixture.stop(assistant, crew).await;
+    });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

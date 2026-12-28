@@ -1167,6 +1167,18 @@ impl Git {
     }
 
     async fn clear_creation_record(&self, task_id: TaskId) -> Result<()> {
+        let recorded = self
+            .execute(
+                &self.repo,
+                argv!["config", "--get", Self::creation_key(task_id)],
+            )
+            .await?;
+        if recorded.status.code() == Some(1) {
+            return Ok(());
+        }
+        if !recorded.status.success() {
+            return Err(recorded.failure());
+        }
         let output = self
             .execute(
                 &self.repo,

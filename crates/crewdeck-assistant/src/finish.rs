@@ -17,6 +17,7 @@ use crate::backend::{
     escape_html, is_finished, map_crew_error, map_store_error, read_store, works_in_cloud,
 };
 use crate::keyed_task::KeyedTask;
+use crate::on_heap;
 use crate::prompt::overtaken_guidance;
 
 pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
@@ -153,7 +154,7 @@ where
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         if let Some(card_id) = answered_without_outcome(&state) {
-            return self.finish_answered(task_id, card_id).await;
+            return on_heap(|| self.finish_answered(task_id, card_id)).await;
         }
         let has_local_merge = latest_local_merged_head(&state.events).is_some();
         let worktree = match git.open_worktree(task_id).await {
@@ -421,8 +422,8 @@ where
             LAND_OPTION | DISCARD_OPTION if has_local_refusal(&state.events, card_id) => {
                 Ok(LocalMergeAnswer::Refused)
             }
-            LAND_OPTION => self.land_answered(state, &card, &record).await,
-            DISCARD_OPTION => self.discard_answered(state, &card, &record, None).await,
+            LAND_OPTION => on_heap(|| self.land_answered(state, &card, &record)).await,
+            DISCARD_OPTION => on_heap(|| self.discard_answered(state, &card, &record, None)).await,
             other => Err(AssistantToolError::Internal(format!(
                 "local merge card {card_id} has unexpected answer `{other}`"
             ))),

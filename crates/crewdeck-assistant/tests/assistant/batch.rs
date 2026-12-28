@@ -16,7 +16,10 @@ use crate::finish::{
     answer, answer_with_note, cards, events, kept_ref, ref_exists, run_git, task, wait_until,
 };
 use crate::review::{install_crew_script, reviewer_turn};
-use crate::support::{Fixture, git_output, immediate_turn, mcp_results, received_prompts};
+use crate::support::{
+    Fixture, git_output, immediate_turn, mcp_results, received_prompts,
+    run_with_three_quarters_of_the_stack,
+};
 
 const BUILDER: &str = "swe-2-1-medium";
 const LATE_DISCARD_PROMPT: &str = "crewdeck did not carry that answer out";
@@ -455,75 +458,77 @@ async fn one_card_lands_the_finished_tasks_together_and_leaves_out_a_conflict() 
     shelf.fixture.stop(assistant, crew).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_care_reviews_the_combined_work_with_a_model_no_builder_used() {
-    let shelf = Shelf::new(CareLevel::Default).await;
-    let one = shelf.finished("Add one", "one.txt", "one\n").await;
-    let two = shelf
-        .finished_with("Add two", "two.txt", "two\n", "opus")
-        .await;
-    install_crew_script(
-        &shelf.fixture,
-        &json!([immediate_turn()]),
-        "sonnet",
-        &json!([reviewer_turn("looksGood", "they fit", &json!([]))]),
-        &[BUILDER, "opus", "sonnet"],
-    );
-    shelf.script(&[settle("done", &[&one, &two])]);
-    let (assistant, crew) = shelf.fixture.start_with_nested_crew_state().await;
-    shelf.fixture.post_user("settle them").await;
-    wait_until(|| settle_results(&shelf.fixture).len() == 2, "two settles").await;
-    assert!(shelf.batch_cards().is_empty());
-    assert!(
-        settle_results(&shelf.fixture)[1]["landTogether"]
-            .as_str()
-            .expect("news")
-            .starts_with("An independent review now looks at ")
-    );
+#[test]
+fn default_care_reviews_the_combined_work_with_a_model_no_builder_used() {
+    run_with_three_quarters_of_the_stack(async {
+        let shelf = Shelf::new(CareLevel::Default).await;
+        let one = shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = shelf
+            .finished_with("Add two", "two.txt", "two\n", "opus")
+            .await;
+        install_crew_script(
+            &shelf.fixture,
+            &json!([immediate_turn()]),
+            "sonnet",
+            &json!([reviewer_turn("looksGood", "they fit", &json!([]))]),
+            &[BUILDER, "opus", "sonnet"],
+        );
+        shelf.script(&[settle("done", &[&one, &two])]);
+        let (assistant, crew) = shelf.fixture.start_with_nested_crew_state().await;
+        shelf.fixture.post_user("settle them").await;
+        wait_until(|| settle_results(&shelf.fixture).len() == 2, "two settles").await;
+        assert!(shelf.batch_cards().is_empty());
+        assert!(
+            settle_results(&shelf.fixture)[1]["landTogether"]
+                .as_str()
+                .expect("news")
+                .starts_with("An independent review now looks at ")
+        );
 
-    let card = shelf.wait_for_batch_card().await;
-    let request = events(&shelf.fixture, one.id)
-        .into_iter()
-        .rev()
-        .find_map(|event| match event.kind {
-            TaskEventKind::ReviewRequested { request, .. } => Some(request),
-            _ => None,
-        })
-        .expect("combined review request");
-    assert_eq!(request.reviewer_model, "sonnet");
-    assert_eq!(request.base, shelf.main());
-    assert!(
-        card.body_html.starts_with(&format!(
-            "<p>Review: looks good · sonnet on Devin · head {}</p>",
-            &request.head[..12]
-        )),
-        "{}",
-        card.body_html
-    );
-    let brief = received_prompts(&crate::support::read_log_lines(&shelf.fixture.crew_log))
-        .into_iter()
-        .find(|prompt| prompt.contains("2 finished tasks of one project"))
-        .expect("combined review brief");
-    for text in ["brief of Add one", "brief of Add two", "one.txt", "two.txt"] {
-        assert!(brief.contains(text), "{text}");
-    }
-    let lines = shelf
-        .fixture
-        .wait_for_assistant_log(|lines| {
-            received_prompts(lines).iter().any(|prompt| {
-                prompt.contains("joined into one commit, not at the task named above")
+        let card = shelf.wait_for_batch_card().await;
+        let request = events(&shelf.fixture, one.id)
+            .into_iter()
+            .rev()
+            .find_map(|event| match event.kind {
+                TaskEventKind::ReviewRequested { request, .. } => Some(request),
+                _ => None,
             })
-        })
-        .await;
-    let told = received_prompts(&lines).pop().expect("review message");
-    assert!(told.contains("You need to do nothing more for this review."));
-    assert!(!told.contains("call settle_task with outcome done again to offer the work"));
+            .expect("combined review request");
+        assert_eq!(request.reviewer_model, "sonnet");
+        assert_eq!(request.base, shelf.main());
+        assert!(
+            card.body_html.starts_with(&format!(
+                "<p>Review: looks good · sonnet on Devin · head {}</p>",
+                &request.head[..12]
+            )),
+            "{}",
+            card.body_html
+        );
+        let brief = received_prompts(&crate::support::read_log_lines(&shelf.fixture.crew_log))
+            .into_iter()
+            .find(|prompt| prompt.contains("2 finished tasks of one project"))
+            .expect("combined review brief");
+        for text in ["brief of Add one", "brief of Add two", "one.txt", "two.txt"] {
+            assert!(brief.contains(text), "{text}");
+        }
+        let lines = shelf
+            .fixture
+            .wait_for_assistant_log(|lines| {
+                received_prompts(lines).iter().any(|prompt| {
+                    prompt.contains("joined into one commit, not at the task named above")
+                })
+            })
+            .await;
+        let told = received_prompts(&lines).pop().expect("review message");
+        assert!(told.contains("You need to do nothing more for this review."));
+        assert!(!told.contains("call settle_task with outcome done again to offer the work"));
 
-    answer(&shelf.fixture, &card, "land").await;
-    shelf.wait_for_done(&[&one, &two]).await;
-    assert_eq!(shelf.main(), request.head);
-    shelf.fixture.wait_for_assistant_empty().await;
-    shelf.fixture.stop(assistant, crew).await;
+        answer(&shelf.fixture, &card, "land").await;
+        shelf.wait_for_done(&[&one, &two]).await;
+        assert_eq!(shelf.main(), request.head);
+        shelf.fixture.wait_for_assistant_empty().await;
+        shelf.fixture.stop(assistant, crew).await;
+    });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
