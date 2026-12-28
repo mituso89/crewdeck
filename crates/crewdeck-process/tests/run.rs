@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use crewdeck_process::{Ended, Finished, Kept, Limits, group_output, run};
+use crewdeck_process::{Ended, Finished, Limits, group_output, run};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
@@ -14,7 +14,7 @@ use tokio::process::Command;
 const PATIENT: Duration = Duration::from_secs(60);
 const LIMITS: Limits = Limits {
     time: PATIENT,
-    output: Kept::End(64 * 1024),
+    output_bytes: 64 * 1024,
 };
 
 fn program(args: &[&str]) -> Command {
@@ -57,11 +57,16 @@ async fn arguments_reach_the_program_as_they_are_without_a_shell() {
 
 #[tokio::test]
 async fn input_larger_than_a_pipe_reaches_the_program() {
-    let input = vec![b'x'; 1024 * 1024];
-    let done = finished(&["echo"], Some(&input), LIMITS).await;
+    let input: Vec<u8> = (0..=250).cycle().take(1024 * 1024).collect();
+    let limits = Limits {
+        output_bytes: input.len(),
+        ..LIMITS
+    };
+    let done = finished(&["echo"], Some(&input), limits).await;
     assert!(done.succeeded());
-    assert!(done.stdout.cut);
-    assert_eq!(done.stdout.bytes, input[..64 * 1024]);
+    assert!(!done.stdout.cut);
+    assert_eq!(done.stdout.bytes.len(), input.len());
+    assert!(done.stdout.bytes == input);
 }
 
 #[tokio::test]
@@ -89,15 +94,15 @@ async fn a_failure_keeps_its_exit_code_and_both_outputs() {
 }
 
 #[tokio::test]
-async fn long_output_keeps_its_last_or_first_part() {
-    let limits = |output| Limits { output, ..LIMITS };
-    let last = finished(&["count", "50000"], None, limits(Kept::End(11))).await;
-    assert!(last.stdout.cut);
-    assert_eq!(last.stdout.text(), "line 49999\n");
-    let first = finished(&["count", "50000"], None, limits(Kept::Start(7))).await;
-    assert!(first.succeeded());
-    assert!(first.stdout.cut);
-    assert_eq!(first.stdout.text(), "line 0\n");
+async fn long_output_keeps_its_last_part() {
+    let limits = Limits {
+        output_bytes: 11,
+        ..LIMITS
+    };
+    let done = finished(&["count", "50000"], None, limits).await;
+    assert!(done.succeeded());
+    assert!(done.stdout.cut);
+    assert_eq!(done.stdout.text(), "line 49999\n");
 }
 
 #[tokio::test]

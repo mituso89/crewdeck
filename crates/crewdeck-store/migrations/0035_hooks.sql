@@ -5,13 +5,19 @@ CREATE TABLE hooks (
     kind TEXT NOT NULL CHECK (kind IN ('webhook', 'slack', 'teams', 'script', 'beforeStart')),
     events TEXT NOT NULL DEFAULT '[]',
     command TEXT CHECK (command <> ''),
+    key_service TEXT CHECK (key_service <> ''),
+    key_name TEXT CHECK (key_name <> ''),
     enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     paused_reason TEXT CHECK (paused_reason <> ''),
     last_event_seq INTEGER NOT NULL,
     created_at_ms INTEGER NOT NULL,
     CHECK ((command IS NOT NULL) = (kind IN ('script', 'beforeStart'))),
+    CHECK ((key_service IS NOT NULL) = (kind IN ('webhook', 'slack', 'teams'))),
+    CHECK ((key_name IS NOT NULL) = (kind IN ('webhook', 'slack', 'teams'))),
     CHECK (paused_reason IS NULL OR enabled = 0)
 ) STRICT;
+
+CREATE UNIQUE INDEX hooks_by_name ON hooks (ifnull(project_id, ''), name);
 
 CREATE TABLE hook_runs (
     id TEXT PRIMARY KEY NOT NULL,

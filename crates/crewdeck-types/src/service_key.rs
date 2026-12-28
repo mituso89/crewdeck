@@ -64,6 +64,7 @@ pub struct KeyLink {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyRefusal {
     Missing(KeyLink),
+    ValueMissing(KeyLink),
     Unreadable { link: KeyLink, reason: String },
 }
 
@@ -73,6 +74,10 @@ impl fmt::Display for KeyRefusal {
             Self::Missing(KeyLink { service, name }) => write!(
                 formatter,
                 "the key {name} for {service} is missing; add it again in Settings > Service keys or with crewdeck-cli service-key add"
+            ),
+            Self::ValueMissing(KeyLink { service, name }) => write!(
+                formatter,
+                "the key {name} for {service} is missing from this computer's key store; replace it in Settings > Service keys, or delete it and add it again with crewdeck-cli service-key"
             ),
             Self::Unreadable {
                 link: KeyLink { service, name },

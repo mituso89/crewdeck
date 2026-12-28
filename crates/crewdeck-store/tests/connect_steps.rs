@@ -32,7 +32,8 @@ const CHECK: &str = "INSERT INTO project_checks (id, project_id, position, comma
 const CHECK_RUN: &str = "INSERT INTO check_runs
     (id, project_id, base, base_head, head, command, result, started_at_ms, ended_at_ms)";
 const HOOK: &str = "INSERT INTO hooks
-    (id, name, project_id, kind, command, enabled, paused_reason, last_event_seq, created_at_ms)";
+    (id, name, project_id, kind, command, key_service, key_name, enabled, paused_reason,
+     last_event_seq, created_at_ms)";
 const HOOK_RUN: &str = "INSERT INTO hook_runs
     (id, hook_id, task_id, event, event_seq, result, created_at_ms, ended_at_ms, next_try_at_ms)";
 
@@ -178,19 +179,74 @@ fn a_check_run_has_a_result_exactly_when_it_ended() {
 #[test]
 fn only_a_script_hook_has_a_command_and_only_a_hook_that_is_off_has_a_reason() {
     let upgraded = upgraded();
-    upgraded.takes(HOOK, "'a', 'Team', NULL, 'teams', NULL, 1, NULL, 0, 1");
+    upgraded.takes(
+        HOOK,
+        "'a', 'Team', NULL, 'teams', NULL, 'Teams', 'team', 1, NULL, 0, 1",
+    );
     upgraded.takes(
         HOOK,
         &format!(
-            "'b', 'Ticket', '{PROJECT}', 'beforeStart', '[\"ticket\"]', 0, 'failed 10 times', 0, 1"
+            "'b', 'Ticket', '{PROJECT}', 'beforeStart', '[\"ticket\"]', NULL, NULL, 0, 'failed 10 times', 0, 1"
         ),
     );
-    upgraded.refuses(HOOK, "'c', 'Script', NULL, 'script', NULL, 1, NULL, 0, 1");
     upgraded.refuses(
         HOOK,
-        "'d', 'Web', NULL, 'webhook', '[\"x\"]', 1, NULL, 0, 1",
+        "'c', 'Script', NULL, 'script', NULL, NULL, NULL, 1, NULL, 0, 1",
     );
-    upgraded.refuses(HOOK, "'e', 'Web', NULL, 'webhook', NULL, 1, 'why', 0, 1");
+    upgraded.refuses(
+        HOOK,
+        "'d', 'Web', NULL, 'webhook', '[\"x\"]', 'Web', 'web', 1, NULL, 0, 1",
+    );
+    upgraded.refuses(
+        HOOK,
+        "'e', 'Web', NULL, 'webhook', NULL, 'Web', 'web', 1, 'why', 0, 1",
+    );
+}
+
+#[test]
+fn a_hook_that_sends_to_an_address_names_its_key_and_a_program_hook_has_none() {
+    let upgraded = upgraded();
+    let hook = |kind: &str, command: &str, service: &str, name: &str| {
+        format!("'{kind}', '{kind}', NULL, '{kind}', {command}, {service}, {name}, 1, NULL, 0, 1")
+    };
+    for kind in ["webhook", "slack", "teams"] {
+        for (service, name) in [
+            ("NULL", "NULL"),
+            ("'Chat'", "NULL"),
+            ("NULL", "'team'"),
+            ("''", "'team'"),
+            ("'Chat'", "''"),
+        ] {
+            upgraded.refuses(HOOK, &hook(kind, "NULL", service, name));
+        }
+        upgraded.takes(HOOK, &hook(kind, "NULL", "'Chat'", "'team'"));
+    }
+    for kind in ["script", "beforeStart"] {
+        let command = "'[\"true\"]'";
+        for (service, name) in [("'Chat'", "'team'"), ("'Chat'", "NULL"), ("NULL", "'team'")] {
+            upgraded.refuses(HOOK, &hook(kind, command, service, name));
+        }
+        upgraded.takes(HOOK, &hook(kind, command, "NULL", "NULL"));
+    }
+}
+
+#[test]
+fn a_hook_name_is_used_once_in_a_project_and_once_for_all_projects() {
+    let upgraded = upgraded();
+    let other = "018f3f3c-7f42-7000-8000-000000000009";
+    upgraded.takes(
+        "INSERT INTO projects (id, name, repo_path, created_at_ms)",
+        &format!("'{other}', 'pier', '/repos/pier', 1"),
+    );
+    let hook = |id: &str, name: &str, project: &str| {
+        format!("'{id}', '{name}', {project}, 'teams', NULL, 'Teams', 'team', 1, NULL, 0, 1")
+    };
+    let (harbor, pier) = (format!("'{PROJECT}'"), format!("'{other}'"));
+    for (id, project) in [("a", "NULL"), ("b", &harbor), ("c", &pier)] {
+        upgraded.takes(HOOK, &hook(id, "Team", project));
+        upgraded.refuses(HOOK, &hook("again", "Team", project));
+        upgraded.takes(HOOK, &hook(&format!("{id}-other"), "Other", project));
+    }
 }
 
 #[test]
@@ -201,7 +257,10 @@ fn a_hook_gets_each_saved_event_once_and_its_runs_go_with_it() {
         "INSERT INTO task_events (seq, task_id, at_ms, body)",
         &format!("7, '{task}', 1, '{{}}'"),
     );
-    upgraded.takes(HOOK, "'a', 'Team', NULL, 'teams', NULL, 1, NULL, 0, 1");
+    upgraded.takes(
+        HOOK,
+        "'a', 'Team', NULL, 'teams', NULL, 'Teams', 'team', 1, NULL, 0, 1",
+    );
     let run = |id: &str, event_seq: &str, result: &str, ended: &str, next: &str| {
         format!("'{id}', 'a', '{task}', 'task.started', {event_seq}, {result}, 1, {ended}, {next}")
     };

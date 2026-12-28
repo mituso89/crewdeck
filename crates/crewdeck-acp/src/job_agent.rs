@@ -6,13 +6,13 @@ use agent_client_protocol::{
     AcpAgentConfig, Agent, BoxFuture, ByteStreams, Channel, Client, ConnectTo, ConnectionDriver,
     Error,
 };
-use crewdeck_process::{Kept, KeptOutput, ProcessTree, read_kept};
+use crewdeck_process::{KeptOutput, ProcessTree, read_kept};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio_util::compat::{Compat, TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
 
 const EXIT_GRACE: Duration = Duration::from_secs(1);
-const STDERR_TAIL: Kept = Kept::End(64 * 1024);
+const STDERR_TAIL_BYTES: usize = 64 * 1024;
 
 type Streams = ByteStreams<Compat<ChildStdin>, Compat<ChildStdout>>;
 type Work = BoxFuture<'static, Result<(), Error>>;
@@ -43,7 +43,7 @@ impl JobAgent {
             ByteStreams::new(stdin.compat_write(), stdout.compat()),
             Process {
                 tree,
-                stderr: tokio::spawn(read_kept(stderr, STDERR_TAIL)),
+                stderr: tokio::spawn(read_kept(stderr, STDERR_TAIL_BYTES)),
             },
         ))
     }

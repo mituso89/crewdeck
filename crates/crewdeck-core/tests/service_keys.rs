@@ -467,6 +467,15 @@ async fn a_missing_value_and_a_key_store_that_does_not_answer_are_told_apart() {
     let refusal = fixture.keys.key(&wanted).await.unwrap_err();
     assert_eq!(
         refusal.to_string(),
+        "the key Outreach for Azure DevOps is missing from this computer's key store; replace it in Settings > Service keys, or delete it and add it again with crewdeck-cli service-key"
+    );
+
+    fixture.keys.delete(key.id).await.unwrap();
+    let refusal = fixture.keys.key(&wanted).await.unwrap_err();
+    assert_eq!(
+        refusal.to_string(),
         "the key Outreach for Azure DevOps is missing; add it again in Settings > Service keys or with crewdeck-cli service-key add"
     );
+    fixture.added("Outreach").await;
+    assert_eq!(fixture.keys.key(&wanted).await, Ok(secret(VALUE)));
 }

@@ -1098,11 +1098,9 @@ pub(crate) async fn ask<T: DeserializeOwned>(
 ) -> Result<T, String> {
     let control = require_running_core(data_dir).await?;
     let late = |error: reqwest::Error| late_request_error(&error, wait);
-    let response = reqwest::Client::builder()
-        .timeout(wait)
-        .build()
-        .map_err(|error| error.to_string())?
+    let response = client()?
         .post(format!("{}{path}", control.url))
+        .timeout(wait)
         .bearer_auth(&control.token)
         .json(input)
         .send()
@@ -1882,6 +1880,7 @@ async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
 
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .no_proxy()
         .timeout(CONTROL_ANSWER_WAIT)
         .build()
         .map_err(|error| error.to_string())

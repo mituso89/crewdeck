@@ -6,14 +6,14 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{ChildStdin, Command};
 
 use crate::kept::read_into;
-use crate::{Kept, KeptOutput, ProcessTree};
+use crate::{KeptOutput, ProcessTree};
 
 const LAST_OUTPUT_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub time: Duration,
-    pub output: Kept,
+    pub output_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +57,8 @@ pub async fn run(
         let streams = async {
             tokio::join!(
                 write_all(pipes.0, input),
-                read_into(&mut stdout, pipes.1, limits.output),
-                read_into(&mut stderr, pipes.2, limits.output),
+                read_into(&mut stdout, pipes.1, limits.output_bytes),
+                read_into(&mut stderr, pipes.2, limits.output_bytes),
             );
         };
         tokio::pin!(streams);

@@ -1272,6 +1272,46 @@ fn a_key_that_is_empty_or_not_one_line_of_text_is_refused_with_one_line() {
 }
 
 #[test]
+fn a_service_key_never_goes_through_a_proxy() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").expect("proxy");
+    proxy.set_nonblocking(true).expect("nonblocking proxy");
+    let address = format!("http://{}", proxy.local_addr().expect("proxy address"));
+    let file = dir.path().join("input");
+    std::fs::write(&file, "glpat-top-secret").expect("write the key");
+
+    let mut command = support::cli_command(&data);
+    for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(name, &address);
+    }
+    let output = command
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .args([
+            "service-key",
+            "add",
+            "--service",
+            "GitLab",
+            "--name",
+            "work",
+        ])
+        .stdin(std::fs::File::open(&file).expect("open the key"))
+        .output()
+        .expect("add the key");
+
+    let connection = proxy.accept().map(|(_, from)| from);
+    assert!(
+        matches!(&connection, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "{connection:?}"
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(printed(&data, &["service-key", "list"]).contains("  GitLab  work  saved 20"));
+}
+
+#[test]
 fn service_keys_need_a_running_core() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

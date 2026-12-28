@@ -70,6 +70,7 @@ The keys are kept in the key store of your system:
 
 In crewdeck's own data folder are only the service, the name and the dates.
 So a copy of the data folder does not carry your keys to another computer.
+There, the list still shows each key, but its value is missing: use `Replace` in Settings, or delete the key and add it again with `crewdeck-cli service-key`.
 
 ## When the key store does not work
 

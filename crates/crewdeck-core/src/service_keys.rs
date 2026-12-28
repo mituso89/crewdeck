@@ -27,7 +27,7 @@ pub enum ServiceKeyError {
     )]
     NotOneLine,
     #[error(
-        "there is already a key named {name} for {service}; replace that one, or choose another name"
+        "there is already a key named {name} for {service}; choose another name, replace that one in Settings > Service keys, or delete it first with crewdeck-cli service-key delete"
     )]
     AlreadySaved { service: String, name: String },
     #[error(
@@ -39,7 +39,7 @@ pub enum ServiceKeyError {
     #[error("this computer's key store could not be read: {0}")]
     NotRead(SecretError),
     #[error(
-        "the value of {service} {name} is no longer in this computer's key store; replace it in Settings > Service keys"
+        "the value of {service} {name} is no longer in this computer's key store; replace it in Settings > Service keys, or delete it and add it again with crewdeck-cli service-key"
     )]
     ValueMissing { service: String, name: String },
     #[error("{0}")]
@@ -238,15 +238,21 @@ impl ServiceKeys {
         Ok(keys.into_iter().find(|key| has_label(key, service, name)))
     }
 
-    async fn linked(&self, link: &KeyLink) -> Result<Option<SecretText>, ServiceKeyError> {
-        let (service, name) = (one_spaced(&link.service), one_spaced(&link.name));
-        let Some(key) = self.labelled(&service, &name).await? else {
-            return Ok(None);
+    async fn linked(&self, link: &KeyLink) -> Result<SecretText, KeyRefusal> {
+        let unreadable = |error: ServiceKeyError| KeyRefusal::Unreadable {
+            link: link.clone(),
+            reason: error.to_string(),
         };
-        match self.value(key.id).await {
-            Err(ServiceKeyError::ValueMissing { .. }) => Ok(None),
-            value => value.map(Some),
-        }
+        let (service, name) = (one_spaced(&link.service), one_spaced(&link.name));
+        let key = self
+            .labelled(&service, &name)
+            .await
+            .map_err(unreadable)?
+            .ok_or_else(|| KeyRefusal::Missing(link.clone()))?;
+        self.value(key.id).await.map_err(|error| match error {
+            ServiceKeyError::ValueMissing { .. } => KeyRefusal::ValueMissing(link.clone()),
+            error => unreadable(error),
+        })
     }
 
     async fn keep(
@@ -329,15 +335,6 @@ impl ServiceKeys {
 
 impl KeySource for ServiceKeys {
     fn key<'a>(&'a self, link: &'a KeyLink) -> KeyAnswer<'a> {
-        Box::pin(async move {
-            match self.linked(link).await {
-                Ok(Some(value)) => Ok(value),
-                Ok(None) => Err(KeyRefusal::Missing(link.clone())),
-                Err(error) => Err(KeyRefusal::Unreadable {
-                    link: link.clone(),
-                    reason: error.to_string(),
-                }),
-            }
-        })
+        Box::pin(self.linked(link))
     }
 }
