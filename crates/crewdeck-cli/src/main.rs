@@ -527,7 +527,9 @@ async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Resul
 #[cfg(unix)]
 async fn hangup_unless_ignored() -> std::io::Result<Option<Signal>> {
     let hangup = SignalKind::hangup();
-    let ends_a_child = tokio::process::Command::new("/bin/sh")
+    let mut child = tokio::process::Command::new("/bin/sh");
+    crewdeck_types::clean_program_env(child.as_std_mut());
+    let ends_a_child = child
         .args(["-c", "kill -HUP $$"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

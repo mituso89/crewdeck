@@ -136,13 +136,14 @@ npm run bundle
 ```
 
 This builds the package for the host platform and includes the matching `crewdeck-cli` sidecar.
+On Linux it also needs `squashfs-tools` (`sudo apt install squashfs-tools`), because the last step repairs the start script inside the AppImage.
 To select a Rust target or the universal macOS target, pass it after `--`:
 
 ```sh
 npm run bundle -- --target universal-apple-darwin
 ```
 
-Direct `tauri build` and `tauri bundle` invocations are not supported package builds, because they do not run the complete sidecar packaging path.
+Direct `tauri build` and `tauri bundle` invocations are not supported package builds, because they leave out the sidecar and the AppImage repair.
 
 ## Headless CLI
 

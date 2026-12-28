@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { checkPackingTools, repairAppImages } from './repair-appimage.mjs';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tauriCli = path.join(root, 'ui', 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
 const sidecarScript = path.join(root, 'scripts', 'build-cli-sidecar.mjs');
@@ -25,6 +27,14 @@ for (const variable of appleSigningVariables) {
 function fail(message) {
   console.error(`build-bundle: ${message}`);
   process.exit(1);
+}
+
+function attempt(step) {
+  try {
+    step();
+  } catch (error) {
+    fail(error.message);
+  }
 }
 
 function run(args) {
@@ -88,8 +98,17 @@ if (!/^[A-Za-z0-9_-]+$/.test(target)) {
 }
 const targetArgs = ['--target', target];
 const isMacOS = target.endsWith('-apple-darwin');
+const isLinux = target.includes('-linux-');
 const signingArgs = isMacOS ? [] : ['--no-sign'];
 
+if (isLinux) {
+  attempt(checkPackingTools);
+}
 run([tauriCli, 'build', '--ci', '--no-bundle', ...targetArgs]);
 run([sidecarScript, ...targetArgs]);
 run([tauriCli, 'bundle', '--ci', ...signingArgs, ...targetArgs, '--config', sidecarConfig]);
+if (isLinux) {
+  const targetDirectory = path.resolve(root, process.env.CARGO_TARGET_DIR || 'target');
+  const appImages = path.join(targetDirectory, target, 'release', 'bundle', 'appimage');
+  attempt(() => repairAppImages(appImages));
+}

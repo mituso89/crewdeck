@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use crewdeck_types::clean_program_env;
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 
@@ -243,6 +244,7 @@ fn command_with_env(
     environment: &[(&str, &std::ffi::OsStr)],
 ) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
+    clean_program_env(git.as_std_mut());
     for name in REPOSITORY_ENV {
         git.env_remove(name);
     }

@@ -1,3 +1,4 @@
+mod agent_config;
 mod claude_folder;
 mod codex;
 mod devin_auth;
