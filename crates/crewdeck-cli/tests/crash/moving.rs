@@ -34,6 +34,15 @@ fn record(data: &Path, task: &str) -> TaskRecord {
         .expect("task")
 }
 
+fn has_crew_report(record: &TaskRecord) -> bool {
+    record.messages.iter().any(|message| {
+        matches!(
+            message.body,
+            crewdeck_types::InboxMessageBody::CrewReport { .. }
+        )
+    })
+}
+
 fn version_in(preview: &str) -> String {
     preview
         .lines()
@@ -136,12 +145,7 @@ impl CrashFixture {
             || {
                 tasks_json(&self.data).first().is_some_and(|task| {
                     let id = task["id"].as_str().expect("task id");
-                    record(&self.data, id).messages.iter().any(|message| {
-                        matches!(
-                            message.body,
-                            crewdeck_types::InboxMessageBody::CrewReport { .. }
-                        )
-                    })
+                    has_crew_report(&record(&self.data, id))
                 })
             },
             "the crewmate's report",
@@ -458,8 +462,11 @@ fn a_crewmate_that_is_starting_again_holds_the_move_back() {
 
     std::fs::write(&release, "").expect("release the crewmate");
     wait_for(
-        || record(&here.data, &task).sessions[0].state == SessionState::Active,
-        "the crewmate to be back",
+        || {
+            let record = record(&here.data, &task);
+            record.sessions[0].state == SessionState::Active && has_crew_report(&record)
+        },
+        "the crewmate to be back and to end its turn",
     );
     here.move_away(&task);
     here.assert_moved(&task);
