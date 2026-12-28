@@ -153,14 +153,29 @@ Only the `Sign the update files` step of the `sign` job gets them, after all pac
 The next step checks each signature against the public key in the app before it writes `latest.json`, so a wrong key stops the release.
 
 `scripts/release-updates.mjs` does the signing and writes the file.
-Its tests make their own throwaway keys and run in CI.
-They need the UI packages from `npm ci` in `ui/`; run them from the repository root:
+Its tests make their own throwaway keys.
+
+If the private key is lost, installed apps cannot accept further updates and must be installed again by hand.
+
+### The start script of the AppImage
+
+The start script `AppRun` comes from linuxdeploy and begins with `/usr/bin/env`.
+When an older crewdeck AppImage starts the new one after an update, `env` gets the old AppImage's libraries and can fail before the script runs.
+`npm run bundle` therefore ends with `scripts/repair-appimage.mjs`: the script then begins with `/bin/bash` and first drops the library folders of any AppImage from `LD_LIBRARY_PATH`.
+Packaging stops with an error when `AppRun` is missing, is not the script that linuxdeploy writes, or did not get the repair.
+
+The app itself keeps the AppImage's `LD_LIBRARY_PATH`, because the WebKit helper programs of its window need it.
+Every other program that crewdeck starts must get the user's own value, and must not get the AppImage's `PYTHONHOME`, which stops every Python program.
+Pass each new `Command` to `clean_program_env` from `crewdeck-types`, which does both.
+
+### Tests of the release scripts
+
+The tests of both scripts run in CI.
+They need the UI packages from `npm ci` in `ui/` and `squashfs-tools`; run them from the repository root:
 
 ```sh
 node --test scripts/*.test.mjs
 ```
-
-If the private key is lost, installed apps cannot accept further updates and must be installed again by hand.
 
 ## Contract
 
