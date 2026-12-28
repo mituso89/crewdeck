@@ -1844,7 +1844,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Moving a task has been tested with scripted agents and a local Git server, not on github.com itself, and not by hand on macOS or Windows.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
-- Sharing a card was tried by hand on Linux against GitHub itself; on macOS and Windows only the automated tests ran.
+- Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.
 - [Service keys](#service-keys) can be saved, but no part of crewdeck uses them yet.
 - A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
 - `crewdeck-cli` has no command for service keys; use Settings > Service keys in the desktop app.
