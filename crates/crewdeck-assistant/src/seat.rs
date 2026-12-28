@@ -23,6 +23,7 @@ use crate::backend::{
 use crate::directions;
 use crate::finish::LocalMergeAnswer;
 use crate::keyed_task::KeyedTask;
+use crate::on_heap;
 use crate::prompt::{self, BatchContext, LocalMergeOutcome, RenderContext};
 use crate::pull_request::PullRequestAnswer;
 use crate::unhandled::{report_interrupted, report_unhandled, report_while_unavailable};
@@ -642,7 +643,7 @@ where
         {
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
             crewdeck_types::crash_point("assistant.answer.before-act");
-            match backend.answer_pull_request(*card_id).await {
+            match on_heap(|| backend.answer_pull_request(*card_id)).await {
                 Ok(PullRequestAnswer::NotPullRequest) => {}
                 Ok(
                     answer @ (PullRequestAnswer::Refused { .. } | PullRequestAnswer::Held { .. }),
@@ -662,7 +663,7 @@ where
             let answered = if pull_request_answer.is_some() {
                 Ok(LocalMergeAnswer::NotLocal)
             } else {
-                backend.answer_local_merge(*card_id).await
+                on_heap(|| backend.answer_local_merge(*card_id)).await
             };
             overtaken_tasks = backend.tasks_overtaken_by(*card_id).await;
             match answered {
@@ -695,7 +696,7 @@ where
                     | crewdeck_mcp::AssistantToolError::Internal(reason),
                 ) => local_merge_failure = Some(reason),
             }
-            cloud_reload_answer = match backend.answer_cloud_reload(*card_id).await {
+            cloud_reload_answer = match on_heap(|| backend.answer_cloud_reload(*card_id)).await {
                 Ok(answer) => answer,
                 Err(
                     crewdeck_mcp::AssistantToolError::Refused(reason)
@@ -705,9 +706,7 @@ where
         }
 
         if let InboxMessageBody::ReviewReported { session_id, review } = &message.body {
-            backend
-                .offer_reviewed_batch(*session_id, review.head.clone())
-                .await;
+            on_heap(|| backend.offer_reviewed_batch(*session_id, review.head.clone())).await;
         }
 
         let (project_id, attached) = match &message.body {
@@ -989,7 +988,7 @@ where
         }
         *backoff = next_backoff(delay);
         let opened = tokio::select! {
-            opened = open_session(store, runtime, config, mcp, backend, events) => Some(opened),
+            opened = on_heap(|| open_session(store, runtime, config, mcp, backend, events)) => Some(opened),
             () = stop_requested(shutdown) => None,
         };
         let Some(opened) = opened else {
