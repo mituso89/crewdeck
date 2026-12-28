@@ -439,6 +439,58 @@ async fn codex_refuses_to_start_when_its_temp_folder_is_a_symlink() {
     assert!(!fixture.log.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_refuses_to_start_when_its_keep_folder_is_not_a_real_folder() {
+    for is_symlink in [true, false] {
+        let fixture = FakeFixture::new(&base_script(&one_turn()));
+        let runtime = fixture.runtime_for(AgentProfile::codex());
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+        let work = fixture.dir.path().join("refs/heads/crewdeck/work");
+        let own = work.join("own");
+        let other = work.join("other");
+        let keep = own.join("keep");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("task"), "other head\n").unwrap();
+        if is_symlink {
+            std::os::unix::fs::symlink("../other", &keep).unwrap();
+        } else {
+            std::fs::write(&keep, "a file\n").unwrap();
+        }
+        request.sandbox.write = vec![own, keep];
+
+        assert!(runtime.new_session(request).await.is_err());
+
+        assert!(!fixture.log.exists());
+        assert!(!fixture.state_dir.join("codex-launch.json").exists());
+        let names = std::fs::read_dir(&other)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["task"]);
+        assert_eq!(
+            std::fs::read_to_string(other.join("task")).unwrap(),
+            "other head\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn codex_start_creates_a_missing_keep_folder_and_accepts_it_again() {
+    let fixture = FakeFixture::new(&base_script(&one_turn()));
+    let runtime = fixture.runtime_for(AgentProfile::codex());
+    let own = fixture.dir.path().join("refs/heads/crewdeck/work/own");
+    let keep = own.join("keep");
+    for _ in 0..2 {
+        let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
+        request.sandbox.write = vec![own.clone(), keep.clone()];
+        let started = runtime.new_session(request).await.unwrap();
+        close_session(started.session.clone()).await;
+        assert!(keep.is_dir());
+    }
+}
+
 #[tokio::test]
 async fn codex_new_session_applies_the_preferred_model_when_the_session_lists_it() {
     let lines = startup_log(AgentProfile::codex(), None, None, None).await;

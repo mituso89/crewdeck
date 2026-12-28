@@ -33,7 +33,6 @@ pub(crate) async fn prepare_codex_launch(
         use std::os::unix::fs::PermissionsExt;
         tokio::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).await?;
     }
-    tokio::fs::write(state_dir.join(PLAN_FILE), launch_plan(sandbox).to_string()).await?;
     let canonical = tokio::fs::canonicalize(cwd).await.ok();
     let mut projects = Map::new();
     for root in std::iter::once(cwd).chain(canonical.as_deref()) {
@@ -47,15 +46,24 @@ pub(crate) async fn prepare_codex_launch(
         ),
     ]);
     for granted in &sandbox.write {
-        tokio::fs::create_dir_all(granted).await?;
+        let is_nested = sandbox
+            .write
+            .iter()
+            .any(|outer| granted != outer && granted.starts_with(outer));
+        if is_nested {
+            create_real_dir(granted).await?;
+        } else {
+            tokio::fs::create_dir_all(granted).await?;
+        }
     }
     if let Some(temp) = &sandbox.temp {
-        create_temp_dir(temp).await?;
+        create_real_dir(temp).await?;
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.insert(name.to_owned(), plain_path(temp));
         }
         env.insert("TMPPREFIX".to_owned(), plain_path(&temp.join("zsh")));
     }
+    tokio::fs::write(state_dir.join(PLAN_FILE), launch_plan(sandbox).to_string()).await?;
     Ok(env)
 }
 
@@ -63,10 +71,10 @@ fn plain_path(path: &Path) -> String {
     dunce::simplified(path).to_string_lossy().into_owned()
 }
 
-async fn create_temp_dir(temp: &Path) -> Result<()> {
-    match tokio::fs::symlink_metadata(temp).await {
+async fn create_real_dir(dir: &Path) -> Result<()> {
+    match tokio::fs::symlink_metadata(dir).await {
         Ok(metadata) if metadata.is_dir() => Ok(()),
-        _ => Ok(tokio::fs::create_dir(temp).await?),
+        _ => Ok(tokio::fs::create_dir(dir).await?),
     }
 }
 
