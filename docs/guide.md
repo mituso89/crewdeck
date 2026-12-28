@@ -622,7 +622,7 @@ See [What workers can read](#what-workers-can-read) before approving access outs
 
 A crewmate is not allowed to answer your cards or change your settings with `crewdeck-cli`.
 `crewdeck-cli` refuses every command that acts as you when it was started by the assistant or a crewmate, on Devin, Claude or Codex.
-This includes `run`, `say`, `answer`, `care`, `worker-location`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent` or `reviewer-agent`, and every `schedule` command except `list`.
+That is every command except the reading commands listed in [the CLI reference](cli.md#global-flags).
 A crewmate can still ask to run such a command, and you see a card for it like for any other command.
 Choose Reject: a crewmate has no reason to run it.
 
