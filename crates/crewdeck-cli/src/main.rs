@@ -23,8 +23,8 @@ use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
     CreateSchedule, FinishMode, InboxMessage, Project, Schedule, ScheduleId, ScheduleRule,
-    SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation,
-    clean_program_env, latest_review, latest_review_request,
+    SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
+    latest_review_request,
 };
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -528,7 +528,7 @@ async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Resul
 async fn hangup_unless_ignored() -> std::io::Result<Option<Signal>> {
     let hangup = SignalKind::hangup();
     let mut child = tokio::process::Command::new("/bin/sh");
-    clean_program_env(child.as_std_mut());
+    crewdeck_types::clean_program_env(child.as_std_mut());
     let ends_a_child = child
         .args(["-c", "kill -HUP $$"])
         .stdin(Stdio::null())
