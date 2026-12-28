@@ -169,6 +169,7 @@ Packaging stops with an error when `AppRun` is missing, is not the script that l
 The app itself keeps the AppImage's `LD_LIBRARY_PATH`, because the WebKit helper programs of its window need it.
 Every other program that crewdeck starts must get the user's own value, and must not get the AppImage's `PYTHONHOME`, which stops every Python program.
 Pass each new `Command` to `clean_program_env` from `crewdeck-types`, which does both.
+The functions of `crewdeck-process` already do this for the programs they start.
 
 ### Tests of the release scripts
 
