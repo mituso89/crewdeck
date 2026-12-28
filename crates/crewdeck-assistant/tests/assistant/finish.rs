@@ -3771,6 +3771,9 @@ async fn a_quit_during_the_fetch_for_a_land_keeps_the_answer() {
         head,
         ..
     } = start_merge_card().await;
+    fixture
+        .wait_for_assistant_log(|lines| !mcp_results(lines, "settle_task").is_empty())
+        .await;
     let repo = fixture.dir.path().join("repo");
     git_output(&repo, &["switch", "-q", "-c", "elsewhere"]);
     let checkout = fixture.dir.path().join("checkout");
