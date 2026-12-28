@@ -1255,6 +1255,7 @@ fn a_key_that_is_empty_or_not_one_line_of_text_is_refused_with_one_line() {
     let long = "k".repeat(1281);
     for (input, reason) in [
         (&b"\n"[..], "write the key first"),
+        (b"\xef\xbb\xbf\r\n", "write the key first"),
         (b"one\ntwo", "a key is one line of text"),
         (long.as_bytes(), "at most 1280 characters"),
         (b"\xff\xfe", "could not be read from standard input"),
@@ -1269,6 +1270,17 @@ fn a_key_that_is_empty_or_not_one_line_of_text_is_refused_with_one_line() {
         printed(&data, &["service-key", "list"]),
         "No service keys.\n"
     );
+}
+
+#[test]
+fn a_byte_order_mark_at_the_start_of_a_key_file_is_not_part_of_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    let longest = format!("\u{feff}{}\r\n", "k".repeat(1280));
+    let added = add_key(&data, "work", longest.as_bytes());
+    assert!(added.status.success(), "{added:?}");
 }
 
 #[test]

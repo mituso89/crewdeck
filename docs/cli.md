@@ -414,7 +414,7 @@ crewdeck-cli --data-dir ./data service-key delete <KEY_ID>
 ```
 
 `service-key` manages the keys described in [Service keys](service-keys.md).
-`add` reads the key from standard input, and spaces and line breaks around it are dropped.
+`add` reads the key from standard input, and spaces and line breaks around it, and a byte order mark at the start of the file, are dropped.
 It refuses to read from a terminal, because the key would show on the screen.
 `list` prints one line per key, and never the key itself:
 

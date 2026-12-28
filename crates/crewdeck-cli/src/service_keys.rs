@@ -112,7 +112,8 @@ fn value_from_input() -> Result<SecretText, String> {
         .take(INPUT_MAX_BYTES)
         .read_to_string(&mut value)
         .map_err(|error| format!("the key could not be read from standard input: {error}"))?;
-    Ok(SecretText::new(value))
+    let value = value.strip_prefix('\u{feff}').unwrap_or(&value);
+    Ok(SecretText::new(value.to_owned()))
 }
 
 fn key_text(key: &ServiceKey) -> String {
