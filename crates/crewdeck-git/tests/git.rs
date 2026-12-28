@@ -102,7 +102,7 @@ impl Fixture {
             &argv![
                 "config",
                 "--get-regexp",
-                format!("^branch\\.crewdeck/task/{task}\\."),
+                format!("^branch\\.crewdeck/(task|work)/{task}[/.]"),
             ],
         )
     }
@@ -454,15 +454,16 @@ async fn creates_a_marked_worktree_on_a_task_branch_from_the_base() {
             &fixture.repo,
             &argv!["symbolic-ref", format!("refs/crewdeck/tasks/{task}")],
         ),
-        format!("refs/heads/crewdeck/task/{task}")
+        format!("refs/heads/crewdeck/work/{task}/task")
     );
+    assert!(!fixture.branch_exists(&worktree.branch));
     assert_eq!(
         git(
             &fixture.repo,
             &argv![
                 "config",
                 "--get",
-                format!("branch.crewdeck/task/{task}.crewdeck-base"),
+                format!("branch.crewdeck/work/{task}/task.crewdeck-base"),
             ],
         ),
         "main"
@@ -801,7 +802,7 @@ async fn land_and_discard_refuse_registered_submodules_before_changing_anything(
     );
     assert_eq!(fixture.ref_value("refs/heads/main"), base_before);
     assert_eq!(
-        fixture.ref_value(&format!("refs/heads/{}", worktree.branch)),
+        fixture.ref_value(&format!("refs/heads/{}", worktree.local_branch())),
         head
     );
     assert!(worktree.path.is_dir());
@@ -847,11 +848,11 @@ async fn land_and_discard_refuse_registered_submodules_before_changing_anything(
     );
     assert_eq!(fixture.ref_value("refs/heads/main"), base_before);
     assert_eq!(
-        fixture.ref_value(&format!("refs/heads/{}", worktree.branch)),
+        fixture.ref_value(&format!("refs/heads/{}", worktree.local_branch())),
         head
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
     assert!(fixture.marker_exists(task));
     assert!(!git_status(
         &fixture.repo,
@@ -1030,7 +1031,7 @@ async fn land_and_discard_refuse_an_embedded_repository_before_changing_anything
     );
     assert_eq!(fixture.ref_value("refs/heads/main"), base_before);
     assert_eq!(
-        fixture.ref_value(&format!("refs/heads/{}", worktree.branch)),
+        fixture.ref_value(&format!("refs/heads/{}", worktree.local_branch())),
         branch_before
     );
     assert!(worktree.path.is_dir());
@@ -1039,7 +1040,7 @@ async fn land_and_discard_refuse_an_embedded_repository_before_changing_anything
         fs::read_to_string(dep.join("work.txt")).unwrap(),
         "unrecoverable if deleted\n"
     );
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
     assert!(fixture.marker_exists(task));
     assert!(!git_status(
         &fixture.repo,
@@ -1228,7 +1229,7 @@ async fn discard_refuses_uncommitted_changes_until_they_are_explicitly_discarded
         "{err}"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
     assert!(fixture.marker_exists(task));
 
     let report = fixture
@@ -1261,7 +1262,7 @@ async fn discard_refuses_uncommitted_changes_until_they_are_explicitly_discarded
         "initial\n"
     );
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
 }
@@ -1319,7 +1320,7 @@ async fn discard_keeps_the_exact_head_of_unlanded_commits() {
     assert_eq!(kept.head, head);
     assert_eq!(fixture.ref_value(&kept.reference), head);
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
     git(
@@ -1351,7 +1352,7 @@ async fn a_task_with_kept_work_cannot_be_created_again() {
         "{err}"
     );
     assert!(!first.path.exists());
-    assert!(!fixture.branch_exists(&first.branch));
+    assert!(!fixture.branch_exists(&first.local_branch()));
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
     assert_eq!(
@@ -1373,7 +1374,7 @@ async fn discard_never_deletes_a_branch_that_moved_after_inspection() {
              grep -q ' refs/crewdeck/kept/{task}$' || exit 0\n\
              late=$(git commit-tree -p {inspected} -m late {inspected}^{{tree}})\n\
              git update-ref refs/heads/{branch} \"$late\" {inspected}\n",
-            branch = worktree.branch,
+            branch = worktree.local_branch(),
         ),
     );
 
@@ -1384,7 +1385,7 @@ async fn discard_never_deletes_a_branch_that_moved_after_inspection() {
         .unwrap_err();
 
     assert!(matches!(err, Error::CleanupIncomplete { .. }), "{err}");
-    let late = fixture.ref_value(&format!("refs/heads/{}", worktree.branch));
+    let late = fixture.ref_value(&format!("refs/heads/{}", worktree.local_branch()));
     assert_ne!(late, inspected);
     assert_eq!(
         git(&fixture.repo, &argv!["rev-parse", format!("{late}^")]),
@@ -1472,7 +1473,7 @@ async fn discard_keeps_the_head_of_a_branch_that_already_landed() {
         fixture.ref_value(&format!("refs/crewdeck/kept/{task}")),
         head
     );
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -1552,7 +1553,7 @@ async fn a_symlinked_worktree_path_is_not_accepted_as_crewdeck_owned() {
         fs::read_to_string(relocated.join("task.txt")).unwrap(),
         "task\n"
     );
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -1644,7 +1645,7 @@ async fn a_full_ref_name_is_refused_as_a_base() {
 
     assert!(matches!(err, Error::Invalid(_)), "{err}");
     assert!(!fixture.worktrees.join(task.to_string()).exists());
-    assert!(!fixture.branch_exists(&format!("crewdeck/task/{task}")));
+    assert!(!fixture.git.task_branch_exists(task).await.unwrap());
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
 }
@@ -1659,7 +1660,7 @@ async fn a_failed_worktree_add_leaves_nothing_behind() {
 
     assert!(matches!(err, Error::Git { .. }), "{err}");
     assert!(!fixture.worktrees.join(task.to_string()).exists());
-    assert!(!fixture.branch_exists(&format!("crewdeck/task/{task}")));
+    assert!(!fixture.git.task_branch_exists(task).await.unwrap());
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
 
@@ -1706,7 +1707,7 @@ async fn a_task_whose_base_was_deleted_can_still_be_discarded_and_its_work_kept(
         head
     );
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
 }
@@ -1819,7 +1820,7 @@ async fn an_unrelated_existing_kept_ref_is_joined_with_the_new_head_and_never_lo
         "task"
     );
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
 }
 
 fn kept_contains(fixture: &Fixture, task: TaskId, commit: &str) -> bool {
@@ -1887,7 +1888,7 @@ async fn a_discard_retried_after_a_partial_failure_keeps_the_first_snapshot() {
     assert!(kept_contains(&fixture, task, &first_snapshot));
     assert!(kept_contains(&fixture, task, &head));
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -1914,7 +1915,7 @@ async fn landing_after_a_partial_discard_still_cleans_up_and_keeps_both() {
     assert!(kept_contains(&fixture, task, &first_snapshot));
     assert!(kept_contains(&fixture, task, &landed));
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2117,7 +2118,7 @@ async fn land_refuses_a_dirty_target_checkout_without_touching_it() {
         "do not touch\n"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2173,7 +2174,7 @@ async fn land_reports_git_refusing_to_overwrite_an_untracked_target_file() {
         "mine\n"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2263,7 +2264,7 @@ async fn land_at_refuses_when_the_reviewed_base_head_moved() {
     assert_eq!(fixture.head(), moved_base);
     assert!(!fixture.repo.join("task.txt").exists());
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2355,7 +2356,7 @@ async fn discard_task_refuses_when_the_branch_head_moved() {
         "{error}"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2390,7 +2391,7 @@ async fn land_refuses_to_replace_an_ignored_target_file() {
         "local ignored work\n"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2430,7 +2431,7 @@ async fn land_refuses_when_a_directory_typechange_would_remove_an_ignored_file()
         "local ignored work\n"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2461,7 +2462,7 @@ async fn land_refuses_when_an_ignored_file_blocks_an_incoming_directory() {
         "local ignored work\n"
     );
     assert!(worktree.path.is_dir());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
 }
 
 #[tokio::test]
@@ -2519,7 +2520,7 @@ async fn a_discard_interrupted_after_worktree_removal_can_be_retried() {
         .join(".git")
         .join("refs")
         .join("heads")
-        .join(format!("crewdeck/task/{task}.lock"));
+        .join(format!("crewdeck/work/{task}/task.lock"));
     if let Some(parent) = lock.parent() {
         fs::create_dir_all(parent).unwrap();
     }
@@ -2536,7 +2537,7 @@ async fn a_discard_interrupted_after_worktree_removal_can_be_retried() {
         "{error}"
     );
     assert!(!worktree.path.exists());
-    assert!(fixture.branch_exists(&worktree.branch));
+    assert!(fixture.branch_exists(&worktree.local_branch()));
     assert!(fixture.marker_exists(task));
     assert!(fixture.base_recorded(task));
     fs::remove_file(&lock).unwrap();
@@ -2548,7 +2549,7 @@ async fn a_discard_interrupted_after_worktree_removal_can_be_retried() {
         .unwrap();
 
     assert_eq!(report.kept.head, head);
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
     assert!(!fixture.marker_exists(task));
     assert!(!fixture.base_recorded(task));
     fixture
@@ -3642,7 +3643,7 @@ async fn missing_or_changed_saved_work_and_a_deleted_target_create_nothing() {
         .await
         .unwrap_err();
     assert!(matches!(err, Error::SavedWorkMissing { .. }), "{err}");
-    assert!(!fixture.branch_exists(&format!("crewdeck/task/{task}")));
+    assert!(!fixture.git.task_branch_exists(task).await.unwrap());
     assert!(!fixture.worktrees.join(task.to_string()).exists());
 }
 
@@ -3742,7 +3743,7 @@ async fn discard_at(fixture: &Fixture, worktree: &TaskWorktree, head: &str) -> S
         .await
         .unwrap();
     assert!(!worktree.path.exists());
-    assert!(!fixture.branch_exists(&worktree.branch));
+    assert!(!fixture.branch_exists(&worktree.local_branch()));
     assert!(!removal_marked(fixture, worktree.task_id));
     report.saved_head
 }
@@ -4004,7 +4005,7 @@ async fn a_discard_interrupted_after_removal_does_not_bring_back_reverted_edits(
     let lock = fixture
         .repo
         .join(".git/refs/heads")
-        .join(format!("{}.lock", worktree.branch));
+        .join(format!("{}.lock", worktree.local_branch()));
     fs::create_dir_all(lock.parent().unwrap()).unwrap();
     fs::write(&lock, "").unwrap();
     let error = fixture

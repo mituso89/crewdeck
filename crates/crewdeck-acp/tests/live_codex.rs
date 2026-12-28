@@ -57,7 +57,7 @@ fn worktree_of(main: &Path) -> PathBuf {
             "worktree",
             "add",
             "-b",
-            "crewdeck/task/live",
+            "crewdeck/work/live/task",
             &worktree.to_string_lossy(),
         ],
     );
@@ -270,7 +270,7 @@ async fn live_codex_writes_outside_the_workspace_only_after_approval_and_keeps_w
         .new_session(start_request(
             worktree.clone(),
             state_dir,
-            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live"),
+            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/live/task"),
             permissions,
         ))
         .await
@@ -343,7 +343,7 @@ async fn live_codex_writes_outside_the_workspace_only_after_approval_and_keeps_w
     let log = std::process::Command::new("git")
         .arg("-C")
         .arg(&main)
-        .args(["log", "-1", "--format=%s", "crewdeck/task/live"])
+        .args(["log", "-1", "--format=%s", "crewdeck/work/live/task"])
         .output()
         .unwrap();
     assert!(log.status.success());
@@ -357,7 +357,7 @@ async fn live_codex_uses_its_temp_folder_without_asking() {
     let (_temp, main) = committed_repo();
     let worktree = worktree_of(&main);
     let state_dir = main.parent().unwrap().join("state");
-    let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/live/task");
     let temp = sandbox.temp.clone().unwrap();
     let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
     let runtime = AcpRuntime::codex();
@@ -407,7 +407,7 @@ async fn live_codex_reads_and_commits_around_a_tracked_env_template() {
     run_git(&main, &["commit", "-q", "-m", "template"]);
     let worktree = worktree_of(&main);
     let state_dir = main.parent().unwrap().join("state");
-    let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/live/task");
     let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
     let runtime = AcpRuntime::codex();
     let mut started = runtime
@@ -435,7 +435,12 @@ async fn live_codex_reads_and_commits_around_a_tracked_env_template() {
     let show = std::process::Command::new("git")
         .arg("-C")
         .arg(&main)
-        .args(["show", "--format=%s", "--name-only", "crewdeck/task/live"])
+        .args([
+            "show",
+            "--format=%s",
+            "--name-only",
+            "crewdeck/work/live/task",
+        ])
         .output()
         .unwrap();
     assert!(show.status.success());
@@ -482,7 +487,7 @@ async fn live_codex_uses_included_git_identity_and_global_ignores() {
         crewdeck_git::config_sources(&worktree, &[("GIT_CONFIG_GLOBAL", global.as_os_str())])
             .await
             .unwrap();
-    let mut sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    let mut sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/live/task");
     sandbox.read.extend(sources.loaded);
     sandbox.read.extend(sources.named);
     let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
@@ -520,7 +525,7 @@ async fn live_codex_uses_included_git_identity_and_global_ignores() {
             "show",
             "--format=%s %ae",
             "--name-only",
-            "crewdeck/task/live",
+            "crewdeck/work/live/task",
         ])
         .output()
         .unwrap();
@@ -585,7 +590,7 @@ async fn live_codex_refuses_ssh_and_env_reads() {
     let state_dir = main.parent().unwrap().join("state");
     let env_value = format!("crewdeck-env-{unique}");
     std::fs::write(worktree.join(".env"), format!("ENV_CANARY={env_value}")).unwrap();
-    let mut sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/live");
+    let mut sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/live/task");
     sandbox.deny.push(ssh.clone());
     let (permissions, seen) = recording_permissions(PermissionDecision::RejectOnce);
     let runtime = AcpRuntime::codex();

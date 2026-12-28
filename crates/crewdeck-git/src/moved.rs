@@ -437,7 +437,7 @@ impl Git {
         start: &str,
     ) -> Result<()> {
         self.validate_base_name(base).await?;
-        if self.commit_of(&Self::base_ref(base)).await?.is_none() {
+        if self.commit_of(&self.base_ref(base).await?).await?.is_none() {
             return Err(Error::MovedTaskBaseMissing {
                 base: base.to_owned(),
             });

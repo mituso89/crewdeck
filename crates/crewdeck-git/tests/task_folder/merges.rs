@@ -31,7 +31,7 @@ async fn work_that_comes_back_never_replaces_an_unsaved_edit() {
         let program = format!("sh {OWN_PROGRAM}");
         git(&fixture.repo, &["config", "merge.own.driver", &program]);
         if of_branch {
-            let key = format!("branch.{}.mergeOptions", worktree.branch);
+            let key = format!("branch.{}.mergeOptions", worktree.local_branch());
             git(&fixture.repo, &["config", &key, "--autostash"]);
         } else {
             git(&fixture.repo, &["config", "merge.autoStash", "true"]);
@@ -62,7 +62,7 @@ async fn work_that_comes_back_is_taken_without_checking_signatures() {
     fs::write(&signed, text.replacen("\n\n", signature, 1)).unwrap();
     let file = signed.to_string_lossy();
     let next = git(&fixture.repo, &["hash-object", "-w", "-t", "commit", &file]);
-    let key = format!("branch.{}.mergeOptions", worktree.branch);
+    let key = format!("branch.{}.mergeOptions", worktree.local_branch());
     git(&fixture.repo, &["config", &key, "--verify-signatures"]);
     git(&fixture.repo, &["config", "gpg.program", OWN_PROGRAM]);
 

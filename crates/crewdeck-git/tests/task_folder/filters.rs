@@ -400,14 +400,17 @@ async fn a_new_task_folder_from_another_tasks_branch_starts_no_filter() {
     fixture.script(&first.path, "tools/clean", "task", "cat");
     commit(&first.path, "own filter");
     let id = first.task_id;
-    let other_case = format!("Crewdeck/TASK/{id}");
+    let other_case = format!("Crewdeck/WORK/{id}/TASK");
     let known = git_output(&fixture.repo, &["rev-parse", "--verify", &other_case]);
     if !known.status.success() {
-        git(&fixture.repo, &["branch", &other_case, &first.branch]);
+        git(
+            &fixture.repo,
+            &["branch", &other_case, &first.local_branch()],
+        );
     }
     fixture.ran();
 
-    for branch in [&first.branch, &other_case] {
+    for branch in [&first.branch, &first.local_branch(), &other_case] {
         let second = fixture.git.create_worktree(TaskId::new(), branch).await;
 
         let message = assert_refused(branch, second);

@@ -342,7 +342,7 @@ async fn codex_start_writes_the_launcher_and_confines_the_environment() {
     let runtime = fixture.runtime_for(AgentProfile::codex());
     let mut request = fixture.start_request(decision_handler(PermissionDecision::AllowOnce));
     let temp = fixture.dir.path().join("session-temp");
-    let granted = fixture.dir.path().join("refs/heads/crewdeck/task");
+    let granted = fixture.dir.path().join("refs/heads/crewdeck/work/x");
     request.sandbox = crewdeck_acp::SandboxPaths {
         read: vec![std::path::PathBuf::from("/read-one")],
         write: vec![granted.clone()],

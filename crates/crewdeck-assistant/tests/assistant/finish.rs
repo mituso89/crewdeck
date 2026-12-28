@@ -124,7 +124,7 @@ async fn start_merge_card_with(assistant_turns: &Value) -> StartedMerge {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (task, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", task.id);
+    let branch = Git::local_branch_name(task.id);
     let repo = fixture.dir.path().join("repo");
     let head = git_output(&repo, &["rev-parse", &branch]);
     let base_head = git_output(&repo, &["rev-parse", "refs/heads/main"]);
@@ -306,7 +306,7 @@ pub(crate) fn cloud_work_turn(fixture: &Fixture) -> Value {
     let dir = fixture.dir.path();
     let vm = dir.join("vm");
     let shell = format!(
-        "#!/bin/sh\nset -e\ncd \"$1\"\nbranch=$(git branch --show-current)\ngit clone -q '{}' '{}'\ncd '{}'\ngit config user.email cloud@example.test\ngit config user.name cloud\ngit checkout -q -b \"$branch\" origin/main\nprintf 'cloud work\\n' > cloud.txt\ngit add cloud.txt\ngit commit -q -m \"cloud work\"\ngit push -q origin \"$branch\"\n",
+        "#!/bin/sh\nset -e\ncd \"$1\"\nbranch=crewdeck/task/$(basename \"$PWD\")\ngit clone -q '{}' '{}'\ncd '{}'\ngit config user.email cloud@example.test\ngit config user.name cloud\ngit checkout -q -b \"$branch\" origin/main\nprintf 'cloud work\\n' > cloud.txt\ngit add cloud.txt\ngit commit -q -m \"cloud work\"\ngit push -q origin \"$branch\"\n",
         dir.join("origin.git").display(),
         vm.display(),
         vm.display()
@@ -358,7 +358,8 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
     fixture.post_user("add hello.txt").await;
     let (cloud_task, card) = wait_for_merge_card(&fixture).await;
     let branch = format!("crewdeck/task/{}", cloud_task.id);
-    let head = git_output(&repo, &["rev-parse", &branch]);
+    let local = Git::local_branch_name(cloud_task.id);
+    let head = git_output(&repo, &["rev-parse", &local]);
     let base_head = git_output(&repo, &["rev-parse", "refs/heads/main"]);
     assert_ne!(head, base_head, "the cloud worker pushed a commit");
     let origin_head = git_output(&origin, &["rev-parse", &branch]);
@@ -453,7 +454,7 @@ fn restore_origin(repo: &Path) {
 async fn settle_is_refused_and_the_task_stays_open(work: &UnfetchedWork) -> String {
     let fixture = &work.fixture;
     let open = fixture.tasks().remove(0);
-    let branch = format!("crewdeck/task/{}", open.id);
+    let branch = Git::local_branch_name(open.id);
     let before = git_output(&work.repo, &["rev-parse", &branch]);
     fixture.post_user("finish it").await;
     let lines = fixture
@@ -485,7 +486,8 @@ async fn settling_fetches_cloud_work_that_had_not_come_back() {
     let (cloud_task, card) = wait_for_merge_card(&work.fixture).await;
     let branch = format!("crewdeck/task/{}", cloud_task.id);
     let pushed = git_output(&work.origin, &["rev-parse", &branch]);
-    assert_eq!(git_output(&work.repo, &["rev-parse", &branch]), pushed);
+    let local = Git::local_branch_name(cloud_task.id);
+    assert_eq!(git_output(&work.repo, &["rev-parse", &local]), pushed);
     answer(&work.fixture, &card, "land").await;
     wait_until(
         || task(&work.fixture, cloud_task.id).state == TaskState::Done,
@@ -586,7 +588,7 @@ async fn a_cloud_task_lands_after_another_task_landed_first() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (second, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", second.id);
+    let branch = Git::local_branch_name(second.id);
     let before = git_output(&repo, &["rev-parse", &branch]);
 
     std::fs::write(repo.join("first.txt"), "first\n").expect("first task work");
@@ -836,7 +838,10 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
     );
     assert!(body.contains("Add hello.txt"), "{body}");
     assert!(
-        body.contains(&format!("branch <code>{}</code>", started.branch)),
+        body.contains(&format!(
+            "branch <code>{}</code>",
+            Git::branch_name(started.task.id)
+        )),
         "{body}"
     );
     assert!(body.contains("+1 -0"), "{body}");
@@ -928,7 +933,7 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
         merged,
         Some((
             &started.card.id,
-            &started.branch,
+            &Git::branch_name(started.task.id),
             &"main".to_owned(),
             &started.head
         ))
@@ -1521,7 +1526,7 @@ async fn settling_a_task_that_uses_a_git_filter_offers_no_card_until_it_is_finis
     assert!(cards(&fixture, created.id).is_empty());
     assert!(worktree.is_dir());
 
-    let branch = format!("crewdeck/task/{}", created.id);
+    let branch = Git::local_branch_name(created.id);
     git_output(&repo, &["merge", "--ff-only", &branch]);
     let folder = worktree.to_string_lossy().into_owned();
     git_output(&repo, &["worktree", "remove", "--force", &folder]);
@@ -1679,7 +1684,7 @@ async fn a_redelivered_land_answer_after_the_merge_was_recorded_still_cleans_up(
             started.task.id,
             started.card.id,
             LocalMergeDetails {
-                branch: started.branch.clone(),
+                branch: Git::branch_name(started.task.id),
                 base: "main".to_owned(),
                 head: started.head.clone(),
             },
@@ -1922,7 +1927,7 @@ async fn land_is_refused_when_the_target_is_rewound_after_the_card() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (merge_task, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", merge_task.id);
+    let branch = Git::local_branch_name(merge_task.id);
     assert_eq!(
         git_output(&repo, &["rev-parse", "refs/heads/main"]),
         pinned_base
@@ -2556,7 +2561,7 @@ async fn settling_an_externally_landed_task_fails_when_cleanup_finds_new_changes
         .into_iter()
         .find(|task| task.title == "Add hello.txt")
         .expect("hello task");
-    let branch = format!("crewdeck/task/{}", created.id);
+    let branch = Git::local_branch_name(created.id);
     let repo = fixture.dir.path().join("repo");
     let head = git_output(&repo, &["rev-parse", &branch]);
     git_output(&repo, &["merge", "--ff-only", &head]);
@@ -2735,11 +2740,8 @@ async fn landing_one_of_two_tasks_withdraws_land_from_the_other_and_offers_it_ag
     ));
     fixture.post_user("add second.txt").await;
     let (second, second_card) = wait_for_task_merge_card(&fixture, "Add second.txt").await;
-    let first_head = git_output(
-        &repo,
-        &["rev-parse", &format!("crewdeck/task/{}", first.id)],
-    );
-    let second_branch = format!("crewdeck/task/{}", second.id);
+    let first_head = git_output(&repo, &["rev-parse", &Git::local_branch_name(first.id)]);
+    let second_branch = Git::local_branch_name(second.id);
     let second_head = git_output(&repo, &["rev-parse", &second_branch]);
     assert_eq!(
         git_output(&repo, &["merge-base", &first_head, &second_head]),
@@ -2877,10 +2879,7 @@ async fn start_two_merge_cards_with(next_turn: Value, first_session_close: Value
     ));
     fixture.post_user("add second.txt").await;
     let (second, second_card) = wait_for_task_merge_card(&fixture, "Add second.txt").await;
-    let first_head = git_output(
-        &repo,
-        &["rev-parse", &format!("crewdeck/task/{}", first.id)],
-    );
+    let first_head = git_output(&repo, &["rev-parse", &Git::local_branch_name(first.id)]);
     let second_worktree = PathBuf::from(
         fixture.sessions(second.id)[0]
             .worktree_path
@@ -3437,7 +3436,7 @@ async fn discard_through_an_answered_card_does_not_need_the_deleted_base() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (merge_task, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", merge_task.id);
+    let branch = Git::local_branch_name(merge_task.id);
     let head = git_output(&repo, &["rev-parse", &branch]);
     git_output(
         &repo,
@@ -3492,7 +3491,7 @@ async fn a_partially_cleaned_discard_is_retried_without_a_false_refusal() {
         .join(".git")
         .join("refs")
         .join("heads")
-        .join(format!("crewdeck/task/{}.lock", started.task.id));
+        .join(format!("{}.lock", Git::local_branch_name(started.task.id)));
     if let Some(parent) = lock.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }

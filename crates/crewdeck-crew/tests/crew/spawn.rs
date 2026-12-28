@@ -2140,11 +2140,18 @@ async fn codex_builder_spawn_writes_the_confined_launch_plan() {
     );
     assert_eq!(access(&temp), Some("write"));
     std::fs::write(temp.join("left-behind"), "scratch").expect("temp file");
-    assert_eq!(
-        access(&common.join("refs/heads/crewdeck/task")),
-        Some("write"),
-        "task ref namespace: {filesystem:?}"
-    );
+    let task_refs = format!("refs/heads/crewdeck/work/{}", fixture.task.id);
+    for granted in [
+        common.join(&task_refs),
+        common.join("logs").join(&task_refs),
+    ] {
+        assert_eq!(access(&granted), Some("write"), "{filesystem:?}");
+    }
+    for shared in ["crewdeck", "crewdeck/task", "crewdeck/work"] {
+        for refs in ["refs/heads", "logs/refs/heads"] {
+            assert_eq!(access(&common.join(refs).join(shared)), None, "{shared}");
+        }
+    }
 
     let data_dir = fixture.dir.path();
     let data_canonical = data_dir.canonicalize().expect("canonical data dir");

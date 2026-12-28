@@ -1,5 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+mod carry_over;
 mod checkouts;
 mod discards;
 mod filters;
@@ -101,7 +102,7 @@ async fn a_task_folder_with_a_replaced_git_link_is_left_alone() {
         &[
             "symbolic-ref",
             "HEAD",
-            &format!("refs/heads/{}", worktree.branch),
+            &format!("refs/heads/{}", worktree.local_branch()),
         ],
     );
     git(&own, &["config", "core.bare", "false"]);

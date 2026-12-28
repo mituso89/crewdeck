@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crewdeck_git::HELD_REF_FOLDER;
+
 const TEMP_DIR: &str = "crewdeck-tmp";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,6 +29,7 @@ impl SandboxPaths {
             && common.join("refs/heads").is_dir()
         {
             write.push(common.join(&namespace));
+            write.push(common.join(&namespace).join(HELD_REF_FOLDER));
             write.push(common.join("logs").join(&namespace));
         }
         Self {
@@ -113,8 +116,8 @@ mod tests {
     #[test]
     fn a_namespaced_task_worktree_reads_the_common_dir_and_writes_its_own_records() {
         let (_temp, main) = committed_repo();
-        let worktree = worktree(&main, "crewdeck/task/x", "wt");
-        let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x");
+        let worktree = worktree(&main, "crewdeck/work/x/task", "wt");
+        let sandbox = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/x/task");
         let common = main.join(".git").canonicalize().unwrap();
         let admin = common.join("worktrees").join("wt").canonicalize().unwrap();
         for expected in [
@@ -134,8 +137,9 @@ mod tests {
             vec![
                 common.join("objects"),
                 admin.clone(),
-                common.join("refs/heads/crewdeck/task"),
-                common.join("logs/refs/heads/crewdeck/task"),
+                common.join("refs/heads/crewdeck/work/x"),
+                common.join("refs/heads/crewdeck/work/x/keep"),
+                common.join("logs/refs/heads/crewdeck/work/x"),
             ]
         );
         assert!(sandbox.deny.is_empty());
@@ -146,8 +150,8 @@ mod tests {
     #[test]
     fn records_rewritten_by_a_builder_do_not_change_the_grants() {
         let (temp, main) = committed_repo();
-        let worktree = worktree(&main, "crewdeck/task/x", "wt");
-        let before = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x");
+        let worktree = worktree(&main, "crewdeck/work/x/task", "wt");
+        let before = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/x/task");
         let other = temp.path().join("other");
         std::fs::create_dir_all(other.join("objects")).unwrap();
         git(&main, &["branch", "release/one"]);
@@ -159,7 +163,7 @@ mod tests {
         .unwrap();
         std::fs::write(admin.join("HEAD"), "ref: refs/heads/release/one\n").unwrap();
         assert_eq!(
-            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x"),
+            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/x/task"),
             before
         );
     }
@@ -167,14 +171,14 @@ mod tests {
     #[test]
     fn grants_stay_when_git_removes_the_empty_branch_folder() {
         let (_temp, main) = committed_repo();
-        let worktree = worktree(&main, "crewdeck/task/x", "wt");
-        let before = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x");
+        let worktree = worktree(&main, "crewdeck/work/x/task", "wt");
+        let before = SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/x/task");
         git(&main, &["pack-refs", "--all", "--prune"]);
-        git(&main, &["branch", "crewdeck/task/y"]);
-        git(&main, &["branch", "-D", "crewdeck/task/y"]);
-        assert!(!main.join(".git/refs/heads/crewdeck/task").exists());
+        git(&main, &["branch", "crewdeck/work/y/task"]);
+        git(&main, &["branch", "-D", "crewdeck/work/y/task"]);
+        assert!(!main.join(".git/refs/heads/crewdeck/work").exists());
         assert_eq!(
-            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/task/x"),
+            SandboxPaths::for_git_worktree(&main, &worktree, "crewdeck/work/x/task"),
             before
         );
     }
@@ -183,9 +187,9 @@ mod tests {
     fn a_worktree_of_another_repository_gets_the_default_sandbox() {
         let (_temp, main) = committed_repo();
         let (_other_temp, other) = committed_repo();
-        let foreign = worktree(&other, "crewdeck/task/x", "wt");
+        let foreign = worktree(&other, "crewdeck/work/x/task", "wt");
         assert_eq!(
-            SandboxPaths::for_git_worktree(&main, &foreign, "crewdeck/task/x"),
+            SandboxPaths::for_git_worktree(&main, &foreign, "crewdeck/work/x/task"),
             SandboxPaths::default()
         );
     }
@@ -194,13 +198,13 @@ mod tests {
     fn a_project_that_is_itself_a_linked_worktree_grants_its_common_dir() {
         let (_temp, main) = committed_repo();
         let project = worktree(&main, "project", "project");
-        let task = worktree(&project, "crewdeck/task/x", "wt");
+        let task = worktree(&project, "crewdeck/work/x/task", "wt");
         assert_eq!(
-            SandboxPaths::for_git_worktree(&project, &task, "crewdeck/task/x"),
-            SandboxPaths::for_git_worktree(&main, &task, "crewdeck/task/x")
+            SandboxPaths::for_git_worktree(&project, &task, "crewdeck/work/x/task"),
+            SandboxPaths::for_git_worktree(&main, &task, "crewdeck/work/x/task")
         );
         assert!(
-            SandboxPaths::for_git_worktree(&project, &task, "crewdeck/task/x")
+            SandboxPaths::for_git_worktree(&project, &task, "crewdeck/work/x/task")
                 .read
                 .contains(&main.join(".git").canonicalize().unwrap())
         );
@@ -224,7 +228,7 @@ mod tests {
         let (_temp, main) = committed_repo();
         assert!(main.join(".git").is_dir());
         assert_eq!(
-            SandboxPaths::for_git_worktree(&main, &main, "crewdeck/task/x"),
+            SandboxPaths::for_git_worktree(&main, &main, "crewdeck/work/x/task"),
             SandboxPaths::default()
         );
     }
@@ -233,7 +237,7 @@ mod tests {
     fn a_non_repo_gets_the_default_sandbox() {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(
-            SandboxPaths::for_git_worktree(temp.path(), temp.path(), "crewdeck/task/x"),
+            SandboxPaths::for_git_worktree(temp.path(), temp.path(), "crewdeck/work/x/task"),
             SandboxPaths::default()
         );
     }

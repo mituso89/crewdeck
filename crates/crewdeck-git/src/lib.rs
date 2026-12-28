@@ -9,6 +9,7 @@ mod guard;
 mod moved;
 mod process;
 mod settings;
+mod task_branch;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -19,6 +20,8 @@ use std::sync::{Arc, LazyLock, PoisonError};
 use crewdeck_types::{SavedStart, TaskId};
 use filters::{WorkIn, in_task_folder};
 use process::{Place, argv};
+pub use task_branch::HELD_REF_FOLDER;
+use task_branch::{branch_ref, is_task_branch, shared_name};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub use batch::{Combined, Commit, JoinOutcome, Joining};
@@ -35,7 +38,6 @@ pub use moved::{
     ArrivedTask, Claim, Delivery, MovedContent, MovingCommit, MovingWork, WrittenMove,
 };
 
-const TASK_BRANCH_PREFIX: &str = "crewdeck/task/";
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
 const REMOVING_PREFIX: &str = "refs/crewdeck/removing/";
@@ -95,12 +97,6 @@ pub async fn repo_root(path: &Path) -> Result<PathBuf> {
 pub struct ConfigSources {
     pub loaded: Vec<PathBuf>,
     pub named: Vec<PathBuf>,
-}
-
-fn is_task_branch(name: &str) -> bool {
-    name.to_uppercase()
-        .to_lowercase()
-        .starts_with(TASK_BRANCH_PREFIX)
 }
 
 pub async fn config_sources(dir: &Path, environment: &[(&str, &OsStr)]) -> Result<ConfigSources> {
@@ -221,7 +217,9 @@ impl Git {
         let _writing = self.lock_writes().await?;
         let base = base.as_ref();
         self.validate_base(base).await?;
-        let start = self.rev_parse(&self.repo, &Self::base_ref(base)).await?;
+        let start = self
+            .rev_parse(&self.repo, &self.base_ref(base).await?)
+            .await?;
         if !is_task_branch(base) {
             return self.create_worktree_at(task_id, base, start, None).await;
         }
@@ -245,7 +243,7 @@ impl Git {
             .saved_work(saved.from_task_id, &saved.head, Some(&saved.start))
             .await?;
         let base_commit = self
-            .rev_parse(&self.repo, &Self::base_ref(&saved.base))
+            .rev_parse(&self.repo, &self.base_ref(&saved.base).await?)
             .await?;
         let not_fetched = self.fetch_if_possible(&start).await?;
         self.refuse_filters_of(&[&base_commit, &start])
@@ -351,15 +349,15 @@ impl Git {
     ) -> Result<TaskWorktree> {
         let base = base.to_owned();
         let path = self.worktree_path(task_id);
-        let branch = Self::branch_name(task_id);
-        if self.open_worktree(task_id).await.is_ok() {
+        let branch = Self::local_branch_name(task_id);
+        if self.open_locked(task_id).await.is_ok() {
             return Err(Error::AlreadyExists(task_id));
         }
         if let Some(record) = self.creation_record(task_id).await? {
             self.recover_partial_create(task_id, &record).await?;
         }
         if path.exists()
-            || self.branch_exists(&branch).await?
+            || self.task_branch_exists(task_id).await?
             || self.marker_exists(task_id).await?
         {
             return Err(Error::AlreadyExists(task_id));
@@ -403,7 +401,7 @@ impl Git {
         Ok(TaskWorktree {
             task_id,
             path,
-            branch,
+            branch: Self::branch_name(task_id),
             base,
         })
     }
@@ -504,7 +502,7 @@ impl Git {
             )
             .await?;
         if output.status.success() {
-            return stdout_line(output);
+            return stdout_line(output).map(shared_name);
         }
         if output.status.code() == Some(1) {
             return Err(Error::DetachedHead);
@@ -518,12 +516,36 @@ impl Git {
         if !path.is_dir() {
             return Err(Error::NotFound(task_id));
         }
-        let branch = Self::branch_name(task_id);
-        let base = self.configured_base(&branch, task_id).await?;
+        let local_branch = Self::local_branch_name(task_id);
+        if self
+            .configured_base_if_present(&local_branch)
+            .await?
+            .is_none()
+        {
+            let _writing = self.lock_writes().await?;
+            Box::pin(self.carry_over(task_id)).await?;
+        }
+        self.open_carried(task_id, path).await
+    }
+
+    async fn open_locked(&self, task_id: TaskId) -> Result<TaskWorktree> {
+        let path = self.worktree_path(task_id);
+        ensure_worktree_path_is_not_symlink(task_id, &path)?;
+        if !path.is_dir() {
+            return Err(Error::NotFound(task_id));
+        }
+        Box::pin(self.carry_over(task_id)).await?;
+        self.open_carried(task_id, path).await
+    }
+
+    async fn open_carried(&self, task_id: TaskId, path: PathBuf) -> Result<TaskWorktree> {
+        let base = self
+            .configured_base(&Self::local_branch_name(task_id), task_id)
+            .await?;
         let worktree = TaskWorktree {
             task_id,
             path,
-            branch,
+            branch: Self::branch_name(task_id),
             base,
         };
         self.verify(&worktree).await?;
@@ -654,7 +676,7 @@ impl Git {
         self.validate_base(&worktree.base).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
         let base_head = self
-            .rev_parse(&self.repo, &Self::base_ref(&worktree.base))
+            .rev_parse(&self.repo, &self.base_ref(&worktree.base).await?)
             .await?;
         self.land_verified(worktree, &head, &base_head)
             .await
@@ -690,7 +712,7 @@ impl Git {
     ) -> Result<LandReport> {
         self.ensure_no_submodules(worktree).await?;
         self.refuse_filters_in(&worktree.path, &[head]).await?;
-        let base_ref = Self::base_ref(&worktree.base);
+        let base_ref = self.base_ref(&worktree.base).await?;
         let base_before = self.rev_parse(&self.repo, &base_ref).await?;
         if self.is_ancestor(&worktree.path, head, &base_ref).await? {
             return Ok(LandReport {
@@ -906,15 +928,15 @@ impl Git {
         task_id: TaskId,
         head: &str,
     ) -> Result<(TaskWorktree, TaskArtifacts)> {
-        let branch = Self::branch_name(task_id);
+        Box::pin(self.carry_over(task_id)).await?;
         let base = self
-            .configured_base_if_present(&branch)
+            .configured_base_if_present(&Self::local_branch_name(task_id))
             .await?
             .unwrap_or_default();
         let worktree = TaskWorktree {
             task_id,
             path: self.worktree_path(task_id),
-            branch,
+            branch: Self::branch_name(task_id),
             base,
         };
         let artifacts = self.verify_cleanup_ownership(&worktree, None).await?;
@@ -936,8 +958,7 @@ impl Git {
         }
         if artifacts.branch_exists {
             return Ok(Some(
-                self.rev_parse(&self.repo, &Self::branch_ref(&worktree.branch))
-                    .await?,
+                self.rev_parse(&self.repo, &worktree.local_ref()).await?,
             ));
         }
         Ok(None)
@@ -1070,12 +1091,7 @@ impl Git {
         if artifacts.branch_exists {
             self.run(
                 &self.repo,
-                argv![
-                    "update-ref",
-                    "-d",
-                    Self::branch_ref(&worktree.branch),
-                    head.to_owned(),
-                ],
+                argv!["update-ref", "-d", worktree.local_ref(), head.to_owned(),],
             )
             .await?;
         }
@@ -1087,8 +1103,9 @@ impl Git {
             .await?;
         }
         if artifacts.base_recorded {
-            self.remove_base_record(&worktree.branch).await?;
+            self.remove_base_record(&worktree.local_branch()).await?;
         }
+        self.remove_ref_folders(worktree.task_id).await?;
         self.run(
             &self.repo,
             argv!["update-ref", "-d", Self::removing_ref(worktree.task_id)],
@@ -1096,10 +1113,6 @@ impl Git {
         .await?;
         self.clear_creation_record(worktree.task_id).await?;
         Ok(())
-    }
-
-    pub async fn task_branch_exists(&self, task_id: TaskId) -> Result<bool> {
-        self.branch_exists(&Self::branch_name(task_id)).await
     }
 
     pub async fn keep(&self, task_id: TaskId, head: &str) -> Result<KeptRef> {
@@ -1185,9 +1198,9 @@ impl Git {
         record: &WorktreeCreationRecord,
     ) -> Result<()> {
         let path = self.worktree_path(task_id);
-        let branch = Self::branch_name(task_id);
+        let branch = record.branch.clone();
         if comparable_path(Path::new(&record.path)) != comparable_path(&path)
-            || record.branch != branch
+            || ![Self::local_branch_name(task_id), Self::branch_name(task_id)].contains(&branch)
         {
             return Err(Error::PartialCreateUnsafe {
                 task_id,
@@ -1197,9 +1210,7 @@ impl Git {
         ensure_worktree_path_is_not_symlink(task_id, &path)?;
         let mut started_at = None;
         if self.branch_exists(&branch).await? {
-            let head = self
-                .rev_parse(&self.repo, &Self::branch_ref(&branch))
-                .await?;
+            let head = self.rev_parse(&self.repo, &branch_ref(&branch)).await?;
             if !record.started_at(&head) {
                 return Err(Error::PartialCreateUnsafe {
                     task_id,
@@ -1253,7 +1264,7 @@ impl Git {
         if let Some(head) = started_at {
             self.run(
                 &self.repo,
-                argv!["update-ref", "-d", Self::branch_ref(&branch), head,],
+                argv!["update-ref", "-d", branch_ref(&branch), head,],
             )
             .await?;
         }
@@ -1346,7 +1357,7 @@ impl Git {
             argv![
                 "symbolic-ref",
                 Self::marker_ref(task_id),
-                Self::branch_ref(branch),
+                branch_ref(branch),
             ],
         )
         .await?;
@@ -1368,10 +1379,7 @@ impl Git {
                 .await;
         }
         let _ = self
-            .execute(
-                &self.repo,
-                argv!["update-ref", "-d", Self::branch_ref(branch)],
-            )
+            .execute(&self.repo, argv!["update-ref", "-d", branch_ref(branch)])
             .await;
         let _ = self
             .execute(
@@ -1419,13 +1427,14 @@ impl Git {
                 reason: "the branch marker is missing".to_owned(),
             });
         }
-        if stdout_line(marker)? != Self::branch_ref(&worktree.branch) {
+        if stdout_line(marker)? != worktree.local_ref() {
             return Err(Error::NotOwned {
                 task_id: worktree.task_id,
                 reason: "the branch marker points elsewhere".to_owned(),
             });
         }
-        if !self.branch_exists(&worktree.branch).await? {
+        let local_branch = worktree.local_branch();
+        if !self.branch_exists(&local_branch).await? {
             return Err(Error::NotOwned {
                 task_id: worktree.task_id,
                 reason: "the task branch is missing".to_owned(),
@@ -1433,7 +1442,7 @@ impl Git {
         }
         self.verify_checked_out(worktree).await?;
         let configured = self
-            .configured_base(&worktree.branch, worktree.task_id)
+            .configured_base(&local_branch, worktree.task_id)
             .await?;
         if configured != worktree.base {
             return Err(Error::NotOwned {
@@ -1460,7 +1469,7 @@ impl Git {
                 reason: "the worktree is detached".to_owned(),
             });
         }
-        if stdout_line(checked_out)? != worktree.branch {
+        if stdout_line(checked_out)? != worktree.local_branch() {
             return Err(Error::NotOwned {
                 task_id: worktree.task_id,
                 reason: "the worktree is on another branch".to_owned(),
@@ -1490,13 +1499,14 @@ impl Git {
             });
         }
         let worktree_exists = worktree.path.is_dir();
-        let branch_exists = self.branch_exists(&worktree.branch).await?;
+        let local_branch = worktree.local_branch();
+        let branch_exists = self.branch_exists(&local_branch).await?;
         let marker_ref = Self::marker_ref(worktree.task_id);
         let marker = self
             .execute(&self.repo, argv!["symbolic-ref", "-q", marker_ref.clone()])
             .await?;
         let marker_exists = if marker.status.success() {
-            if stdout_line(marker)? != Self::branch_ref(&worktree.branch) {
+            if stdout_line(marker)? != worktree.local_ref() {
                 return Err(Error::NotOwned {
                     task_id: worktree.task_id,
                     reason: "the branch marker points elsewhere".to_owned(),
@@ -1514,7 +1524,7 @@ impl Git {
         } else {
             return Err(marker.failure());
         };
-        let configured = self.configured_base_if_present(&worktree.branch).await?;
+        let configured = self.configured_base_if_present(&local_branch).await?;
         if let (Some(expected), Some(configured)) = (expected_base, configured.as_deref())
             && configured != expected
         {
@@ -1547,7 +1557,7 @@ impl Git {
         let head = self.rev_parse(&worktree.path, "HEAD").await?;
         self.refuse_filters_in(&worktree.path, &[&head]).await?;
         let dirty_files = self.dirty_files(&worktree.path).await?;
-        let base_ref = Self::base_ref(&worktree.base);
+        let base_ref = self.base_ref(&worktree.base).await?;
         let base_head = self.rev_parse(&self.repo, &base_ref).await?;
         let ahead_output = self
             .run(
@@ -2035,7 +2045,7 @@ impl Git {
 
     pub async fn base_head(&self, base: &str) -> Result<Option<String>> {
         self.validate_base_name(base).await?;
-        self.commit_of(&Self::base_ref(base)).await
+        self.commit_of(&self.base_ref(base).await?).await
     }
 
     pub async fn remote_repo_id(&self) -> Result<String> {
@@ -2053,7 +2063,8 @@ impl Git {
 
     pub async fn require_base_head(&self, base: &str) -> Result<String> {
         self.validate_base(base).await?;
-        self.rev_parse(&self.repo, &Self::base_ref(base)).await
+        self.rev_parse(&self.repo, &self.base_ref(base).await?)
+            .await
     }
 
     pub async fn commit_on_remote(&self, commit: &str) -> Result<bool> {
@@ -2127,7 +2138,7 @@ impl Git {
             "--no-follow-tags",
             "--recurse-submodules=no",
             "origin",
-            format!("{head}:{}", Self::branch_ref(&worktree.branch)),
+            format!("{head}:{}", branch_ref(&worktree.branch)),
         ])
         .await?;
         Ok(())
@@ -2161,13 +2172,14 @@ impl Git {
     }
 
     async fn starts_on(&self, base: &str, head: &str, remote_base: &str) -> Result<bool> {
+        let base_ref = self.base_ref(base).await?;
         let output = self
             .run(
                 &self.repo,
                 argv![
                     "rev-list",
                     "--max-count=1",
-                    Self::base_ref(base),
+                    base_ref.clone(),
                     format!("^{remote_base}"),
                     "--",
                 ],
@@ -2177,11 +2189,8 @@ impl Git {
             return Ok(true);
         }
         let fork = stdout_line(
-            self.run(
-                &self.repo,
-                argv!["merge-base", Self::base_ref(base), head.to_owned()],
-            )
-            .await?,
+            self.run(&self.repo, argv!["merge-base", base_ref, head.to_owned()])
+                .await?,
         )?;
         self.is_ancestor(&self.repo, &fork, remote_base).await
     }
@@ -2253,7 +2262,11 @@ impl Git {
         if worktree.base != base {
             self.run(
                 &self.repo,
-                argv!["config", Self::base_key(&worktree.branch), base.to_owned()],
+                argv![
+                    "config",
+                    Self::base_key(&worktree.local_branch()),
+                    base.to_owned()
+                ],
             )
             .await?;
         }
@@ -2264,7 +2277,7 @@ impl Git {
     }
 
     pub async fn fetch_task_branch(&self, worktree: &TaskWorktree) -> Result<Option<String>> {
-        let branch = Self::branch_ref(&worktree.branch);
+        let branch = branch_ref(&worktree.branch);
         let remote = self
             .run_network(argv!["ls-remote", "origin", branch.clone()])
             .await?;
@@ -2379,7 +2392,7 @@ impl Git {
                 "head must be a hexadecimal commit id".to_owned(),
             ));
         }
-        match self.commit_of(&Self::base_ref(base)).await? {
+        match self.commit_of(&self.base_ref(base).await?).await? {
             Some(base_head) => self.is_ancestor(&self.repo, head, &base_head).await,
             None => Ok(false),
         }
@@ -2387,7 +2400,7 @@ impl Git {
 
     async fn validate_base(&self, base: &str) -> Result<()> {
         self.validate_base_name(base).await?;
-        if self.commit_of(&Self::base_ref(base)).await?.is_none() {
+        if self.commit_of(&self.base_ref(base).await?).await?.is_none() {
             return Err(Error::BaseNotFound(base.to_owned()));
         }
         Ok(())
@@ -2404,7 +2417,7 @@ impl Git {
                 "base must be a short local branch name, not a full ref".to_owned(),
             ));
         }
-        let reference = Self::base_ref(base);
+        let reference = branch_ref(base);
         let format = self
             .execute(&self.repo, argv!["check-ref-format", reference.clone()])
             .await?;
@@ -2526,7 +2539,7 @@ impl Git {
     }
 
     async fn branch_exists(&self, branch: &str) -> Result<bool> {
-        self.ref_exists(&Self::branch_ref(branch)).await
+        self.ref_exists(&branch_ref(branch)).await
     }
 
     async fn ref_exists(&self, reference: &str) -> Result<bool> {
@@ -2565,19 +2578,6 @@ impl Git {
 
     fn reviews_dir(&self) -> PathBuf {
         self.worktrees.join("reviews")
-    }
-
-    #[must_use]
-    pub fn branch_name(task_id: TaskId) -> String {
-        format!("{TASK_BRANCH_PREFIX}{task_id}")
-    }
-
-    fn branch_ref(branch: &str) -> String {
-        format!("refs/heads/{branch}")
-    }
-
-    fn base_ref(base: &str) -> String {
-        format!("refs/heads/{base}")
     }
 
     fn marker_ref(task_id: TaskId) -> String {
@@ -2638,6 +2638,17 @@ pub struct TaskWorktree {
     pub path: PathBuf,
     pub branch: String,
     pub base: String,
+}
+
+impl TaskWorktree {
+    #[must_use]
+    pub fn local_branch(&self) -> String {
+        Git::local_branch_name(self.task_id)
+    }
+
+    fn local_ref(&self) -> String {
+        branch_ref(&self.local_branch())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

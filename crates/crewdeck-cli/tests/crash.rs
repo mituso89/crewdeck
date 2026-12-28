@@ -971,7 +971,7 @@ fn a_crew_prompt_crash_before_ack_is_redelivered_with_context_once() {
     let id = task_id(&fixture.data);
     let branch_commits = git_output(
         &fixture.repo,
-        &["log", "--format=%s", &format!("crewdeck/task/{id}")],
+        &["log", "--format=%s", &format!("crewdeck/work/{id}/task")],
     );
     assert_eq!(
         branch_commits
@@ -1275,7 +1275,7 @@ fn crash_mid_land_finishes_exactly_once_after_restart() {
         1,
         "one LocalMerged event"
     );
-    let branch = format!("crewdeck/task/{id}");
+    let branch = format!("crewdeck/work/{id}/task");
     let branch_ref = std::process::Command::new("git")
         .current_dir(&fixture.repo)
         .args([
@@ -1960,6 +1960,64 @@ fn a_graceful_stop_and_restart_resumes_the_crewmate() {
         "no fresh crew session: {methods:?}"
     );
     drop(core);
+}
+
+fn use_the_earlier_branch_name(fixture: &CrashFixture, id: &str) {
+    let earlier = format!("crewdeck/task/{id}");
+    let local = format!("crewdeck/work/{id}/task");
+    run_git(&fixture.repo, &["branch", "-m", &local, &earlier]);
+    run_git(
+        &fixture.repo,
+        &[
+            "symbolic-ref",
+            &format!("refs/crewdeck/tasks/{id}"),
+            &format!("refs/heads/{earlier}"),
+        ],
+    );
+}
+
+fn a_crash_while_a_task_branch_moves_loses_nothing(point: &str) {
+    let fixture = CrashFixture::new();
+    let mut core = drive_to_merge_card(&fixture, Some(point));
+    let card = wait_for_merge_card(&fixture.data);
+    let id = task_id(&fixture.data);
+    use_the_earlier_branch_name(&fixture, &id);
+    answer(&fixture.data, card["id"].as_str().expect("card id"), "land");
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let idle = json!([immediate_turn(), immediate_turn(), immediate_turn()]);
+    let core = fixture.restart(
+        &fixture.assistant_script(&idle),
+        &fixture.crew_script(&idle),
+    );
+    wait_task_done(&fixture);
+
+    assert_eq!(task_commit_count(&fixture.repo), 1, "{point}");
+    assert_eq!(local_merged_events(&fixture.data, &id), 1, "{point}");
+    let left = git_output(&fixture.repo, &["for-each-ref", "refs/heads/crewdeck"]);
+    assert_eq!(left, "", "{point}");
+    drop(core);
+}
+
+#[test]
+fn a_crash_after_the_task_branch_was_copied_loses_nothing() {
+    a_crash_while_a_task_branch_moves_loses_nothing("git.carry.after-branch");
+}
+
+#[test]
+fn a_crash_after_the_task_folder_changed_its_branch_loses_nothing() {
+    a_crash_while_a_task_branch_moves_loses_nothing("git.carry.after-head");
+}
+
+#[test]
+fn a_crash_after_the_earlier_task_branch_was_deleted_loses_nothing() {
+    a_crash_while_a_task_branch_moves_loses_nothing("git.carry.after-delete");
+}
+
+#[test]
+fn a_crash_after_the_task_marker_moved_loses_nothing() {
+    a_crash_while_a_task_branch_moves_loses_nothing("git.carry.after-marker");
 }
 
 fn finish_with_pull_requests(fixture: &CrashFixture) {

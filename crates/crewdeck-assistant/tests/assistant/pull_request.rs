@@ -48,7 +48,11 @@ impl Started {
     }
 
     fn branch(&self) -> String {
-        format!("refs/heads/crewdeck/task/{}", self.task.id)
+        format!("refs/heads/{}", Git::local_branch_name(self.task.id))
+    }
+
+    fn branch_on_origin(&self) -> String {
+        format!("refs/heads/{}", Git::branch_name(self.task.id))
     }
 
     async fn wait_done(&self) {
@@ -268,7 +272,10 @@ async fn finished_work_opens_a_pull_request_and_merges_only_after_the_press() {
     let head = git_output(&repo, &["rev-parse", &started.branch()]);
     let main = git_output(&repo, &["rev-parse", "refs/heads/main"]);
     assert_eq!(
-        git_output(&started.origin(), &["rev-parse", &started.branch()]),
+        git_output(
+            &started.origin(),
+            &["rev-parse", &started.branch_on_origin()]
+        ),
         head
     );
     assert_eq!(
@@ -539,7 +546,10 @@ async fn discard_cleans_this_computer_and_leaves_github_alone() {
     assert_eq!(started.gh.commands("close"), 0);
     assert_eq!(started.gh.state()["prs"][0]["state"], "OPEN");
     assert_eq!(
-        git_output(&started.origin(), &["rev-parse", &started.branch()]),
+        git_output(
+            &started.origin(),
+            &["rev-parse", &started.branch_on_origin()]
+        ),
         head
     );
     assert!(!ref_exists(&started.repo(), &started.branch()));
@@ -577,10 +587,11 @@ impl BrokenDiscard {
         if let Some(file) = uncommitted {
             std::fs::write(started.worktree().join(file), "draft\n").expect("uncommitted file");
         }
-        let lock = started
-            .repo()
-            .join(".git")
-            .join(format!("{locked_ref}/{}.lock", started.task.id));
+        let locked = match locked_ref {
+            "refs/heads" => started.branch(),
+            folder => format!("{folder}/{}", started.task.id),
+        };
+        let lock = started.repo().join(".git").join(format!("{locked}.lock"));
         std::fs::create_dir_all(lock.parent().expect("ref folder")).expect("ref folder");
         std::fs::write(&lock, "").expect("lock");
         answer(&started.fixture, &started.card, "discard").await;
@@ -621,7 +632,7 @@ impl BrokenDiscard {
         assert_eq!(
             git_output(
                 &self.started.origin(),
-                &["rev-parse", &self.started.branch()]
+                &["rev-parse", &self.started.branch_on_origin()]
             ),
             self.head
         );
@@ -658,7 +669,7 @@ impl BrokenDiscard {
 
 #[tokio::test]
 async fn a_partially_cleaned_pull_request_discard_is_finished_by_the_next_settle() {
-    let broken = BrokenDiscard::start("refs/heads/crewdeck/task", None).await;
+    let broken = BrokenDiscard::start("refs/heads", None).await;
     assert!(!broken.started.worktree().exists());
     broken.finish().await;
     broken.started.stop().await;
@@ -698,7 +709,7 @@ async fn a_failed_discard_is_finished_without_a_review() {
 
 #[tokio::test]
 async fn a_recorded_discard_is_settled_by_the_next_settle() {
-    let broken = BrokenDiscard::start("refs/heads/crewdeck/task", None).await;
+    let broken = BrokenDiscard::start("refs/heads", None).await;
     let started = &broken.started;
     std::fs::remove_file(&broken.lock).expect("remove lock");
     let report = Git::new(started.repo(), started.fixture.dir.path().join("worktrees"))
@@ -1127,7 +1138,7 @@ async fn newer_commits_after_an_outside_merge_wait_for_the_user_across_a_restart
     started.gh.set_pr("state", Value::from("MERGED"));
 
     let card = started.wait_for_card_showing(&newer).await;
-    let branch = started.branch().replace("refs/heads/", "");
+    let branch = Git::branch_name(started.task.id);
     for shown in [merged.as_str(), branch.as_str(), PR_URL, "not merged"] {
         assert!(
             card.body_html.contains(shown),
