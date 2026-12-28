@@ -21,15 +21,16 @@ use agent_client_protocol::v1::schema::{
     SetSessionTitleRequest, TextContent, ToolCall as WireToolCall,
     ToolCallUpdate as WireToolCallUpdate, Usage,
 };
-use agent_client_protocol::{AcpAgentConfig, Agent, Client};
+use agent_client_protocol::{Agent, Client};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crewdeck_types::{AgentKind, same_model};
+use crewdeck_types::{AgentKind, program_env, same_model};
 
+use crate::agent_config::agent_config;
 use crate::claude_folder::record_claude_folder;
 use crate::devin_auth::reports_signed_out;
 #[cfg(windows)]
@@ -428,7 +429,7 @@ async fn connect_check(
         async |_notification: SessionNotification, _cx| Ok(()),
         agent_client_protocol::on_receive_notification!(),
     );
-    let agent = AgentProcess::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let agent = AgentProcess::new(agent_config(program_env(), program, args, env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
     let connection_task = tokio::spawn(async move {
@@ -1561,7 +1562,7 @@ async fn connect(params: ConnectParams) -> Result<Started<AcpSession>> {
             },
             agent_client_protocol::on_receive_request!(),
         );
-    let agent = AgentProcess::new(AcpAgentConfig::new(program).args(args).envs(env));
+    let agent = AgentProcess::new(agent_config(program_env(), program, args, env));
     let (ready_tx, ready_rx) = oneshot::channel();
     let (close_tx, close_rx) = oneshot::channel();
     *mutex_lock(&connection.task) = Some(tokio::spawn(async move {

@@ -3,6 +3,7 @@ use std::any::Any;
 use std::io;
 use std::process::{Output, Stdio};
 
+use crewdeck_types::clean_program_env;
 #[cfg(unix)]
 use process_wrap::tokio::{CommandWrap, ProcessSession};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -29,6 +30,7 @@ pub(crate) async fn session_output(mut command: Command) -> io::Result<Output> {
 }
 
 fn prepared(command: &mut Command) -> &mut Command {
+    clean_program_env(command.as_std_mut());
     command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

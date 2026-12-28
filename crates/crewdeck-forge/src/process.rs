@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use crewdeck_types::clean_program_env;
 use tokio::io::AsyncWriteExt;
 
 pub(crate) const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
@@ -49,6 +50,7 @@ pub(crate) async fn execute(
         }
         None => tokio::process::Command::new("gh"),
     };
+    clean_program_env(process.as_std_mut());
     for name in REPOSITORY_ENV.iter().chain(&GH_ENV) {
         process.env_remove(name);
     }
