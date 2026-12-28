@@ -24,7 +24,7 @@ use crate::review::{
 };
 use crate::support::{
     FakeGh, Fixture, base_script, git_output, immediate_turn, mcp_results, read_log_lines,
-    received_prompts,
+    received_prompts, run_with_three_quarters_of_the_stack,
 };
 
 const PR_URL: &str = "https://github.com/acme/demo/pull/1";
@@ -664,21 +664,23 @@ async fn a_partially_cleaned_pull_request_discard_is_finished_by_the_next_settle
     broken.started.stop().await;
 }
 
-#[tokio::test]
-async fn a_failed_discard_is_finished_without_asking_for_a_commit() {
-    let broken = BrokenDiscard::start("refs/crewdeck/kept", Some("draft.txt")).await;
-    assert!(broken.started.worktree().join("draft.txt").exists());
-    broken
-        .started
-        .gh
-        .set("fail", json!({"pr view": "GitHub is out of reach"}));
-    broken.finish().await;
-    let draft = format!("{}:draft.txt", kept_ref(broken.started.task.id));
-    assert_eq!(
-        git_output(&broken.started.repo(), &["show", &draft]),
-        "draft"
-    );
-    broken.started.stop().await;
+#[test]
+fn a_failed_discard_is_finished_without_asking_for_a_commit() {
+    run_with_three_quarters_of_the_stack(async {
+        let broken = BrokenDiscard::start("refs/crewdeck/kept", Some("draft.txt")).await;
+        assert!(broken.started.worktree().join("draft.txt").exists());
+        broken
+            .started
+            .gh
+            .set("fail", json!({"pr view": "GitHub is out of reach"}));
+        broken.finish().await;
+        let draft = format!("{}:draft.txt", kept_ref(broken.started.task.id));
+        assert_eq!(
+            git_output(&broken.started.repo(), &["show", &draft]),
+            "draft"
+        );
+        broken.started.stop().await;
+    });
 }
 
 #[tokio::test]

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::support::{
     Fixture, WAIT, base_script, git_output, immediate_turn, mcp_results, read_log_lines,
-    received_prompts,
+    received_prompts, run_with_three_quarters_of_the_stack,
 };
 
 pub(crate) fn create_spawn_turn() -> Value {
@@ -2993,11 +2993,13 @@ async fn an_overtaken_task_for_a_cloud_worker_is_settled_before_the_rebase() {
     assert!(!line.contains("in its own worktree"), "{line}");
 }
 
-#[tokio::test]
-async fn an_overtaken_task_with_an_open_local_worker_keeps_the_local_steps() {
-    let line = overtaken_line_in_a_cloud_project(false).await;
-    assert!(line.contains("in its own worktree"), "{line}");
-    assert!(!line.contains("rebaseNeeded"), "{line}");
+#[test]
+fn an_overtaken_task_with_an_open_local_worker_keeps_the_local_steps() {
+    run_with_three_quarters_of_the_stack(async {
+        let line = overtaken_line_in_a_cloud_project(false).await;
+        assert!(line.contains("in its own worktree"), "{line}");
+        assert!(!line.contains("rebaseNeeded"), "{line}");
+    });
 }
 
 #[tokio::test]
@@ -3103,39 +3105,41 @@ async fn a_settle_that_fails_after_the_merge_still_reports_the_overtaken_task() 
     fixture.stop(assistant, crew).await;
 }
 
-#[tokio::test]
-async fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
-    let started = start_two_merge_cards(retry_first_settle_turn()).await;
-    let fixture = &started.fixture;
+#[test]
+fn a_land_finished_by_settle_task_reports_the_overtaken_task() {
+    run_with_three_quarters_of_the_stack(async {
+        let started = start_two_merge_cards(retry_first_settle_turn()).await;
+        let fixture = &started.fixture;
 
-    let settled = settle_first_after_a_blocked_land(&started).await;
+        let settled = settle_first_after_a_blocked_land(&started).await;
 
-    assert_eq!(
-        settled["structuredContent"]["finishedByLocalMerge"], true,
-        "{settled}"
-    );
-    let overtaken = settled["structuredContent"]["overtakenTasks"]
-        .as_str()
-        .expect("overtaken tasks");
-    assert!(
-        overtaken.contains(&started.second.id.to_string()),
-        "{overtaken}"
-    );
-    assert!(overtaken.contains("rebase"), "{overtaken}");
-    let posted = local_merge_card_ids(fixture, started.second.id);
-    let discard_only = cards(fixture, started.second.id)
-        .into_iter()
-        .find(|card| Some(&card.id) == posted.last())
-        .expect("the refreshed merge card");
-    assert_eq!(option_ids(&discard_only), vec!["discard"]);
+        assert_eq!(
+            settled["structuredContent"]["finishedByLocalMerge"], true,
+            "{settled}"
+        );
+        let overtaken = settled["structuredContent"]["overtakenTasks"]
+            .as_str()
+            .expect("overtaken tasks");
+        assert!(
+            overtaken.contains(&started.second.id.to_string()),
+            "{overtaken}"
+        );
+        assert!(overtaken.contains("rebase"), "{overtaken}");
+        let posted = local_merge_card_ids(fixture, started.second.id);
+        let discard_only = cards(fixture, started.second.id)
+            .into_iter()
+            .find(|card| Some(&card.id) == posted.last())
+            .expect("the refreshed merge card");
+        assert_eq!(option_ids(&discard_only), vec!["discard"]);
 
-    let TwoMergeCards {
-        fixture,
-        assistant,
-        crew,
-        ..
-    } = started;
-    fixture.stop(assistant, crew).await;
+        let TwoMergeCards {
+            fixture,
+            assistant,
+            crew,
+            ..
+        } = started;
+        fixture.stop(assistant, crew).await;
+    });
 }
 
 async fn assert_a_deletion_survives_discard_and_start_again(
