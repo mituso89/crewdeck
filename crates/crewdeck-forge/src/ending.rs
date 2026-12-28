@@ -1,6 +1,7 @@
 use crewdeck_types::{CareLevel, PullRequestEnd, TaskState as State};
 
 use crate::card::{self, PullRequestRecord};
+use crate::host::HostWords;
 use crate::{PullRequest, PullRequestState, TaskState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,7 +11,7 @@ pub(crate) struct TaskWork {
 }
 
 pub(crate) enum Standing {
-    Open(PullRequest),
+    Open(Box<PullRequest>),
     Ended(Ended),
 }
 
@@ -49,6 +50,7 @@ pub struct Ending {
     pub head: String,
     pub task_head: String,
     pub pressed: bool,
+    pub words: HostWords,
 }
 
 impl Standing {
@@ -56,7 +58,9 @@ impl Standing {
         let end = match status.state {
             PullRequestState::Closed => PullRequestEnd::Closed,
             PullRequestState::Merged => PullRequestEnd::Merged,
-            PullRequestState::Open | PullRequestState::Other(_) => return Self::Open(status),
+            PullRequestState::Open | PullRequestState::Other(_) => {
+                return Self::Open(Box::new(status));
+            }
         };
         Self::Ended(Ended {
             end,
@@ -130,6 +134,7 @@ impl Ending {
             task_head: work.head.clone(),
             pressed: card::pressed_finish(state, ended, &work.head)
                 || (kind == EndingKind::Merged && card::pressed_merge(state, &ended.head)),
+            words: state.words,
         }
     }
 
@@ -149,23 +154,27 @@ impl Ending {
     #[must_use]
     pub fn summary(&self) -> String {
         let Self {
-            head, task_head, ..
+            head,
+            task_head,
+            words,
+            ..
         } = self;
+        let HostWords { host, request, .. } = words;
         match self.kind {
             EndingKind::Merged => {
-                format!("The pull request is merged on GitHub at commit {head}.")
+                format!("The {request} is merged on {host} at commit {head}.")
             }
             EndingKind::MergedWithoutNewerCommits => format!(
-                "The pull request is merged on GitHub at commit {head}. The task on this computer is at commit {task_head}, and its newer commits are not merged."
+                "The {request} is merged on {host} at commit {head}. The task on this computer is at commit {task_head}, and its newer commits are not merged."
             ),
             EndingKind::MergedAtAnotherCommit => format!(
-                "The pull request was merged on GitHub at commit {head}, which is not this task's commit. The task on this computer is at commit {task_head}, and crewdeck did not merge it."
+                "The {request} was merged on {host} at commit {head}, which is not this task's commit. The task on this computer is at commit {task_head}, and crewdeck did not merge it."
             ),
             EndingKind::MergedWithoutReview => format!(
-                "The pull request was merged on GitHub at commit {head}. That is this task's commit, but it has no matching review, and crewdeck did not merge it."
+                "The {request} was merged on {host} at commit {head}. That is this task's commit, but it has no matching review, and crewdeck did not merge it."
             ),
             EndingKind::Closed => format!(
-                "The pull request was closed on GitHub without merging. The task on this computer is at commit {task_head}."
+                "The {request} was closed on {host} without merging. The task on this computer is at commit {task_head}."
             ),
         }
     }

@@ -1,5 +1,7 @@
 use crewdeck_types::PullRequestNeed;
 
+use crate::host::HostWords;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Problem {
     pub(crate) text: String,
@@ -28,25 +30,34 @@ pub struct PullRequest {
     pub url: String,
     pub title: String,
     pub state: PullRequestState,
-    pub draft: bool,
-    pub mergeable: Mergeable,
-    pub merge_state: MergeState,
     pub head: String,
     pub branch: String,
     pub base: String,
     pub cross_repository: bool,
     pub checks: Vec<CheckResult>,
-    pub rules: MergeRules,
+    pub readiness: MergeReadiness,
+    pub words: HostWords,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeRules {
-    pub queued: bool,
-    pub auto_merge: bool,
-    pub merge_queue: bool,
-    pub can_write: bool,
+pub struct MergeReadiness {
+    pub draft: bool,
+    pub merges_by_itself: bool,
+    pub needs_queue: bool,
+    pub conflicts: bool,
+    pub may_merge: bool,
     pub squash_allowed: bool,
     pub review: ReviewDecision,
+    pub answer: MergeAnswer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeAnswer {
+    Ready,
+    Undecided,
+    Behind,
+    Blocked,
+    Other(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +74,7 @@ impl PullRequest {
     }
 
     pub(crate) fn is_undecided(&self) -> bool {
-        self.state == PullRequestState::Open
-            && (self.mergeable == Mergeable::Unknown || self.merge_state == MergeState::Unknown)
+        self.state == PullRequestState::Open && self.readiness.answer == MergeAnswer::Undecided
     }
 
     pub(crate) fn check_lines(&self) -> Vec<String> {
@@ -83,71 +93,77 @@ impl PullRequest {
     }
 
     pub(crate) fn problem(&self) -> Option<Problem> {
+        let HostWords { host, request, .. } = self.words;
         match &self.state {
             PullRequestState::Open => {}
             PullRequestState::Closed => {
                 return Some(Problem::needs(
                     PullRequestNeed::Closed,
-                    "The pull request was closed on GitHub without merging. Reopen it there to merge it.",
+                    format!(
+                        "The {request} was closed on {host} without merging. Reopen it there to merge it."
+                    ),
                 ));
             }
             PullRequestState::Merged => {
                 return Some(Problem::needs(
                     PullRequestNeed::Finish,
-                    "The pull request was already merged on GitHub.",
+                    format!("The {request} was already merged on {host}."),
                 ));
             }
             PullRequestState::Other(state) => {
                 return Some(Problem::needs(
                     PullRequestNeed::Attention,
-                    format!("GitHub reports the pull request as {state}."),
+                    format!("{host} reports the {request} as {state}."),
                 ));
             }
         }
-        if self.draft {
+        if self.readiness.draft {
             return Some(Problem::needs(
                 PullRequestNeed::Attention,
-                "The pull request is a draft. Mark it ready for review on GitHub.",
+                format!("The {request} is a draft. Mark it ready for review on {host}."),
             ));
         }
-        if self.rules.queued || self.rules.auto_merge {
-            return Some(Problem::waiting(
-                "GitHub is already set to merge this pull request by itself, so crewdeck will not merge it.",
-            ));
+        if self.readiness.merges_by_itself {
+            return Some(Problem::waiting(format!(
+                "{host} is already set to merge this {request} by itself, so crewdeck will not merge it."
+            )));
         }
-        if self.rules.merge_queue {
+        if self.readiness.needs_queue {
             return Some(Problem::needs(
                 PullRequestNeed::Attention,
                 format!(
-                    "{} uses a merge queue. crewdeck does not add pull requests to a queue; merge it on GitHub.",
+                    "{} uses a merge queue. crewdeck does not add {request}s to a queue; merge it on {host}.",
                     self.base
                 ),
             ));
         }
-        if self.mergeable == Mergeable::Conflicting || self.merge_state == MergeState::Dirty {
+        if self.readiness.conflicts {
             return Some(Problem::needs(
                 PullRequestNeed::Conflict,
-                format!("The pull request conflicts with {}.", self.base),
+                format!("The {request} conflicts with {}.", self.base),
             ));
         }
-        if !self.rules.can_write {
+        if !self.readiness.may_merge {
             return Some(Problem::needs(
                 PullRequestNeed::Attention,
-                "Your GitHub account is not allowed to merge in this repository.",
+                format!("Your {host} account is not allowed to merge in this repository."),
             ));
         }
-        if !self.rules.squash_allowed {
+        if !self.readiness.squash_allowed {
             return Some(Problem::needs(
                 PullRequestNeed::Attention,
-                "The repository does not allow squash merging, which is the only way crewdeck merges. Merge it on GitHub.",
+                format!(
+                    "The repository does not allow squash merging, which is the only way crewdeck merges. Merge it on {host}."
+                ),
             ));
         }
         self.check_problem()
             .or_else(|| self.review_problem())
-            .or_else(|| self.merge_state_problem())
+            .or_else(|| self.answer_problem())
     }
 
     fn check_problem(&self) -> Option<Problem> {
+        let unknown = format!("{} does not say if these checks passed", self.words.host);
         for (state, need, lead) in [
             (
                 CheckState::Failed,
@@ -158,7 +174,7 @@ impl PullRequest {
             (
                 CheckState::Unknown,
                 Some(PullRequestNeed::Attention),
-                "GitHub does not say if these checks passed",
+                unknown.as_str(),
             ),
         ] {
             let names = self
@@ -178,28 +194,32 @@ impl PullRequest {
     }
 
     fn review_problem(&self) -> Option<Problem> {
-        let text = match self.rules.review {
+        let host = self.words.host;
+        let text = match self.readiness.review {
             ReviewDecision::Settled => return None,
-            ReviewDecision::Required => "The repository needs an approving review on GitHub first.",
-            ReviewDecision::ChangesRequested => "A reviewer on GitHub asked for changes.",
+            ReviewDecision::Required => {
+                format!("The repository needs an approving review on {host} first.")
+            }
+            ReviewDecision::ChangesRequested => format!("A reviewer on {host} asked for changes."),
         };
         Some(Problem::needs(PullRequestNeed::Review, text))
     }
 
-    fn merge_state_problem(&self) -> Option<Problem> {
-        if self.is_undecided() {
-            return Some(Problem::waiting(
-                "GitHub is still working out if this can be merged.",
-            ));
-        }
-        let text = match &self.merge_state {
-            MergeState::Clean if self.mergeable == Mergeable::Mergeable => return None,
-            MergeState::Behind => format!(
+    fn answer_problem(&self) -> Option<Problem> {
+        let host = self.words.host;
+        let text = match &self.readiness.answer {
+            MergeAnswer::Ready => return None,
+            MergeAnswer::Undecided => {
+                return Some(Problem::waiting(format!(
+                    "{host} is still working out if this can be merged."
+                )));
+            }
+            MergeAnswer::Behind => format!(
                 "The repository wants the branch brought up to date with {} first.",
                 self.base
             ),
-            MergeState::Blocked => "The repository's rules on GitHub block this merge.".to_owned(),
-            state => format!("GitHub reports the merge state as {}.", state.as_str()),
+            MergeAnswer::Blocked => format!("The repository's rules on {host} block this merge."),
+            MergeAnswer::Other(state) => format!("{host} reports the merge state as {state}."),
         };
         Some(Problem::needs(PullRequestNeed::Attention, text))
     }
@@ -248,88 +268,6 @@ impl PullRequestState {
             Self::Closed => "closed",
             Self::Merged => "merged",
             Self::Other(value) => value,
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Self {
-        match value.to_ascii_uppercase().as_str() {
-            "OPEN" => Self::Open,
-            "CLOSED" => Self::Closed,
-            "MERGED" => Self::Merged,
-            _ => Self::Other(value.to_owned()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Mergeable {
-    Mergeable,
-    Conflicting,
-    Unknown,
-    Other(String),
-}
-
-impl Mergeable {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Mergeable => "mergeable",
-            Self::Conflicting => "conflicting",
-            Self::Unknown => "unknown",
-            Self::Other(value) => value,
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Self {
-        match value.to_ascii_uppercase().as_str() {
-            "MERGEABLE" => Self::Mergeable,
-            "CONFLICTING" => Self::Conflicting,
-            "UNKNOWN" => Self::Unknown,
-            _ => Self::Other(value.to_owned()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MergeState {
-    Behind,
-    Blocked,
-    Clean,
-    Dirty,
-    Draft,
-    HasHooks,
-    Unknown,
-    Unstable,
-    Other(String),
-}
-
-impl MergeState {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Behind => "behind",
-            Self::Blocked => "blocked",
-            Self::Clean => "clean",
-            Self::Dirty => "dirty",
-            Self::Draft => "draft",
-            Self::HasHooks => "has hooks",
-            Self::Unknown => "unknown",
-            Self::Unstable => "unstable",
-            Self::Other(value) => value,
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Self {
-        match value.to_ascii_uppercase().as_str() {
-            "BEHIND" => Self::Behind,
-            "BLOCKED" => Self::Blocked,
-            "CLEAN" => Self::Clean,
-            "DIRTY" => Self::Dirty,
-            "DRAFT" => Self::Draft,
-            "HAS_HOOKS" => Self::HasHooks,
-            "UNKNOWN" => Self::Unknown,
-            "UNSTABLE" => Self::Unstable,
-            _ => Self::Other(value.to_owned()),
         }
     }
 }

@@ -316,7 +316,7 @@ impl AgentRuntime for AcpRuntime {
     }
 
     async fn new_session(&self, req: StartRequest) -> Result<Started<Self::Session>> {
-        self.start(req, None).await
+        Box::pin(self.start(req, None)).await
     }
 
     async fn load_session(
@@ -324,7 +324,7 @@ impl AgentRuntime for AcpRuntime {
         req: StartRequest,
         acp_session_id: String,
     ) -> Result<Started<Self::Session>> {
-        self.start(req, Some(acp_session_id)).await
+        Box::pin(self.start(req, Some(acp_session_id))).await
     }
 
     async fn check(&self, req: CheckRequest) -> Result<CheckReport> {
