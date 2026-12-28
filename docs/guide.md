@@ -1158,7 +1158,7 @@ Choose this per project: open Settings, open the Projects section, and set `Fini
 
 It needs three things:
 
-- an `origin` remote on github.com; GitHub Enterprise servers are not supported
+- an `origin` remote on github.com; GitHub Enterprise servers are not supported; see [Code hosts](code-hosts.md)
 - the target branch, with every commit your task started from, already on `origin`
 - the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`
 

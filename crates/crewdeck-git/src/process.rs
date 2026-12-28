@@ -417,7 +417,7 @@ where
 {
     let mut output = Vec::new();
     let mut truncated = false;
-    let mut buffer = [0_u8; 8192];
+    let mut buffer = vec![0_u8; 8192];
     loop {
         let read = reader.read(&mut buffer).await?;
         if read == 0 {

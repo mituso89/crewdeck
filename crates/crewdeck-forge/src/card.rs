@@ -6,6 +6,7 @@ use crewdeck_types::{
 };
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
+use crate::host::HostWords;
 use crate::pr::Problem;
 use crate::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, FINISH_OPTION_ID, MERGE_OPTION_ID,
@@ -181,7 +182,7 @@ impl CardDraft {
 fn unread_problem(state: &TaskState, record: &PullRequestRecord, error: &Error) -> Problem {
     let text = sentence(error);
     if unsettled_pull_request_merge(&state.events, &record.url, &record.head).is_some() {
-        let unsettled = unsettled_reason(&state.events, &record.url, &record.head);
+        let unsettled = unsettled_reason(state, &record.url, &record.head);
         Problem::needs(PullRequestNeed::Attention, format!("{unsettled} {text}"))
     } else if matches!(
         error,
@@ -217,7 +218,8 @@ pub(crate) fn merge_problem(
         return Some(Problem::needs(
             PullRequestNeed::Attention,
             format!(
-                "The pull request is now at commit {}, which did not come from this task's reviewed work. Someone else may have pushed to its branch.",
+                "The {} is now at commit {}, which did not come from this task's reviewed work. Someone else may have pushed to its branch.",
+                state.words.request,
                 short_head(&status.head)
             ),
         ));
@@ -227,7 +229,7 @@ pub(crate) fn merge_problem(
     {
         return Some(Problem::needs(
             PullRequestNeed::Attention,
-            unsettled_reason(&state.events, &record.url, &record.head),
+            unsettled_reason(state, &record.url, &record.head),
         ));
     }
     let just_pushed = now_ms - record.pushed_at_ms < CHECKS_GRACE_MS;
@@ -247,7 +249,7 @@ pub(crate) fn merge_problem(
                 ))
             })
         })
-        .or_else(|| local_problem(record, work))
+        .or_else(|| local_problem(state.words, record, work))
         .or_else(|| {
             (status.checks.is_empty() && just_pushed).then(|| {
                 Problem::waiting(
@@ -257,11 +259,12 @@ pub(crate) fn merge_problem(
         })
 }
 
-fn local_problem(record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
+fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
     if work.head != record.head {
         return Some(Problem::waiting(format!(
-            "The task on this computer is now at commit {}, which is not in the pull request.",
-            short_head(&work.head)
+            "The task on this computer is now at commit {}, which is not in the {}.",
+            short_head(&work.head),
+            words.request
         )));
     }
     work.blocked.as_ref().map(|blocked| {
@@ -271,8 +274,9 @@ fn local_problem(record: &PullRequestRecord, work: &TaskWork) -> Option<Problem>
     })
 }
 
-pub(crate) fn unsettled_reason(events: &[TaskEvent], url: &str, head: &str) -> String {
-    let accepted = events.iter().any(|event| {
+pub(crate) fn unsettled_reason(state: &TaskState, url: &str, head: &str) -> String {
+    let HostWords { host, request, .. } = state.words;
+    let accepted = state.events.iter().any(|event| {
         matches!(
             &event.kind,
             TaskEventKind::PullRequestMergeAccepted { url: accepted, head: accepted_head, .. }
@@ -280,12 +284,12 @@ pub(crate) fn unsettled_reason(events: &[TaskEvent], url: &str, head: &str) -> S
         )
     });
     let what = if accepted {
-        "GitHub accepted the merge but does not show the pull request as merged yet."
+        format!("{host} accepted the merge but does not show the {request} as merged yet.")
     } else {
-        "crewdeck asked GitHub to merge this commit, but the answer was lost."
+        format!("crewdeck asked {host} to merge this commit, but the answer was lost.")
     };
     format!(
-        "{what} crewdeck will not send the merge again. Copy the pull request's address into a browser to see its state; if it is still open there, you can merge it on GitHub."
+        "{what} crewdeck will not send the merge again. Copy the {request}'s address into a browser to see its state; if it is still open there, you can merge it on {host}."
     )
 }
 
@@ -311,6 +315,12 @@ fn body(
     review: &str,
     problem: Option<&str>,
 ) -> String {
+    let HostWords {
+        host,
+        request,
+        request_title,
+        number_mark,
+    } = state.words;
     let lead = problem
         .map(|problem| format!("<p>{}</p>", escape_html(problem)))
         .unwrap_or_default();
@@ -338,29 +348,30 @@ fn body(
     let base = escape_html(&details.base);
     let choice = if problem.is_none() {
         format!(
-            "Merge squashes exactly this commit into <code>{base}</code> on GitHub. Your own checkout is not changed; pull to get the merged work. After the merge, the task's worktree and branch on this computer are removed too. "
+            "Merge squashes exactly this commit into <code>{base}</code> on {host}. Your own checkout is not changed; pull to get the merged work. After the merge, the task's worktree and branch on this computer are removed too. "
         )
     } else {
         String::new()
     };
     format!(
-        "{lead}{review}<p>Pull request #{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The pull request and its branch stay on GitHub; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
+        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
         escape_html(&details.head),
-        address = address_html(&details.url),
+        address = state.words.address_html(&details.url),
     )
 }
 
 fn ended_body(state: &TaskState, ending: &Ending, reason: &str) -> String {
     let task_id = state.task.id;
+    let HostWords { host, request, .. } = state.words;
     let reopen = if ending.kind == EndingKind::Closed {
-        " If you reopen it on GitHub, crewdeck offers to merge it again."
+        format!(" If you reopen it on {host}, crewdeck offers to merge it again.")
     } else {
-        ""
+        String::new()
     };
     format!(
-        "<p>{}</p>{}<p>crewdeck does not open a second pull request for this task.{reopen}</p><p>The crewmate can go on until you choose. Finishing closes it, keeps the commits of <code>{}</code> at <code>{}</code>, and removes the task worktree and branch on this computer. Uncommitted changes are never removed. {IGNORED_FILES_NOTICE}</p>",
+        "<p>{}</p>{}<p>crewdeck does not open a second {request} for this task.{reopen}</p><p>The crewmate can go on until you choose. Finishing closes it, keeps the commits of <code>{}</code> at <code>{}</code>, and removes the task worktree and branch on this computer. Uncommitted changes are never removed. {IGNORED_FILES_NOTICE}</p>",
         escape_html(reason),
-        address_html(&ending.url),
+        state.words.address_html(&ending.url),
         escape_html(&Git::branch_name(task_id)),
         escape_html(&Git::kept_ref(task_id)),
     )
@@ -368,10 +379,17 @@ fn ended_body(state: &TaskState, ending: &Ending, reason: &str) -> String {
 
 #[must_use]
 pub fn address_html(url: &str) -> String {
-    format!(
-        "<p>Pull request address, to copy into a browser: <code>{}</code></p>",
-        escape_html(url)
-    )
+    HostWords::GITHUB.address_html(url)
+}
+
+impl HostWords {
+    fn address_html(self, url: &str) -> String {
+        format!(
+            "<p>{} address, to copy into a browser: <code>{}</code></p>",
+            self.request_title,
+            escape_html(url)
+        )
+    }
 }
 
 pub(crate) fn latest_pull_request(events: &[TaskEvent]) -> Option<PullRequestRecord> {

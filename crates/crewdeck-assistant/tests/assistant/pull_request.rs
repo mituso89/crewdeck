@@ -698,6 +698,28 @@ async fn a_failed_discard_is_finished_without_a_review() {
     broken.started.stop().await;
 }
 
+#[test]
+fn finishing_a_failed_discard_leaves_room_on_a_worker_thread_stack() {
+    const WORKER_THREAD_STACK: usize = 2 * 1024 * 1024;
+
+    std::thread::Builder::new()
+        .stack_size(WORKER_THREAD_STACK / 4 * 3)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let broken = BrokenDiscard::start("refs/crewdeck/kept", None).await;
+                    broken.finish().await;
+                    broken.started.stop().await;
+                });
+        })
+        .expect("thread")
+        .join()
+        .expect("the discard is finished");
+}
+
 #[tokio::test]
 async fn a_recorded_discard_is_settled_by_the_next_settle() {
     let broken = BrokenDiscard::start("refs/heads/crewdeck/task", None).await;

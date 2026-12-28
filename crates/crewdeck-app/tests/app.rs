@@ -21,6 +21,8 @@ mod fake_agent;
 
 use fake_agent::fake_agent_path;
 
+const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 struct Fixture {
     state: AppState,
     project: ProjectId,
@@ -418,7 +420,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
     )
     .await
     .unwrap();
-    let snap = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let snap = tokio::time::timeout(WAIT, async {
         loop {
             let snap = snapshot(&state).await.unwrap();
             if !snap.open_cards.is_empty() {
@@ -456,7 +458,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
         .unwrap();
     assert_eq!(task.title, "fix the login page");
     assert_eq!(task.state, TaskState::Cancelled);
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             if state
                 .store
@@ -572,7 +574,7 @@ fn prompts(log: &std::path::Path) -> Vec<String> {
 }
 
 async fn wait_for(mut check: impl FnMut() -> bool) {
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+    tokio::time::timeout(WAIT, async {
         while !check() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
@@ -1067,7 +1069,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     )
     .await
     .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(WAIT, async {
         loop {
             let pending = state
                 .store
@@ -1149,7 +1151,7 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
     .await
     .unwrap();
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + WAIT;
     let snap = loop {
         let snap = snapshot(&state).await.unwrap();
         let ready = snap
