@@ -410,11 +410,15 @@ async fn a_new_task_folder_from_another_tasks_branch_starts_no_filter() {
     }
     fixture.ran();
 
-    for branch in [&first.branch, &first.local_branch(), &other_case] {
+    for (branch, named) in [
+        (&first.branch, &first.branch),
+        (&first.local_branch(), &first.branch),
+        (&other_case, &other_case),
+    ] {
         let second = fixture.git.create_worktree(TaskId::new(), branch).await;
 
         let message = assert_refused(branch, second);
-        assert!(message.contains(branch.as_str()), "{message}");
+        assert!(message.contains(named.as_str()), "{message}");
         fixture.assert_quiet(branch);
     }
 }
