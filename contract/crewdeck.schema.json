@@ -783,6 +783,284 @@
         "pullRequest"
       ]
     },
+    "HookCard": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CardPurpose"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title"
+      ]
+    },
+    "HookFailedCheck": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "check": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "task",
+        "title",
+        "check"
+      ]
+    },
+    "HookFinishedTask": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/HookResult"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "task",
+        "title",
+        "result"
+      ]
+    },
+    "HookMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "task.started"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HookTask"
+            }
+          },
+          "required": [
+            "type",
+            "timestamp",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "card.waiting"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HookWaitingCard"
+            }
+          },
+          "required": [
+            "type",
+            "timestamp",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pull_request.opened"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HookPullRequest"
+            }
+          },
+          "required": [
+            "type",
+            "timestamp",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "check.failed"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HookFailedCheck"
+            }
+          },
+          "required": [
+            "type",
+            "timestamp",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "task.finished"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HookFinishedTask"
+            }
+          },
+          "required": [
+            "type",
+            "timestamp",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "crewmate.stopped"
+            },
+            "timestamp": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/HookTask"
+            }
+          },
+          "required": [
+            "type",
+            "timestamp",
+            "data"
+          ]
+        }
+      ]
+    },
+    "HookPullRequest": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "task",
+        "title",
+        "url"
+      ]
+    },
+    "HookResult": {
+      "type": "string",
+      "enum": [
+        "landed",
+        "merged",
+        "discarded",
+        "closed",
+        "cancelled"
+      ]
+    },
+    "HookTask": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "task",
+        "title"
+      ]
+    },
+    "HookWaitingCard": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "card": {
+          "$ref": "#/$defs/HookCard"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "task",
+        "title",
+        "card"
+      ]
+    },
     "InboxMessage": {
       "type": "object",
       "properties": {

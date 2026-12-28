@@ -37,6 +37,7 @@ pub use pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
 };
+pub use text::short_public_line;
 
 pub const MERGE_OPTION_ID: &str = "merge";
 pub const CHECK_AGAIN_OPTION_ID: &str = "check-again";

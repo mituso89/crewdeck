@@ -1071,6 +1071,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crewdeck-hooks"
+version = "0.5.0"
+dependencies = [
+ "base64 0.23.1",
+ "crewdeck-forge",
+ "crewdeck-types",
+ "getrandom 0.4.4",
+ "hmac",
+ "jiff 1.1.0",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "crewdeck-inbox"
 version = "0.5.0"
 dependencies = [

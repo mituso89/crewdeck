@@ -28,6 +28,7 @@ crewdeck-process = { path = "crates/crewdeck-process" }
 crewdeck-store = { path = "crates/crewdeck-store" }
 crewdeck-types = { path = "crates/crewdeck-types" }
 getrandom = "0.4.3"
+hmac = "0.13.0"
 http = "1.4"
 image = { version = "0.25.9", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = "1.1.0"

@@ -5,6 +5,7 @@ mod clock;
 mod commit;
 mod direction;
 mod event;
+mod hook;
 mod ids;
 mod inbox;
 mod ipc;
@@ -41,9 +42,13 @@ pub use event::{
     LocalMergeAction, PullRequestEnd, PullRequestNeed, SavedStart, TaskEvent, TaskEventKind,
     saved_start, unsettled_pull_request_merge,
 };
+pub use hook::{
+    HookCard, HookFailedCheck, HookFinishedTask, HookMessage, HookPullRequest, HookResult,
+    HookTask, HookWaitingCard,
+};
 pub use ids::{
-    AgentSessionId, AttachmentId, CardId, DirectionId, InboxMessageId, ProjectId, ScheduleId,
-    ServiceKeyId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, DirectionId, HookMessageId, InboxMessageId, ProjectId,
+    ScheduleId, ServiceKeyId, TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{

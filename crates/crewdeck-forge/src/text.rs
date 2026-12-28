@@ -26,12 +26,28 @@ pub(crate) fn pull_request_title(task_title: &str) -> String {
 }
 
 fn title_without(task_title: &str, homes: &[String]) -> String {
-    let title = shorten(&without_private_words(task_title, homes), TITLE_LIMIT);
+    let title = short_line_without(task_title, homes);
     if title.is_empty() {
         "Task from crewdeck".to_owned()
     } else {
         title
     }
+}
+
+#[must_use]
+pub fn short_public_line(text: &str, private_folders: &[String]) -> String {
+    let folders = private_folders
+        .iter()
+        .map(|folder| folder.strip_prefix(r"\\?\").unwrap_or(folder))
+        .filter_map(without_last_separator)
+        .chain(home_folders())
+        .flat_map(|folder| [folder.replace('\\', "/"), folder.replace('/', "\\")])
+        .collect::<Vec<_>>();
+    short_line_without(text, &folders)
+}
+
+fn short_line_without(text: &str, homes: &[String]) -> String {
+    shorten(&without_private_words(text, homes), TITLE_LIMIT)
 }
 
 pub(crate) fn pull_request_body(task_key: &str, commits: usize, files: usize) -> String {
@@ -69,9 +85,13 @@ pub(crate) fn home_folders() -> Vec<String> {
     ["HOME", "USERPROFILE"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
-        .map(|home| home.trim_end_matches(['/', '\\']).to_owned())
-        .filter(|home| !home.is_empty())
+        .filter_map(|home| without_last_separator(&home))
         .collect()
+}
+
+fn without_last_separator(folder: &str) -> Option<String> {
+    let folder = folder.trim_end_matches(['/', '\\']);
+    (!folder.is_empty()).then(|| folder.to_owned())
 }
 
 fn without_private_words(text: &str, homes: &[String]) -> String {
@@ -180,7 +200,7 @@ pub(crate) fn shorten(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        command_message, pull_request_body, pull_request_title, title_without,
+        command_message, pull_request_body, pull_request_title, short_public_line, title_without,
         without_private_parts, without_private_text,
     };
 
@@ -248,6 +268,51 @@ mod tests {
         );
         assert_eq!(pull_request_title(" \n "), "Task from crewdeck");
         assert_eq!(pull_request_title(&"a ".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn a_public_line_is_short_and_has_no_private_words() {
+        assert_eq!(
+            short_public_line("Use\n ghp_abcdefghijklmnopqrstuvwxyz0123456789  now", &[]),
+            "Use [removed] now"
+        );
+        assert_eq!(
+            short_public_line(&"a ".repeat(200), &[]).chars().count(),
+            120
+        );
+        assert_eq!(short_public_line(" \n ", &[]), "");
+    }
+
+    #[test]
+    fn a_public_line_drops_the_given_folders_with_either_separator() {
+        let folders = [
+            "/srv/work/app/".to_owned(),
+            "C:/work/app".to_owned(),
+            r"\\?\D:\data\task-12".to_owned(),
+        ];
+        for (text, expected) in [
+            ("Fix /srv/work/app/src now", "Fix [removed] now"),
+            ("Fix /srv/work/app", "Fix [removed]"),
+            ("Fix C:/work/app/src now", "Fix [removed] now"),
+            (r"Fix C:\work\app\src now", "Fix [removed] now"),
+            (r"Fix D:\data\task-12\src now", "Fix [removed] now"),
+            ("Fix D:/data/task-12/src now", "Fix [removed] now"),
+            ("Fix /srv/work/apples now", "Fix /srv/work/apples now"),
+        ] {
+            assert_eq!(short_public_line(text, &folders), expected);
+        }
+        assert_eq!(
+            short_public_line("Fix the /login route", &["/".to_owned()]),
+            "Fix the /login route"
+        );
+    }
+
+    #[test]
+    fn pull_request_titles_keep_folders_outside_the_home_folder() {
+        assert_eq!(
+            pull_request_title("Fix the build in /srv/work/app/src"),
+            "Fix the build in /srv/work/app/src"
+        );
     }
 
     #[test]

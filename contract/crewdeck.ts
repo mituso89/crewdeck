@@ -188,6 +188,58 @@ export type FileNote = "nowExecutable" | "noLongerExecutable" | "symbolicLink" |
 
 export type FinishMode = "land" | "pullRequest";
 
+export interface HookCard {
+  kind: CardPurpose;
+  title: string;
+}
+
+export interface HookFailedCheck {
+  project: string;
+  task: string;
+  title: string;
+  check: string;
+  url?: string | null;
+}
+
+export interface HookFinishedTask {
+  project: string;
+  task: string;
+  title: string;
+  result: HookResult;
+  url?: string | null;
+}
+
+export type HookMessage =
+  | { type: "task.started"; timestamp: string; data: HookTask }
+  | { type: "card.waiting"; timestamp: string; data: HookWaitingCard }
+  | { type: "pull_request.opened"; timestamp: string; data: HookPullRequest }
+  | { type: "check.failed"; timestamp: string; data: HookFailedCheck }
+  | { type: "task.finished"; timestamp: string; data: HookFinishedTask }
+  | { type: "crewmate.stopped"; timestamp: string; data: HookTask };
+
+export interface HookPullRequest {
+  project: string;
+  task: string;
+  title: string;
+  url: string;
+}
+
+export type HookResult = "landed" | "merged" | "discarded" | "closed" | "cancelled";
+
+export interface HookTask {
+  project: string;
+  task: string;
+  title: string;
+}
+
+export interface HookWaitingCard {
+  project: string;
+  task: string;
+  title: string;
+  card: HookCard;
+  url?: string | null;
+}
+
 export interface InboxMessage {
   id: InboxMessageId;
   seq: number;
