@@ -217,7 +217,7 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
         serde_json::from_slice::<Vec<Value>>(&of_project.stdout).expect("project cards"),
         cards
     );
-    let branch = format!("crewdeck/task/{task_id}");
+    let branch = format!("crewdeck/work/{task_id}/task");
     assert_eq!(
         git_output(&repo, &["log", "-1", "--format=%s", &branch]),
         "Add hello.txt"

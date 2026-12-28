@@ -69,7 +69,7 @@ async fn a_user_message_produces_a_task_a_spawned_crewmate_on_its_own_branch_and
             std::path::Path::new(&worktree),
             &["symbolic-ref", "--quiet", "--short", "HEAD"]
         ),
-        format!("crewdeck/task/{}", task.id)
+        crewdeck_git::Git::local_branch_name(task.id)
     );
     let crew_lines = fixture
         .wait_for_crew_log(|lines| !received_prompts(lines).is_empty())

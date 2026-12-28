@@ -381,7 +381,7 @@ where
         let checkout = BuilderCheckout {
             repo: PathBuf::from(&project.repo_path),
             cwd: worktree_path.clone(),
-            branch: worktree.branch.clone(),
+            branch: worktree.local_branch(),
         };
         let mut start = self
             .start_request(
@@ -1295,7 +1295,7 @@ where
         let checkout = BuilderCheckout {
             repo: PathBuf::from(&project.repo_path),
             cwd: worktree_path.clone(),
-            branch: worktree.branch.clone(),
+            branch: worktree.local_branch(),
         };
         let mut start = self
             .start_request(

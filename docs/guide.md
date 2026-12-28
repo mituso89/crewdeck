@@ -1164,6 +1164,7 @@ It needs three things:
 
 **What is sent to GitHub, and when.**
 When a task is finished, and reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
+In the project on your computer, the same branch is called `crewdeck/work/<id>/task`; see [Task branches](#task-branches).
 It does this without asking again, because you chose it in Settings.
 The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
 If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
@@ -1548,7 +1549,7 @@ Now close crewdeck until step 7.
 Do this in the project folder.
 `<work>` is the name of the work, and it depends on what the message says:
 
-- The work is in the task folder: `<work>` is `crewdeck/task/<task id>`.
+- The work is in the task folder: `<work>` is `crewdeck/work/<task id>/task`.
 - The new work is only on origin: get it first with the next command, then `<work>` is `by-hand-<task id>`.
   Do not skip this, because the task folder does not have that work.
 
@@ -1615,7 +1616,7 @@ git switch <target branch>
 git merge <work>
 ```
 
-If the work came from origin and you also committed something in step 4, merge `crewdeck/task/<task id>` in the same way.
+If the work came from origin and you also committed something in step 4, merge `crewdeck/work/<task id>/task` in the same way.
 
 If Git reports an error or a conflict, do not go on to step 6 before you solved it: the work is not merged.
 
@@ -1626,7 +1627,7 @@ Stay in the project folder.
 If you merged the work, check first that all of it arrived:
 
 ```sh
-git --no-pager log --oneline <target branch>..crewdeck/task/<task id>
+git --no-pager log --oneline <target branch>..crewdeck/work/<task id>/task
 ```
 
 This command must print nothing.
@@ -1637,7 +1638,7 @@ Then remove the folder and the branch:
 
 ```sh
 git worktree remove --force "<task folder>"
-git branch -d crewdeck/task/<task id>
+git branch -d crewdeck/work/<task id>/task
 ```
 
 With `-d`, Git deletes only a branch that is merged.
@@ -1666,13 +1667,27 @@ Do not use the steps for filters here: with missing data, a commit or a merge ca
 
    ```sh
    git worktree remove --force "<task folder>"
-   git branch -D crewdeck/task/<task id>
+   git branch -D crewdeck/work/<task id>/task
    ```
 
 6. Start crewdeck again and tell the assistant that the task is cancelled, because you finished it by hand.
 
 If Git reports missing data in your project folder too, the project itself is damaged.
 Then keep the copy, and make a new clone of the project.
+
+## Task branches
+
+In the project on your computer, the branch of a task is `crewdeck/work/<task id>/task`, so every task branch has its own ref folder.
+On GitHub, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
+Use the first name for Git commands in the project folder or a task folder, and the second name for the branch on `origin`.
+
+Version 0.5.0 and older used `crewdeck/task/<task id>` in both places.
+crewdeck moves the local branch of such a task when it next opens the task; the commits, the files in the task folder and an open pull request stay as they are.
+If crewdeck stops in the middle, it finishes the move the next time.
+If the branch does not clearly belong to the task, or both names exist with different work, crewdeck changes nothing and says that the task folder is not recognized as its own.
+
+Version 0.5.0 and older do not start on a data folder that this version has used.
+Tasks still [move between computers](#moving-a-task-to-another-computer) that run different versions, because the task branch is not part of a move.
 
 ## What workers can read
 
@@ -1727,15 +1742,14 @@ If Git loads a configuration file from inside the task worktree, or cannot list 
 In that case, and for configuration you change while a builder is running, the builder's commits can use another author or include files you ignore globally.
 On macOS, commands cannot delete or rename folders inside the task worktree without a permission card, because of how Codex protects `.env` and credential files there.
 This affects commands such as `rm -rf dist`, `cargo clean`, or `npm ci` when `node_modules` already exists.
-In the project's Git folder, commands can also write Git objects, every `crewdeck/task/*` branch, and most of the worktree's own Git records.
-This means a Codex builder can change or delete the branch of any other crewdeck task in the same project, not only its own.
+In the project's Git folder, commands can also write Git objects, the task's own branch, and most of the worktree's own Git records.
+Each task branch has its own ref folder, and commands cannot write the ref folder of another task; see [Task branches](#task-branches).
 The worktree files that tell Git which repository and settings to use stay read-only.
 Each task worktree has a private temp folder for Codex commands inside its own Git records, and it is removed with the worktree.
 Commands cannot read anything else: the secret stores listed above, crewdeck's data folder outside the task worktree, `.env` files, and the package-manager credential files named above stay unreadable, even inside the worktree.
 This does not cover Git history: a builder can read any version of such a file that was committed, or that Discard saved in a kept ref, from the project's Git folder.
 In a project that tracks one of those files, such as `.npmrc`, `.yarnrc.yml` or `.env.test`, a Codex builder cannot read it, and `git add -A` or `git commit -a` fail on it.
 The builder must use `git add <files>` with the names of the files it changed instead.
-If Git removes the empty folder of the `crewdeck/task/*` branches while a Codex builder is running, its commits need a permission card until that builder is started again.
 Commands have no network access.
 When the sandbox blocks a command and the command fails, Codex does not report it to crewdeck, so the attempt is missing from the task's activity.
 When a command needs more, Codex asks crewdeck, and crewdeck shows you a permission card; an allowed command runs outside the sandbox, so read the card before allowing it.
@@ -1803,7 +1817,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - After an update on macOS, the system can ask again for permissions you already gave, because the app has no Apple developer signature.
 - The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
-- A Codex builder can write every `crewdeck/task/*` branch in its project, not only its own.
+- After an update from version 0.5.0 or older, you cannot go back to the older version on the same data folder: it does not start there. See [Task branches](#task-branches).
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - The model of the assistant and of Devin and Codex builders cannot be chosen.

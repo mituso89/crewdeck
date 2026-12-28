@@ -5,7 +5,7 @@ use std::time::Duration;
 use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
-use crewdeck_git::Git;
+use crewdeck_git::{Git, TaskWorktree};
 use crewdeck_store::LocalMergeDetails;
 use crewdeck_types::{
     Card, CardId, CardShape, CareLevel, LocalMergeAction, SavedStart, SessionState, Task,
@@ -124,7 +124,7 @@ async fn start_merge_card_with(assistant_turns: &Value) -> StartedMerge {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (task, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", task.id);
+    let branch = Git::local_branch_name(task.id);
     let repo = fixture.dir.path().join("repo");
     let head = git_output(&repo, &["rev-parse", &branch]);
     let base_head = git_output(&repo, &["rev-parse", "refs/heads/main"]);
@@ -306,7 +306,7 @@ pub(crate) fn cloud_work_turn(fixture: &Fixture) -> Value {
     let dir = fixture.dir.path();
     let vm = dir.join("vm");
     let shell = format!(
-        "#!/bin/sh\nset -e\ncd \"$1\"\nbranch=$(git branch --show-current)\ngit clone -q '{}' '{}'\ncd '{}'\ngit config user.email cloud@example.test\ngit config user.name cloud\ngit checkout -q -b \"$branch\" origin/main\nprintf 'cloud work\\n' > cloud.txt\ngit add cloud.txt\ngit commit -q -m \"cloud work\"\ngit push -q origin \"$branch\"\n",
+        "#!/bin/sh\nset -e\ncd \"$1\"\nbranch=crewdeck/task/$(basename \"$PWD\")\ngit clone -q '{}' '{}'\ncd '{}'\ngit config user.email cloud@example.test\ngit config user.name cloud\ngit checkout -q -b \"$branch\" origin/main\nprintf 'cloud work\\n' > cloud.txt\ngit add cloud.txt\ngit commit -q -m \"cloud work\"\ngit push -q origin \"$branch\"\n",
         dir.join("origin.git").display(),
         vm.display(),
         vm.display()
@@ -358,7 +358,8 @@ async fn cloud_synced_work_lands_by_local_fast_forward() {
     fixture.post_user("add hello.txt").await;
     let (cloud_task, card) = wait_for_merge_card(&fixture).await;
     let branch = format!("crewdeck/task/{}", cloud_task.id);
-    let head = git_output(&repo, &["rev-parse", &branch]);
+    let local = Git::local_branch_name(cloud_task.id);
+    let head = git_output(&repo, &["rev-parse", &local]);
     let base_head = git_output(&repo, &["rev-parse", "refs/heads/main"]);
     assert_ne!(head, base_head, "the cloud worker pushed a commit");
     let origin_head = git_output(&origin, &["rev-parse", &branch]);
@@ -453,7 +454,7 @@ fn restore_origin(repo: &Path) {
 async fn settle_is_refused_and_the_task_stays_open(work: &UnfetchedWork) -> String {
     let fixture = &work.fixture;
     let open = fixture.tasks().remove(0);
-    let branch = format!("crewdeck/task/{}", open.id);
+    let branch = Git::local_branch_name(open.id);
     let before = git_output(&work.repo, &["rev-parse", &branch]);
     fixture.post_user("finish it").await;
     let lines = fixture
@@ -485,7 +486,8 @@ async fn settling_fetches_cloud_work_that_had_not_come_back() {
     let (cloud_task, card) = wait_for_merge_card(&work.fixture).await;
     let branch = format!("crewdeck/task/{}", cloud_task.id);
     let pushed = git_output(&work.origin, &["rev-parse", &branch]);
-    assert_eq!(git_output(&work.repo, &["rev-parse", &branch]), pushed);
+    let local = Git::local_branch_name(cloud_task.id);
+    assert_eq!(git_output(&work.repo, &["rev-parse", &local]), pushed);
     answer(&work.fixture, &card, "land").await;
     wait_until(
         || task(&work.fixture, cloud_task.id).state == TaskState::Done,
@@ -586,7 +588,7 @@ async fn a_cloud_task_lands_after_another_task_landed_first() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (second, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", second.id);
+    let branch = Git::local_branch_name(second.id);
     let before = git_output(&repo, &["rev-parse", &branch]);
 
     std::fs::write(repo.join("first.txt"), "first\n").expect("first task work");
@@ -836,7 +838,10 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
     );
     assert!(body.contains("Add hello.txt"), "{body}");
     assert!(
-        body.contains(&format!("branch <code>{}</code>", started.branch)),
+        body.contains(&format!(
+            "branch <code>{}</code>",
+            Git::branch_name(started.task.id)
+        )),
         "{body}"
     );
     assert!(body.contains("+1 -0"), "{body}");
@@ -928,7 +933,7 @@ async fn finished_work_posts_a_merge_card_and_land_merges_and_cleans_it() {
         merged,
         Some((
             &started.card.id,
-            &started.branch,
+            &Git::branch_name(started.task.id),
             &"main".to_owned(),
             &started.head
         ))
@@ -1521,7 +1526,7 @@ async fn settling_a_task_that_uses_a_git_filter_offers_no_card_until_it_is_finis
     assert!(cards(&fixture, created.id).is_empty());
     assert!(worktree.is_dir());
 
-    let branch = format!("crewdeck/task/{}", created.id);
+    let branch = Git::local_branch_name(created.id);
     git_output(&repo, &["merge", "--ff-only", &branch]);
     let folder = worktree.to_string_lossy().into_owned();
     git_output(&repo, &["worktree", "remove", "--force", &folder]);
@@ -1679,7 +1684,7 @@ async fn a_redelivered_land_answer_after_the_merge_was_recorded_still_cleans_up(
             started.task.id,
             started.card.id,
             LocalMergeDetails {
-                branch: started.branch.clone(),
+                branch: Git::branch_name(started.task.id),
                 base: "main".to_owned(),
                 head: started.head.clone(),
             },
@@ -1922,7 +1927,7 @@ async fn land_is_refused_when_the_target_is_rewound_after_the_card() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (merge_task, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", merge_task.id);
+    let branch = Git::local_branch_name(merge_task.id);
     assert_eq!(
         git_output(&repo, &["rev-parse", "refs/heads/main"]),
         pinned_base
@@ -2556,7 +2561,7 @@ async fn settling_an_externally_landed_task_fails_when_cleanup_finds_new_changes
         .into_iter()
         .find(|task| task.title == "Add hello.txt")
         .expect("hello task");
-    let branch = format!("crewdeck/task/{}", created.id);
+    let branch = Git::local_branch_name(created.id);
     let repo = fixture.dir.path().join("repo");
     let head = git_output(&repo, &["rev-parse", &branch]);
     git_output(&repo, &["merge", "--ff-only", &head]);
@@ -2735,11 +2740,8 @@ async fn landing_one_of_two_tasks_withdraws_land_from_the_other_and_offers_it_ag
     ));
     fixture.post_user("add second.txt").await;
     let (second, second_card) = wait_for_task_merge_card(&fixture, "Add second.txt").await;
-    let first_head = git_output(
-        &repo,
-        &["rev-parse", &format!("crewdeck/task/{}", first.id)],
-    );
-    let second_branch = format!("crewdeck/task/{}", second.id);
+    let first_head = git_output(&repo, &["rev-parse", &Git::local_branch_name(first.id)]);
+    let second_branch = Git::local_branch_name(second.id);
     let second_head = git_output(&repo, &["rev-parse", &second_branch]);
     assert_eq!(
         git_output(&repo, &["merge-base", &first_head, &second_head]),
@@ -2877,10 +2879,7 @@ async fn start_two_merge_cards_with(next_turn: Value, first_session_close: Value
     ));
     fixture.post_user("add second.txt").await;
     let (second, second_card) = wait_for_task_merge_card(&fixture, "Add second.txt").await;
-    let first_head = git_output(
-        &repo,
-        &["rev-parse", &format!("crewdeck/task/{}", first.id)],
-    );
+    let first_head = git_output(&repo, &["rev-parse", &Git::local_branch_name(first.id)]);
     let second_worktree = PathBuf::from(
         fixture.sessions(second.id)[0]
             .worktree_path
@@ -2998,6 +2997,7 @@ fn an_overtaken_task_with_an_open_local_worker_keeps_the_local_steps() {
     run_with_three_quarters_of_the_stack(async {
         let line = overtaken_line_in_a_cloud_project(false).await;
         assert!(line.contains("in its own worktree"), "{line}");
+        assert!(line.contains("`main`"), "{line}");
         assert!(!line.contains("rebaseNeeded"), "{line}");
     });
 }
@@ -3400,7 +3400,7 @@ async fn a_successful_land_with_a_note_wakes_the_assistant_with_the_outcome() {
     stop_started(started).await;
 }
 
-fn create_spawn_on_feature_turn() -> Value {
+fn create_spawn_on_turn(base: &str) -> Value {
     json!({
         "steps":[
             {"type":"mcpCall","tool":"create_task","arguments":{
@@ -3410,7 +3410,7 @@ fn create_spawn_on_feature_turn() -> Value {
             {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
                 "taskId":"{{created.task.id}}",
                 "prompt":"create hello.txt and commit it",
-                "base":"feature-x"
+                "base":base
             }}
         ],
         "response":{"stopReason":"end_turn","usage":null}
@@ -3420,7 +3420,7 @@ fn create_spawn_on_feature_turn() -> Value {
 #[tokio::test]
 async fn discard_through_an_answered_card_does_not_need_the_deleted_base() {
     let assistant_turns = json!([
-        create_spawn_on_feature_turn(),
+        create_spawn_on_turn("feature-x"),
         settle_turn(),
         immediate_turn(),
         immediate_turn()
@@ -3441,7 +3441,7 @@ async fn discard_through_an_answered_card_does_not_need_the_deleted_base() {
     let (assistant, crew) = fixture.start().await;
     fixture.post_user("add hello.txt").await;
     let (merge_task, card) = wait_for_merge_card(&fixture).await;
-    let branch = format!("crewdeck/task/{}", merge_task.id);
+    let branch = Git::local_branch_name(merge_task.id);
     let head = git_output(&repo, &["rev-parse", &branch]);
     git_output(
         &repo,
@@ -3496,7 +3496,7 @@ async fn a_partially_cleaned_discard_is_retried_without_a_false_refusal() {
         .join(".git")
         .join("refs")
         .join("heads")
-        .join(format!("crewdeck/task/{}.lock", started.task.id));
+        .join(format!("{}.lock", Git::local_branch_name(started.task.id)));
     if let Some(parent) = lock.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
@@ -3814,5 +3814,222 @@ async fn a_quit_during_the_fetch_for_a_land_keeps_the_answer() {
 
     assert_eq!(git_output(&repo, &["rev-parse", "main"]), head);
     assert!(!was_refused(&fixture));
+    fixture.stop(assistant, crew).await;
+}
+
+async fn target_task(fixture: &Fixture) -> TaskWorktree {
+    let dir = fixture.dir.path();
+    let target = Git::new(dir.join("repo"), dir.join("worktrees"))
+        .create_worktree(TaskId::new(), "main")
+        .await
+        .expect("target task");
+    commit_file(&target.path, "target.txt");
+    target
+}
+
+fn commit_file(dir: &Path, name: &str) {
+    std::fs::write(dir.join(name), "content\n").expect("write a file");
+    run_git(dir, &["add", name]);
+    run_git(dir, &["commit", "-q", "-m", name]);
+}
+
+fn rebase_onto_the_named_target(text: &str, before: &str, worktree: &Path, target: &TaskWorktree) {
+    let name = text
+        .split_once(before)
+        .and_then(|(_, rest)| rest.split('`').next())
+        .expect("a named target");
+    run_git(worktree, &["rebase", "-q", name]);
+    let target_head = git_output(&target.path, &["rev-parse", "HEAD"]);
+    run_git(
+        worktree,
+        &["merge-base", "--is-ancestor", &target_head, "HEAD"],
+    );
+}
+
+#[tokio::test]
+async fn a_local_crewmate_can_rebase_onto_the_task_branch_it_is_told() {
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let fixture = quick_fixture(&json!([]), &crew_turns).await;
+    let target = target_task(&fixture).await;
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            create_spawn_on_turn(&target.local_branch()),
+            settle_turn(),
+            settle_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (stacked, card) = wait_for_merge_card(&fixture).await;
+    assert!(events(&fixture, stacked.id).iter().any(|event| matches!(
+        &event.kind,
+        TaskEventKind::LocalMergeCardPosted { base, .. } if *base == target.branch
+    )));
+
+    commit_file(&target.path, "later.txt");
+    answer(&fixture, &card, "land").await;
+
+    let refusal = wait_for_refusal_prompt(&fixture, stacked.id).await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[1]["result"];
+    let steps = settled["structuredContent"]["rebaseNeeded"]
+        .as_str()
+        .expect("rebase steps");
+    let worktree = PathBuf::from(
+        fixture.sessions(stacked.id)[0]
+            .worktree_path
+            .clone()
+            .expect("worktree path"),
+    );
+    let own_head = git_output(&worktree, &["rev-parse", "HEAD"]);
+    for text in [refusal.as_str(), steps] {
+        run_git(&worktree, &["reset", "-q", "--hard", &own_head]);
+        rebase_onto_the_named_target(text, "onto the current target branch `", &worktree, &target);
+    }
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_task_started_again_can_rebase_onto_the_task_branch_it_is_told() {
+    let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
+    let fixture = quick_fixture(&json!([]), &crew_turns).await;
+    let target = target_task(&fixture).await;
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            create_spawn_on_turn(&target.branch),
+            settle_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (stacked, card) = wait_for_merge_card(&fixture).await;
+    answer(&fixture, &card, "discard").await;
+    wait_until(
+        || task(&fixture, stacked.id).state == TaskState::Done,
+        "the discard to finish",
+    )
+    .await;
+    assistant
+        .finish(std::future::ready(()))
+        .await
+        .expect("assistant stop");
+    crew.shutdown().await;
+    drop(crew);
+    commit_file(&target.path, "later.txt");
+
+    let saved = events(&fixture, stacked.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalDiscarded {
+                base,
+                head,
+                saved_head,
+                ..
+            } => Some(SavedStart {
+                from_task_id: stacked.id,
+                base,
+                head,
+                start: saved_head.expect("saved head"),
+            }),
+            _ => None,
+        })
+        .expect("discarded event");
+    assert_eq!(saved.base, target.branch);
+    let (again, _) = fixture
+        .store
+        .writer()
+        .start_task_again(saved)
+        .await
+        .expect("start again");
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            {
+                "steps":[{"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                    "taskId":again.id,
+                    "prompt":"finish it",
+                    "base":target.local_branch()
+                }}],
+                "response":{"stopReason":"end_turn","usage":null}
+            },
+            immediate_turn()
+        ]),
+    ));
+    fixture.replace_crew_script(&base_script(
+        "crew-session-again",
+        &json!([immediate_turn()]),
+    ));
+    let (assistant, crew) = fixture.start().await;
+
+    let is_note = |prompt: &String| prompt.contains("The work lands on `");
+    let crew_lines = fixture
+        .wait_for_crew_log(move |lines| received_prompts(lines).iter().any(is_note))
+        .await;
+    let assistant_lines = fixture
+        .wait_for_assistant_log(move |lines| received_prompts(lines).iter().any(is_note))
+        .await;
+    let worktree = fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join(again.id.to_string());
+    let own_head = git_output(&worktree, &["rev-parse", "HEAD"]);
+    for lines in [crew_lines, assistant_lines] {
+        let note = received_prompts(&lines)
+            .into_iter()
+            .find(is_note)
+            .expect("the note about the saved work");
+        run_git(&worktree, &["reset", "-q", "--hard", &own_head]);
+        rebase_onto_the_named_target(&note, "The work lands on `", &worktree, &target);
+    }
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn a_cloud_crewmate_is_told_the_shared_name_of_a_task_branch() {
+    let fixture = quick_fixture(&json!([]), &json!([])).await;
+    let target = target_task(&fixture).await;
+    make_cloud_project(&fixture).await;
+    let pushed = format!("HEAD:refs/heads/{}", target.branch);
+    run_git(&target.path, &["push", "-q", "origin", &pushed]);
+    fixture.replace_assistant_script(&base_script(
+        "assistant-session",
+        &json!([
+            create_spawn_on_turn(&target.local_branch()),
+            settle_turn(),
+            settle_turn(),
+            immediate_turn()
+        ]),
+    ));
+    let mut crew_script = base_script("crew-session", &json!([cloud_work_turn(&fixture)]));
+    crew_script["configOptions"] = cloud_options();
+    fixture.replace_crew_script(&crew_script);
+    let work = fixture.dir.path().join("vm-work.sh");
+    let shell = std::fs::read_to_string(&work).expect("vm script");
+    let start = format!("origin/{}", target.branch);
+    std::fs::write(&work, shell.replace("origin/main", &start)).expect("vm script");
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (_, card) = wait_for_merge_card(&fixture).await;
+
+    commit_file(&target.path, "later.txt");
+    answer(&fixture, &card, "land").await;
+
+    let lines = fixture
+        .wait_for_assistant_log(|lines| mcp_results(lines, "settle_task").len() >= 2)
+        .await;
+    let settled = &mcp_results(&lines, "settle_task")[1]["result"];
+    let steps = settled["structuredContent"]["rebaseNeeded"]
+        .as_str()
+        .expect("rebase steps");
+    assert!(steps.contains(&target.branch), "{steps}");
+    let told = received_prompts(&lines).join("\n") + steps;
+    assert!(!told.contains(&target.local_branch()), "{told}");
     fixture.stop(assistant, crew).await;
 }

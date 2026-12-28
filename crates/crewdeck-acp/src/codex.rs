@@ -33,7 +33,6 @@ pub(crate) async fn prepare_codex_launch(
         use std::os::unix::fs::PermissionsExt;
         tokio::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).await?;
     }
-    tokio::fs::write(state_dir.join(PLAN_FILE), launch_plan(sandbox).to_string()).await?;
     let canonical = tokio::fs::canonicalize(cwd).await.ok();
     let mut projects = Map::new();
     for root in std::iter::once(cwd).chain(canonical.as_deref()) {
@@ -47,15 +46,24 @@ pub(crate) async fn prepare_codex_launch(
         ),
     ]);
     for granted in &sandbox.write {
-        tokio::fs::create_dir_all(granted).await?;
+        let is_nested = sandbox
+            .write
+            .iter()
+            .any(|outer| granted != outer && granted.starts_with(outer));
+        if is_nested {
+            create_real_dir(granted).await?;
+        } else {
+            tokio::fs::create_dir_all(granted).await?;
+        }
     }
     if let Some(temp) = &sandbox.temp {
-        create_temp_dir(temp).await?;
+        create_real_dir(temp).await?;
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.insert(name.to_owned(), plain_path(temp));
         }
         env.insert("TMPPREFIX".to_owned(), plain_path(&temp.join("zsh")));
     }
+    tokio::fs::write(state_dir.join(PLAN_FILE), launch_plan(sandbox).to_string()).await?;
     Ok(env)
 }
 
@@ -63,10 +71,10 @@ fn plain_path(path: &Path) -> String {
     dunce::simplified(path).to_string_lossy().into_owned()
 }
 
-async fn create_temp_dir(temp: &Path) -> Result<()> {
-    match tokio::fs::symlink_metadata(temp).await {
+async fn create_real_dir(dir: &Path) -> Result<()> {
+    match tokio::fs::symlink_metadata(dir).await {
         Ok(metadata) if metadata.is_dir() => Ok(()),
-        _ => Ok(tokio::fs::create_dir(temp).await?),
+        _ => Ok(tokio::fs::create_dir(dir).await?),
     }
 }
 
@@ -124,4 +132,149 @@ fn launch_plan(sandbox: &SandboxPaths) -> Value {
         ],
         "filesystem": filesystem,
     })
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use serde_json::Value;
+
+    use super::{CODEX_PERMISSION_PROFILE, PLAN_FILE, prepare_codex_launch};
+    use crate::SandboxPaths;
+
+    const NAMES: [&str; 2] = ["own", "other"];
+
+    fn run(program: &str, dir: &Path, args: &[&str]) -> (bool, String) {
+        let output = Command::new(program)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&text).trim().to_owned(),
+        )
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let (is_done, text) = run("git", dir, args);
+        assert!(is_done, "git {args:?}: {text}");
+        text
+    }
+
+    fn table(value: &Value) -> String {
+        match value {
+            Value::Object(entries) => {
+                let entries = entries
+                    .iter()
+                    .map(|(key, value)| format!("{}={}", Value::from(key.as_str()), table(value)))
+                    .collect::<Vec<_>>();
+                format!("{{{}}}", entries.join(","))
+            }
+            other => other.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the Codex CLI, but no account"]
+    async fn the_codex_sandbox_lets_a_builder_change_only_its_own_task_branch() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let main = root.join("main");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["config", "user.name", "test"]);
+        git(&main, &["config", "user.email", "test@example.com"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        for name in NAMES {
+            let branch = format!("crewdeck/work/{name}/task");
+            git(
+                &main,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &branch,
+                    &format!("../{name}"),
+                ],
+            );
+        }
+        let own = root.join("own");
+        let mut sandbox = SandboxPaths::for_git_worktree(&main, &own, "crewdeck/work/own/task");
+        let codex = Command::new("sh")
+            .args(["-c", "readlink -f \"$(command -v codex)\""])
+            .output()
+            .unwrap();
+        let codex = String::from_utf8_lossy(&codex.stdout).trim().to_owned();
+        let package = Path::new(&codex).ancestors().nth(3).unwrap();
+        sandbox.read.push(package.to_path_buf());
+        prepare_codex_launch(&root.join("state"), &own, &sandbox)
+            .await
+            .unwrap();
+        let plan = std::fs::read_to_string(root.join("state").join(PLAN_FILE)).unwrap();
+        let plan = serde_json::from_str::<Value>(&plan).unwrap();
+        let profile = format!("permissions.{CODEX_PERMISSION_PROFILE}");
+        let description = format!("{profile}.description=\"test\"");
+        let filesystem = format!("{profile}.filesystem={}", table(&plan["filesystem"]));
+        let confined = |command: &str| {
+            run(
+                "codex",
+                &own,
+                &[
+                    "sandbox",
+                    "-P",
+                    CODEX_PERMISSION_PROFILE,
+                    "-c",
+                    &description,
+                    "-c",
+                    &filesystem,
+                    "--",
+                    "sh",
+                    "-c",
+                    command,
+                ],
+            )
+        };
+
+        for is_packed in [false, true] {
+            if is_packed {
+                git(&main, &["pack-refs", "--all", "--prune"]);
+            }
+            for work in [
+                "echo work >> work.txt && git add work.txt && git commit -q -m work",
+                "git commit -q --amend -m again",
+            ] {
+                let (is_done, text) = confined(work);
+                assert!(is_done, "packed: {is_packed}, {work}: {text}");
+            }
+            let before = git(&main, &["for-each-ref"]);
+            let own_head = git(&own, &["rev-parse", "HEAD"]);
+            assert!(before.contains(&own_head), "{before}");
+            let other = "crewdeck/work/other/task";
+            let logs = format!("../main/.git/logs/refs/heads/{other}");
+            let log = std::fs::read(own.join(&logs)).unwrap();
+            for refused in [
+                format!("git update-ref refs/heads/{other} HEAD"),
+                format!("git update-ref -d refs/heads/{other}"),
+                format!("git branch -m {other} crewdeck/work/other/moved"),
+                format!("git branch -m {other} crewdeck/work/own/moved"),
+                "git update-ref refs/heads/crewdeck/work/new/task HEAD".to_owned(),
+                "git update-ref refs/heads/crewdeck/task/new HEAD".to_owned(),
+                format!("git reflog expire --expire=now refs/heads/{other}"),
+                format!("rm -f {logs}"),
+                format!("echo changed >> {logs}"),
+                "mv ../main/.git/refs/heads/crewdeck/work/own ../main/.git/moved".to_owned(),
+            ] {
+                let (is_done, text) = confined(&refused);
+                assert!(!is_done, "packed: {is_packed}, {refused}: {text}");
+            }
+            assert_eq!(git(&main, &["for-each-ref"]), before);
+            assert_eq!(std::fs::read(own.join(&logs)).unwrap(), log);
+        }
+    }
 }

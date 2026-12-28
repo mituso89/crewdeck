@@ -44,7 +44,7 @@ async fn a_task_branch_that_stands_for_another_branch_never_changes_that_branch(
         let fixture = Fixture::new();
         let worktree = fixture.task().await;
         let start = head(&fixture.repo);
-        let branch = format!("refs/heads/{}", worktree.branch);
+        let branch = format!("refs/heads/{}", worktree.local_branch());
         git(&fixture.repo, &["symbolic-ref", &branch, "refs/heads/main"]);
 
         let discarded = fixture

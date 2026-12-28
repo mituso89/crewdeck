@@ -734,6 +734,20 @@ where
                 return Some(fatal_stop(running, &mcp, &events, error).await);
             }
         };
+        if let Some(task) = &context.task {
+            let bases = [
+                context.saved.as_mut().map(|saved| &mut saved.base),
+                context.rebase_target.as_mut(),
+            ];
+            for base in bases.into_iter().flatten() {
+                match backend.local_base(task.task.project_id, base).await {
+                    Ok(local) => *base = local,
+                    Err(error) => {
+                        tracing::warn!(?error, task_id = %task.task.id, "finding the local name of a target branch failed");
+                    }
+                }
+            }
+        }
         context.redelivered = redelivered;
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
@@ -1116,6 +1130,7 @@ async fn gather_context(
         let mut pinned_reviewer_refused = false;
         let mut card = None;
         let mut local_merge_refusal = None;
+        let mut rebase_target = None;
         let mut batch = None;
         let mut saved = None;
         let mut saved_from = None;
@@ -1173,24 +1188,27 @@ async fn gather_context(
             } => {
                 task = reader.task(*task_id)?;
                 let sessions = reader.sessions(*task_id)?;
+                let events = reader.events(*task_id)?;
                 session = open_crew_session(&sessions).cloned();
                 if let Some(found) = &task
                     && let Some(project) = reader.project(found.project_id)?
                 {
-                    in_cloud = works_in_cloud(&project, &sessions, &reader.events(*task_id)?);
+                    in_cloud = works_in_cloud(&project, &sessions, &events);
                 }
-                local_merge_refusal =
-                    reader
-                        .events(*task_id)?
-                        .into_iter()
-                        .find_map(|event| match event.kind {
-                            TaskEventKind::LocalMergeRefused {
-                                card_id: refused,
-                                reason,
-                                ..
-                            } if refused == *card_id => Some(reason),
-                            _ => None,
-                        });
+                if !in_cloud {
+                    rebase_target = events.iter().rev().find_map(|event| match &event.kind {
+                        TaskEventKind::LocalMergeCardPosted { base, .. } => Some(base.clone()),
+                        _ => None,
+                    });
+                }
+                local_merge_refusal = events.into_iter().find_map(|event| match event.kind {
+                    TaskEventKind::LocalMergeRefused {
+                        card_id: refused,
+                        reason,
+                        ..
+                    } if refused == *card_id => Some(reason),
+                    _ => None,
+                });
             }
             InboxMessageBody::TaskStartedAgain { task_id } => {
                 task = reader.task(*task_id)?;
@@ -1273,6 +1291,7 @@ async fn gather_context(
             pinned_reviewer_refused,
             card,
             local_merge_refusal,
+            rebase_target,
             batch,
             local_merge_failure: None,
             local_merge_outcome: None,
