@@ -12,6 +12,10 @@ fn main() -> Result<ExitCode, Error> {
     let mut stdout = std::io::stdout();
     match args.as_slice() {
         ["args", rest @ ..] => stdout.write_all(rest.join("\n").as_bytes())?,
+        ["env", name] => {
+            let value = std::env::var(name).unwrap_or_else(|_| "unset".to_owned());
+            stdout.write_all(value.as_bytes())?;
+        }
         ["echo"] => {
             let mut input = Vec::new();
             std::io::stdin().read_to_end(&mut input)?;

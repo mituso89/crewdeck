@@ -161,3 +161,47 @@ async fn a_program_that_does_not_exist_is_an_error() {
     let error = run(missing, None, LIMITS).await.unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn programs_started_from_an_app_image_get_the_users_own_library_path() {
+    const EXPECTED: &str = "CREWDECK_TEST_EXPECTED_LIBRARY_PATH";
+    if let Ok(expected) = std::env::var(EXPECTED) {
+        let args = ["env", "LD_LIBRARY_PATH"];
+        let done = finished(&args, None, LIMITS).await;
+        assert_eq!(done.stdout.text(), expected);
+        let grouped = group_output(program(&args)).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&grouped.stdout), expected);
+        let own_session = crewdeck_process::session_output(program(&args))
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&own_session.stdout), expected);
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let app_image = dir.path().canonicalize().unwrap();
+    let test_program = app_image.join("run-tests");
+    std::fs::hard_link(std::env::current_exe().unwrap(), &test_program).unwrap();
+    let libraries = app_image.join("usr/lib").display().to_string();
+    for (inherited, expected) in [
+        (libraries.clone(), "unset"),
+        (format!("{libraries}:/opt/own/lib"), "/opt/own/lib"),
+    ] {
+        let output = Command::new(&test_program)
+            .args([
+                "--exact",
+                "programs_started_from_an_app_image_get_the_users_own_library_path",
+            ])
+            .env("APPDIR", &app_image)
+            .env("LD_LIBRARY_PATH", inherited)
+            .env(EXPECTED, expected)
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+}
