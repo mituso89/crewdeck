@@ -1686,7 +1686,7 @@ crewdeck moves the local branch of such a task when it next opens the task; the 
 If crewdeck stops in the middle, it finishes the move the next time.
 If the branch does not clearly belong to the task, or both names exist with different work, crewdeck changes nothing and says that the task folder is not recognized as its own.
 
-An older version refuses a task whose branch has moved, and changes nothing in it.
+Version 0.5.0 and older do not start on a data folder that this version has used.
 Tasks still [move between computers](#moving-a-task-to-another-computer) that run different versions, because the task branch is not part of a move.
 
 ## What workers can read
@@ -1817,7 +1817,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - After an update on macOS, the system can ask again for permissions you already gave, because the app has no Apple developer signature.
 - The assistant and the reviewer can use Devin or Claude, not Codex; projects can choose Devin, Claude, or Codex for builder crewmates.
 - Codex builders are not sandboxed on Windows by default; permission cards are the only check there.
-- After an update from version 0.5.0 or older, do not go back to the older version on the same data folder: it refuses tasks that the newer version has opened. See [Task branches](#task-branches).
+- After an update from version 0.5.0 or older, you cannot go back to the older version on the same data folder: it does not start there. See [Task branches](#task-branches).
 - On macOS, a Codex builder needs a permission card to delete or rename folders inside its task worktree.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - The model of the assistant and of Devin and Codex builders cannot be chosen.
