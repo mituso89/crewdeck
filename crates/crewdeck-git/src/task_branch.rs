@@ -20,7 +20,8 @@ pub(crate) fn branch_ref(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
-pub(crate) fn shared_name(branch: String) -> String {
+#[must_use]
+pub fn shared_name(branch: String) -> String {
     branch
         .strip_prefix(LOCAL_PREFIX)
         .and_then(|rest| rest.strip_suffix(LOCAL_NAME))
@@ -59,16 +60,19 @@ impl Git {
             || self.branch_exists(&Self::branch_name(task_id)).await?)
     }
 
-    pub(crate) async fn base_ref(&self, base: &str) -> Result<String> {
-        let shared = branch_ref(base);
+    pub async fn local_base(&self, base: &str) -> Result<String> {
         let Some(task_id) = task_of(base) else {
-            return Ok(shared);
+            return Ok(base.to_owned());
         };
-        let local = branch_ref(&Self::local_branch_name(task_id));
+        let local = Self::local_branch_name(task_id);
         let is_carried = self.symbolic_target(&Self::marker_ref(task_id)).await?
-            == Some(local.clone())
-            || !self.ref_exists(&shared).await?;
-        Ok(if is_carried { local } else { shared })
+            == Some(branch_ref(&local))
+            || !self.ref_exists(&branch_ref(base)).await?;
+        Ok(if is_carried { local } else { base.to_owned() })
+    }
+
+    pub(crate) async fn base_ref(&self, base: &str) -> Result<String> {
+        Ok(branch_ref(&self.local_base(base).await?))
     }
 
     async fn symbolic_target(&self, reference: &str) -> Result<Option<String>> {

@@ -11,8 +11,8 @@ use crewdeck_mcp::{
 use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
     AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Project, ProjectId,
-    SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, moved_here, saved_start,
-    unsettled_move,
+    SavedStart, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, moved_here,
+    saved_start, unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -410,6 +410,7 @@ where
         }
         let events = read_store(&self.store, move |reader| reader.events(task_id)).await?;
         let saved = saved_start(&events);
+        let base = base.map(crewdeck_git::shared_name);
         let base = match (saved, base) {
             (Some(saved), Some(base)) if base != saved.base => {
                 return Err(AssistantToolError::Refused(format!(
@@ -434,6 +435,13 @@ where
             reader.check_task_room(task_id, &chosen)
         })
         .await?;
+        let named_here = match saved {
+            Some(saved) => Some(SavedStart {
+                base: self.local_base(project.id, &saved.base).await?,
+                ..saved.clone()
+            }),
+            None => None,
+        };
         let assistant_action = self.journal_action(task_id, &ActionKind::SpawnedCrewmate);
         let session = self
             .crew
@@ -445,7 +453,7 @@ where
                     prompt: crewmate_brief(
                         &task,
                         worker_location,
-                        saved,
+                        named_here.as_ref(),
                         moved_here(&events),
                         &prompt,
                     ),
@@ -848,7 +856,7 @@ where
                     task,
                     card,
                     posted,
-                    rebase_needed,
+                    rebase_onto,
                 } => {
                     if !posted {
                         self.journal_standalone(task_id, &ActionKind::WaitingOnLocalMerge)
@@ -860,11 +868,14 @@ where
                         "waitingFor": "localMerge",
                         "posted": posted,
                     });
-                    if rebase_needed {
+                    if let Some(base) = rebase_onto {
                         let how = if works_in_cloud(&project, &sessions, &events) {
                             self.cloud_rebase_steps(&project, task_id).await?
                         } else {
-                            "have the crewmate rebase its task branch onto the current target branch in its own worktree, then call settle_task with outcome done again".to_owned()
+                            let target = self.local_base(project.id, &base).await?;
+                            format!(
+                                "have the crewmate rebase its task branch onto the current target branch `{target}` in its own worktree, then call settle_task with outcome done again"
+                            )
                         };
                         result["rebaseNeeded"] = json!(format!(
                             "the task branch is not a fast-forward onto the target branch, so the merge card offers Discard only; {how}"
@@ -1051,6 +1062,21 @@ where
                 error_chain(&error)
             ))
         })
+    }
+
+    pub(crate) async fn local_base(
+        &self,
+        project_id: ProjectId,
+        base: &str,
+    ) -> Result<String, AssistantToolError> {
+        let project = read_store(&self.store, move |reader| {
+            require_project(reader, project_id)
+        })
+        .await?;
+        Git::new(project.repo_path, "")
+            .local_base(base)
+            .await
+            .map_err(|error| AssistantToolError::Refused(error_chain(&error)))
     }
 
     async fn cloud_rebase_steps(

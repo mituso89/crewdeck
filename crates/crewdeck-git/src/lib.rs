@@ -20,8 +20,8 @@ use std::sync::{Arc, LazyLock, PoisonError};
 use crewdeck_types::{SavedStart, TaskId};
 use filters::{WorkIn, in_task_folder};
 use process::{Place, argv};
-pub use task_branch::HELD_REF_FOLDER;
-use task_branch::{branch_ref, is_task_branch, shared_name};
+pub use task_branch::{HELD_REF_FOLDER, shared_name};
+use task_branch::{branch_ref, is_task_branch};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub use batch::{Combined, Commit, JoinOutcome, Joining};
@@ -215,7 +215,8 @@ impl Git {
         base: impl AsRef<str>,
     ) -> Result<TaskWorktree> {
         let _writing = self.lock_writes().await?;
-        let base = base.as_ref();
+        let base = shared_name(base.as_ref().to_owned());
+        let base = base.as_str();
         self.validate_base(base).await?;
         let start = self
             .rev_parse(&self.repo, &self.base_ref(base).await?)
@@ -2233,6 +2234,8 @@ impl Git {
         base: &str,
     ) -> Result<TaskWorktree> {
         let _writing = self.lock_writes().await?;
+        let base = shared_name(base.to_owned());
+        let base = base.as_str();
         self.verify(worktree).await?;
         let base_head = self.require_base_head(base).await?;
         let head = self.rev_parse(&worktree.path, "HEAD").await?;

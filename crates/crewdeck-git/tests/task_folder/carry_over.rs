@@ -238,6 +238,70 @@ async fn a_task_on_top_of_another_task_finds_its_target_under_the_same_name() {
 }
 
 #[tokio::test]
+async fn the_local_name_of_a_target_works_in_a_task_folder() {
+    for is_carried in [false, true] {
+        let earlier = EarlierTask::new().await;
+        let calls = &earlier.fixture.git;
+        if is_carried {
+            calls.open_worktree(earlier.worktree.task_id).await.unwrap();
+        }
+        let next = earlier.fixture.task().await;
+
+        let target = calls.local_base(&earlier.worktree.branch).await.unwrap();
+
+        git(&next.path, &["rebase", "-q", &target]);
+        assert_eq!(head(&next.path), earlier.head);
+        assert_eq!(calls.local_base("main").await.unwrap(), "main");
+    }
+}
+
+#[tokio::test]
+async fn a_target_given_by_its_local_name_is_recorded_by_its_shared_name() {
+    let fixture = Fixture::new();
+    let first = fixture.task().await;
+    let given = format!("crewdeck/work/{}/task", first.task_id);
+    let shared = format!("crewdeck/task/{}", first.task_id);
+
+    let created = fixture
+        .git
+        .create_worktree(TaskId::new(), &given)
+        .await
+        .unwrap();
+    let unstarted = fixture.task().await;
+    let moved = fixture
+        .git
+        .move_unstarted_worktree(&unstarted, &given)
+        .await
+        .unwrap();
+
+    for worktree in [created, moved] {
+        assert_eq!(worktree.base, shared);
+        let again = fixture.git.open_worktree(worktree.task_id).await.unwrap();
+        assert_eq!(again.base, shared);
+    }
+}
+
+#[tokio::test]
+async fn a_task_that_targets_itself_by_its_local_name_is_not_pushed() {
+    let fixture = Fixture::new();
+    fixture.add_origin();
+    let worktree = fixture.task().await;
+    let itself = worktree.local_branch();
+    let worktree = fixture
+        .git
+        .move_unstarted_worktree(&worktree, &itself)
+        .await
+        .unwrap();
+
+    let refused = fixture
+        .git
+        .push_task_branch(&worktree, &head(&worktree.path))
+        .await;
+
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+}
+
+#[tokio::test]
 async fn cleaning_up_removes_the_ref_folder_of_the_task() {
     let fixture = Fixture::new();
     let worktree = fixture.task().await;

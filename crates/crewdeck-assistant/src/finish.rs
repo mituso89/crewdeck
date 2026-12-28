@@ -32,7 +32,7 @@ pub(crate) enum PrepareLocalMerge {
         task: Task,
         card: Box<Card>,
         posted: bool,
-        rebase_needed: bool,
+        rebase_onto: Option<String>,
     },
     DirtyWorktree {
         files: Vec<DirtyFile>,
@@ -45,6 +45,7 @@ pub(crate) enum PrepareLocalMerge {
 
 pub(crate) struct OvertakenTask {
     pub(crate) task: KeyedTask,
+    pub(crate) target: String,
     pub(crate) rebase_needed: bool,
     pub(crate) in_cloud: bool,
 }
@@ -259,7 +260,7 @@ where
                 task,
                 card,
                 posted: false,
-                rebase_needed: !inspection.can_fast_forward,
+                rebase_onto: (!inspection.can_fast_forward).then_some(inspection.base),
             });
         }
 
@@ -299,7 +300,7 @@ where
             task,
             card: Box::new(card),
             posted: true,
-            rebase_needed,
+            rebase_onto: rebase_needed.then_some(inspection.base),
         })
     }
 
@@ -752,8 +753,16 @@ where
                     false
                 }
             };
+            let target = git
+                .local_base(&record.base)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, task_id = %task.id, "finding the local name of a target branch failed");
+                    record.base.clone()
+                });
             overtaken.push(OvertakenTask {
                 task: KeyedTask::new(task, Some(&project)),
+                target,
                 rebase_needed: !contains_target,
                 in_cloud,
             });
