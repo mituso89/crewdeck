@@ -1,6 +1,7 @@
 use std::io;
 use std::process::{ExitStatus, Output, Stdio};
 
+use crewdeck_types::clean_program_env;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 #[cfg(windows)]
 use process_wrap::tokio::{CreationFlags, JobObject};
@@ -16,7 +17,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub struct ProcessTree(Box<dyn ChildWrapper>);
 
 impl ProcessTree {
-    pub fn spawn(command: Command) -> io::Result<Self> {
+    pub fn spawn(mut command: Command) -> io::Result<Self> {
+        clean_program_env(command.as_std_mut());
         let mut command = CommandWrap::from(command);
         command.wrap(KillOnDrop);
         #[cfg(unix)]
@@ -29,7 +31,8 @@ impl ProcessTree {
     }
 
     #[cfg(unix)]
-    fn spawn_in_session(command: Command) -> io::Result<Self> {
+    fn spawn_in_session(mut command: Command) -> io::Result<Self> {
+        clean_program_env(command.as_std_mut());
         CommandWrap::from(command)
             .wrap(KillOnDrop)
             .wrap(ProcessSession)

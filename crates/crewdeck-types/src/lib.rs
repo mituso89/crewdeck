@@ -10,6 +10,7 @@ mod inbox;
 mod ipc;
 mod keyboard;
 mod moving;
+mod program_env;
 mod project;
 mod remembered;
 mod review;
@@ -55,6 +56,7 @@ pub use moving::{
     MovedHere, MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility, moved_here,
     unsettled_move,
 };
+pub use program_env::{EnvChange, clean_program_env, program_env};
 pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,

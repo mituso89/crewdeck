@@ -1073,3 +1073,114 @@ fn ctrl_c_while_the_sign_in_check_hangs_ends_it_with_its_child_process() {
         "the child process of the check to end",
     );
 }
+
+#[cfg(target_os = "linux")]
+fn library_paths_seen_by_programs(own: &str) -> std::collections::BTreeSet<String> {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("temp dir");
+    let root = dir.path().canonicalize().expect("real temp dir");
+    let app_image = root.join("mount");
+    let (programs, agents) = (root.join("programs"), root.join("agents"));
+    let (seen, repo) = (root.join("seen"), root.join("repo"));
+    for folder in [&app_image.join("usr/bin"), &programs, &agents] {
+        std::fs::create_dir_all(folder).expect("create folder");
+    }
+    init_repo(&repo);
+    let cli = app_image.join("usr/bin/crewdeck-cli");
+    std::fs::hard_link(env!("CARGO_BIN_EXE_crewdeck-cli"), &cli).expect("link the program");
+    let path = std::env::var_os("PATH").expect("search path");
+    let real_git = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on the search path");
+    let stand_in = |file: &std::path::Path, name: &str, start: &str| {
+        let body = format!(
+            "echo \"{name} ${{LD_LIBRARY_PATH-unset}} ${{PYTHONHOME-unset}}\" >> '{}'\n{start}",
+            seen.display()
+        );
+        let written = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$2\" > \"$1\" && chmod 755 \"$1\"",
+                "write_stand_in",
+            ])
+            .arg(file)
+            .arg(body)
+            .status()
+            .expect("run the script writer");
+        assert!(written.success());
+    };
+    stand_in(
+        &programs.join("git"),
+        "git",
+        &format!("exec '{}' \"$@\"", real_git.display()),
+    );
+    stand_in(
+        &programs.join("shell"),
+        "shell",
+        &format!(
+            "PATH=\"{}:$PATH\"\nexport PATH\nexec /bin/sh -c \"$2\"",
+            agents.display()
+        ),
+    );
+    stand_in(
+        &agents.join("stand-in-agent"),
+        "agent",
+        &format!("exec '{}' \"$@\"", fake_agent_path().display()),
+    );
+    let script = root.join("script.json");
+    write_script(&script, "session", &["sonnet"], &json!([immediate_turn()]));
+    let agent = json!([
+        "stand-in-agent",
+        "--script",
+        script,
+        "--log",
+        root.join("agent.jsonl")
+    ])
+    .to_string();
+    let search_path =
+        std::env::join_paths(std::iter::once(programs.clone()).chain(std::env::split_paths(&path)))
+            .expect("join search path");
+    let mut command = std::process::Command::new(cli);
+    command
+        .arg("--data-dir")
+        .arg(root.join("data"))
+        .arg("--project")
+        .arg(&repo)
+        .arg("run")
+        .env_remove(crewdeck_types::AGENT_SESSION_VAR)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("APPDIR", &app_image)
+        .env(
+            "LD_LIBRARY_PATH",
+            format!("{}/usr/lib/:{own}", app_image.display()),
+        )
+        .env("PYTHONHOME", app_image.join("usr"))
+        .env("PATH", search_path)
+        .env("SHELL", programs.join("shell"))
+        .env("CREWDECK_ASSISTANT_COMMAND", &agent)
+        .env("CREWDECK_CREW_COMMAND", &agent);
+    let core = support::start_command(&root, command);
+    support::wait_for_ready(&core);
+    let lines = || std::fs::read_to_string(&seen).unwrap_or_default();
+    wait_for(
+        || {
+            ["git ", "shell ", "agent "]
+                .iter()
+                .all(|name| lines().contains(name))
+        },
+        "every stand-in program to start",
+    );
+    drop(core);
+    lines().lines().map(str::to_owned).collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_started_from_an_app_image_get_the_users_own_library_path() {
+    for (own, expected) in [("", "unset"), ("/opt/own/lib", "/opt/own/lib")] {
+        let seen = library_paths_seen_by_programs(own);
+        let wanted = ["agent", "git", "shell"].map(|name| format!("{name} {expected} unset"));
+        assert!(seen.iter().eq(wanted.iter()), "{seen:?}");
+    }
+}

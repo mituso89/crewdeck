@@ -7,6 +7,8 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crewdeck_types::clean_program_env;
+
 const KERNEL_RELEASE: &str = "/proc/sys/kernel/osrelease";
 const WSL_RUNTIME: &str = "/run/WSL";
 const MOUNTS: &str = "/proc/self/mountinfo";
@@ -80,7 +82,9 @@ fn run(
     limit: Duration,
 ) -> Result<WindowsAnswer, WindowsError> {
     let deadline = Instant::now() + limit;
-    let mut child = Command::new(&program.path)
+    let mut command = Command::new(&program.path);
+    clean_program_env(&mut command);
+    let mut child = command
         .args(&program.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

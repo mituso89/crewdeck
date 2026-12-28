@@ -25,7 +25,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 On Windows PowerShell, run `Get-FileHash .\crewdeck_<version>_x64-setup.exe` and compare the hash with the line for that file in `SHA256SUMS`.
 
-The [v0.4.0 release notes](releases/v0.4.0.md) describe what is new in this release.
+The [v0.5.0 release notes](releases/v0.5.0.md) describe what is new in this release.
 
 ## Update an installed version
 
@@ -136,13 +136,14 @@ npm run bundle
 ```
 
 This builds the package for the host platform and includes the matching `crewdeck-cli` sidecar.
+On Linux it also needs `squashfs-tools` (`sudo apt install squashfs-tools`), because the last step repairs the start script inside the AppImage.
 To select a Rust target or the universal macOS target, pass it after `--`:
 
 ```sh
 npm run bundle -- --target universal-apple-darwin
 ```
 
-Direct `tauri build` and `tauri bundle` invocations are not supported package builds, because they do not run the complete sidecar packaging path.
+Direct `tauri build` and `tauri bundle` invocations are not supported package builds, because they leave out the sidecar and the AppImage repair.
 
 ## Headless CLI
 
