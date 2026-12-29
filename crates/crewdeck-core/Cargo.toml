@@ -24,6 +24,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "time"] }
 
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true
 
 [lints]

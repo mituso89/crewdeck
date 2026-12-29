@@ -366,7 +366,7 @@ async fn a_key_that_cannot_be_right_is_refused_without_repeating_it() {
     for (name, value, reason) in [
         (" ", VALUE, "write the name first"),
         ("Outreach", " \n", "write the key first"),
-        (long_name.as_str(), VALUE, "at most 60 characters"),
+        (long_name.as_str(), VALUE, "at most 100 characters"),
         ("Outreach", long_value.as_str(), "at most 1280 characters"),
         ("Outreach", two_lines.as_str(), "one line"),
     ] {
