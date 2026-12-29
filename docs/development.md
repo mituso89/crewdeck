@@ -14,11 +14,11 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-process` | Runs a program without a shell, with a time limit and cut output, and ends everything it started |
 | `crates/crewdeck-git` | Task worktrees, check folders, ownership markers, local landing, discard, kept refs, and the refs of moved tasks |
 | `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI, merge cards pinned to the reviewed head, cards shared as secret gists, and moving tasks between computers |
-| `crates/crewdeck-hooks` | Hook messages: the short facts, Standard Webhooks signing, and the JSON, Slack and Teams forms |
+| `crates/crewdeck-hooks` | Hooks: the short facts, signing, the JSON, Slack and Teams forms, the driver that sends messages and runs scripts, and the before-start scripts |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, and the service key store |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, the service key store, and the hook service |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |

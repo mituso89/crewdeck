@@ -444,7 +444,7 @@ They stay in crewdeck's data folder and come back if you add the same repository
 
 Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for GitLab or Azure DevOps.
 crewdeck uses a saved key itself and never gives one to the assistant or a crewmate.
-No part of this version uses these keys yet.
+The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
 
@@ -456,8 +456,11 @@ Work cannot land until they pass.
 
 ## Hooks
 
-[Hooks: message formats and signing](hooks.md) describes the messages that crewdeck will send to your own system, Slack or Teams.
-No part of this version sends them yet.
+A hook tells your own tools what happens in crewdeck, for example in a Teams channel when a card needs you.
+It can also run a script of yours, or fetch the text of a ticket for the crewmate when a task starts.
+Add one in Settings > Hooks.
+
+[Hooks](hooks.md) explains the kinds of hook, what a message holds, how it is signed, and when a hook is paused.
 
 ## Schedules
 
