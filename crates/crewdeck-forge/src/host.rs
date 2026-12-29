@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::path::Path;
 use std::pin::Pin;
 
-use crate::{Error, PullRequest, Result};
+use crate::{Error, PullRequest, Result, gitlab};
 
 pub(crate) type HostCall<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -49,6 +49,17 @@ pub struct HostWords {
     pub request: &'static str,
     pub request_title: &'static str,
     pub number_mark: char,
+}
+
+impl HostWords {
+    #[must_use]
+    pub fn of_request(url: &str) -> Self {
+        if gitlab::is_request_url(url) {
+            Self::GITLAB
+        } else {
+            Self::GITHUB
+        }
+    }
 }
 
 #[cfg(test)]

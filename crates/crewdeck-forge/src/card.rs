@@ -195,13 +195,7 @@ fn unread_problem(state: &TaskState, record: &PullRequestRecord, error: &Error) 
     if unsettled_pull_request_merge(&state.events, &record.url, &record.head).is_some() {
         let unsettled = unsettled_reason(state, &record.url, &record.head);
         Problem::needs(PullRequestNeed::Attention, format!("{unsettled} {text}"))
-    } else if matches!(
-        error,
-        Error::GhMissing { .. }
-            | Error::NotSignedIn { .. }
-            | Error::NotPermitted { .. }
-            | Error::NoGitHubOrigin { .. }
-    ) {
+    } else if error.needs_the_user() {
         Problem::needs(PullRequestNeed::Attention, text)
     } else {
         Problem::waiting(text)
@@ -402,7 +396,7 @@ fn ended_body(state: &TaskState, ending: &Ending, reason: &str) -> String {
 
 #[must_use]
 pub fn address_html(url: &str) -> String {
-    HostWords::GITHUB.address_html(url)
+    HostWords::of_request(url).address_html(url)
 }
 
 impl HostWords {

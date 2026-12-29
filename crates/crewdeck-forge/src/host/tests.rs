@@ -217,7 +217,7 @@ impl Fixture {
         })));
         let mut forge =
             Forge::new(Arc::clone(&store), worktrees).with_read_delay(Duration::from_millis(1));
-        forge.host = Arc::<ScriptedHost>::clone(&host);
+        forge.scripted = Some(Arc::<ScriptedHost>::clone(&host));
         Self {
             _temp: temp,
             store,

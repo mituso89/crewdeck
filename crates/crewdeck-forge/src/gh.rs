@@ -354,7 +354,9 @@ impl Gh {
             .await
             .map_err(|source| match source.kind() {
                 std::io::ErrorKind::NotFound => Error::GhMissing { source },
-                std::io::ErrorKind::TimedOut => Error::TimedOut,
+                std::io::ErrorKind::TimedOut => Error::TimedOut {
+                    host: HostWords::GITHUB.host,
+                },
                 _ => Error::Process { source },
             })?;
         if output.status.success() {

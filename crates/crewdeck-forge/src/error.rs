@@ -1,6 +1,7 @@
 use crewdeck_git::DirtyFile;
-use crewdeck_types::{CardId, TaskId};
+use crewdeck_types::{CardId, KeyRefusal, TaskId};
 
+use crate::host::HostWords;
 use crate::text::command_message;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -21,22 +22,66 @@ pub enum Error {
     )]
     NotSignedIn { stderr: String },
     #[error(
-        "the project's origin remote is not a repository on github.com, so crewdeck cannot open a pull request for it"
+        "the project's origin remote is not a repository on github.com or on a server in Settings > Code hosts, so crewdeck cannot open a pull request for it"
     )]
     NoGitHubOrigin {
         #[source]
         source: crewdeck_git::Error,
     },
-    #[error("GitHub could not be reached; check the network. The error was: {stderr}")]
-    Offline { stderr: String },
-    #[error("GitHub did not answer in time")]
-    TimedOut,
-    #[error("GitHub's rate limit was reached; wait before trying again. gh said: {stderr}")]
-    RateLimited { stderr: String },
-    #[error("your GitHub account is not allowed to do this. gh said: {stderr}")]
-    NotPermitted { stderr: String },
-    #[error("GitHub refused the push: {stderr}")]
-    PushRejected { stderr: String },
+    #[error(
+        "crewdeck has no access token for {address}; add one in Settings > Code hosts or with crewdeck-cli code-host add"
+    )]
+    NotConnected { address: String },
+    #[error(
+        "the project's origin remote is on {address}, which crewdeck does not know; if it is a GitLab server, add it in Settings > Code hosts or with crewdeck-cli code-host add"
+    )]
+    UnknownHost { address: String },
+    #[error("{0}")]
+    BadAddress(String),
+    #[error(transparent)]
+    Key(#[from] KeyRefusal),
+    #[error(
+        "{host} at {address} does not accept the saved access token, for example because it expired; replace it in Settings > Code hosts or with crewdeck-cli code-host add"
+    )]
+    TokenRefused { host: &'static str, address: String },
+    #[error(
+        "{host} at {address} did not find this, or the saved access token may not see it; check that the token can use the project"
+    )]
+    NotFoundOnHost { host: &'static str, address: String },
+    #[error(
+        "{host} at {address} says that this moved to {to}; change the project's origin remote, or the address in Settings > Code hosts"
+    )]
+    Redirected {
+        host: &'static str,
+        address: String,
+        to: String,
+    },
+    #[error("{host} answered with HTTP {status}: {stderr}")]
+    HostRefused {
+        host: &'static str,
+        status: u16,
+        stderr: String,
+    },
+    #[error("the answer of {host} was malformed: {detail}")]
+    MalformedAnswer { host: &'static str, detail: String },
+    #[error("{host} could not be reached; check the network. The error was: {stderr}")]
+    Offline { host: &'static str, stderr: String },
+    #[error("{host} did not answer in time")]
+    TimedOut { host: &'static str },
+    #[error("{host}'s rate limit was reached; wait before trying again. {by} said: {stderr}")]
+    RateLimited {
+        host: &'static str,
+        by: &'static str,
+        stderr: String,
+    },
+    #[error("your {host} account is not allowed to do this. {by} said: {stderr}")]
+    NotPermitted {
+        host: &'static str,
+        by: &'static str,
+        stderr: String,
+    },
+    #[error("{host} refused the push: {stderr}")]
+    PushRejected { host: &'static str, stderr: String },
     #[error("crewdeck did not start gh: {source}")]
     GhNotStarted {
         #[source]
@@ -121,16 +166,41 @@ fn dirty_paths(files: &[DirtyFile]) -> String {
         .join(", ")
 }
 
+const GITHUB: &str = HostWords::GITHUB.host;
+
 impl Error {
+    pub(crate) fn needs_the_user(&self) -> bool {
+        matches!(
+            self,
+            Self::GhMissing { .. }
+                | Self::NotSignedIn { .. }
+                | Self::NotPermitted { .. }
+                | Self::NoGitHubOrigin { .. }
+                | Self::NotConnected { .. }
+                | Self::UnknownHost { .. }
+                | Self::Key(_)
+                | Self::TokenRefused { .. }
+                | Self::NotFoundOnHost { .. }
+                | Self::Redirected { .. }
+        )
+    }
+
     pub(crate) fn from_gh(action: &str, stderr: &str) -> Self {
         let lower = stderr.to_ascii_lowercase();
         let has = |marks: &[&str]| marks.iter().any(|mark| lower.contains(mark));
         let stderr = command_message(stderr);
         if has(&["rate limit"]) {
-            return Self::RateLimited { stderr };
+            return Self::RateLimited {
+                host: GITHUB,
+                by: "gh",
+                stderr,
+            };
         }
         if is_offline(&lower) {
-            return Self::Offline { stderr };
+            return Self::Offline {
+                host: GITHUB,
+                stderr,
+            };
         }
         if has(&[
             "not logged",
@@ -149,7 +219,11 @@ impl Error {
             "does not have the correct permissions",
             "must have admin",
         ]) {
-            return Self::NotPermitted { stderr };
+            return Self::NotPermitted {
+                host: GITHUB,
+                by: "gh",
+                stderr,
+            };
         }
         Self::Gh {
             action: action.to_owned(),
@@ -158,8 +232,13 @@ impl Error {
     }
 
     pub(crate) fn from_origin(error: crewdeck_git::Error) -> Self {
+        Self::from_origin_on(error, HostWords::GITHUB)
+    }
+
+    pub(crate) fn from_origin_on(error: crewdeck_git::Error, words: HostWords) -> Self {
+        let host = words.host;
         match &error {
-            crewdeck_git::Error::NetworkTimeout { .. } => Self::TimedOut,
+            crewdeck_git::Error::NetworkTimeout { .. } => Self::TimedOut { host },
             crewdeck_git::Error::Git {
                 command, stderr, ..
             } if ["git push", "git fetch", "git ls-remote"]
@@ -170,7 +249,7 @@ impl Error {
                 let reads_only = command.starts_with("git ls-remote");
                 let stderr = command_message(stderr);
                 if is_offline(&lower) {
-                    Self::Offline { stderr }
+                    Self::Offline { host, stderr }
                 } else if [
                     "403",
                     "permission to",
@@ -180,11 +259,19 @@ impl Error {
                 .iter()
                 .any(|mark| lower.contains(mark))
                 {
-                    Self::NotPermitted { stderr }
+                    Self::NotPermitted {
+                        host,
+                        by: if words == HostWords::GITHUB {
+                            "gh"
+                        } else {
+                            "Git"
+                        },
+                        stderr,
+                    }
                 } else if reads_only {
                     Self::Worktree(error)
                 } else {
-                    Self::PushRejected { stderr }
+                    Self::PushRejected { host, stderr }
                 }
             }
             _ => Self::Worktree(error),
@@ -209,7 +296,7 @@ impl Error {
     pub(crate) fn proves_merge_was_not_applied(&self) -> bool {
         match self {
             Self::GhMissing { .. } | Self::GhNotStarted { .. } => true,
-            Self::Gh { stderr, .. } | Self::NotPermitted { stderr } => is_known_refusal(stderr),
+            Self::Gh { stderr, .. } | Self::NotPermitted { stderr, .. } => is_known_refusal(stderr),
             _ => false,
         }
     }

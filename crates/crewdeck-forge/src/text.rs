@@ -50,9 +50,14 @@ fn short_line_without(text: &str, homes: &[String]) -> String {
     shorten(&without_private_words(text, homes), TITLE_LIMIT)
 }
 
-pub(crate) fn pull_request_body(task_key: &str, commits: usize, files: usize) -> String {
+pub(crate) fn pull_request_body(
+    request: &str,
+    task_key: &str,
+    commits: usize,
+    files: usize,
+) -> String {
     format!(
-        "Opened by crewdeck for task {}.\n\nThis pull request has {commits} {} touching {files} {}.",
+        "Opened by crewdeck for task {}.\n\nThis {request} has {commits} {} touching {files} {}.",
         without_private_words(task_key, &home_folders()),
         plural(commits, "commit", "commits"),
         plural(files, "file", "files"),
@@ -318,7 +323,7 @@ mod tests {
     #[test]
     fn the_body_counts_the_change() {
         assert_eq!(
-            pull_request_body("DE-1", 1, 2),
+            pull_request_body("pull request", "DE-1", 1, 2),
             "Opened by crewdeck for task DE-1.\n\nThis pull request has 1 commit touching 2 files."
         );
     }
