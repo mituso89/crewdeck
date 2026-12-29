@@ -1,5 +1,7 @@
 import type { TaskEvent } from "@contract";
 
+import { requestWords } from "./codeHosts";
+
 export function formatAge(ageMs: number): string {
   const minutes = Math.floor(ageMs / 60_000);
   if (minutes < 1) {
@@ -50,11 +52,11 @@ export function eventWords(event: TaskEvent): string {
     case "cardLinkRemoved":
       return "You removed the link of a card";
     case "pullRequestOpened":
-      return "Pull request opened";
+      return `${requestWords(kind.url).request} opened`;
     case "pullRequestMergeCardPosted":
       return "Merge question sent";
     case "pullRequestMergeSent":
-      return "Merge sent to GitHub";
+      return `Merge sent to ${requestWords(kind.url).host}`;
     case "pullRequestMerged":
       return "Merged";
     case "pullRequestMergeAccepted":

@@ -446,7 +446,7 @@ describe("project finish mode", () => {
       input: { projectId: "p1", finishMode: "pullRequest" },
     });
     expect(select("harbor finish mode").value).toBe("pullRequest");
-    expect(container.textContent).toContain("crewdeck pushes its branch to origin and opens a GitHub pull request");
+    expect(container.textContent).toContain("crewdeck pushes its branch to origin and opens a pull request");
     expect(container.textContent).toContain("It is merged only when you press Merge on its card.");
   });
 });

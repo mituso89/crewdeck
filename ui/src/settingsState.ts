@@ -2,7 +2,7 @@ import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLev
 
 import { dateTime } from "./record";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "hooks" | "serviceKeys";
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "codeHosts" | "hooks" | "serviceKeys";
 
 export interface SettingRowSpec {
   id: string;
@@ -23,6 +23,7 @@ export const settingsSections: SettingsSection[] = [
   "projects",
   "directions",
   "agents",
+  "codeHosts",
   "hooks",
   "serviceKeys",
 ];
@@ -180,7 +181,7 @@ export function directionRowSpecs(directions: Direction[], projects: Project[]):
 }
 
 export const serviceKeysIntro =
-  "Keys for services that crewdeck will connect to for you. crewdeck keeps them in this computer's own key store and uses them itself: no agent, card, log or task record gets one, and a saved key is never shown again. The addresses and signing keys of your hooks are kept here too.";
+  "Keys for services that crewdeck will connect to for you. crewdeck keeps them in this computer's own key store and uses them itself: no agent, card, log or task record gets one, and a saved key is never shown again. The access tokens of your code hosts are in this list too; add those under Code hosts. The addresses and signing keys of your hooks are kept here too.";
 
 export const addServiceKeyCopy: RowCopy = {
   title: "Add a key",
@@ -232,9 +233,9 @@ export const finishChoices: { value: FinishMode; label: string }[] = [
 
 export function finishHelp(mode: FinishMode): string {
   if (mode === "pullRequest") {
-    return "When a task is finished and reviewed, crewdeck pushes its branch to origin and opens a GitHub pull request without asking first. That uploads the task's title, changed files and commit messages. It is merged only when you press Merge on its card. This needs a github.com origin and the gh program, signed in.";
+    return "When a task is finished and reviewed, crewdeck pushes its branch to origin and opens a pull request without asking first. That uploads the task's title, changed files and commit messages. It is merged only when you press Merge on its card. This needs an origin on github.com, with the gh program signed in, or on a GitLab server from Settings > Code hosts, where it is called a merge request.";
   }
-  return "Finished work is merged on this computer when you press Land. Nothing is pushed. With Pull request instead, crewdeck pushes each finished task branch to origin and opens a GitHub pull request without asking first.";
+  return "Finished work is merged on this computer when you press Land. Nothing is pushed. With Pull request instead, crewdeck pushes each finished task branch to origin and opens a pull request on GitHub or GitLab without asking first.";
 }
 
 export function shareCardsHelp(on: boolean): string {
@@ -364,6 +365,7 @@ export function settingRowSpecs({
         "land",
         "pull request",
         "github",
+        "gitlab",
         "merge",
         "share cards",
         "gist",

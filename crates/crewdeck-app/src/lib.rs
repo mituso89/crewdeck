@@ -1,6 +1,7 @@
 mod agent_checks;
 mod attachments;
 mod awake;
+mod code_hosts;
 mod directions;
 mod hooks;
 mod merge_change;
@@ -22,15 +23,15 @@ use crewdeck_acp::{
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{
-    AgentProfiles, DataDirLock, Forge, HookDriver, Hooks, KeyringSecretStore, LEGACY_ANTHROPIC_KEY,
-    SecretStore, ServiceKeys, TaskMover, command_error, inside_wsl, open_forge, read,
-    system_secret_store,
+    AgentProfiles, CodeHosts, DataDirLock, Forge, HookDriver, Hooks, KeyringSecretStore,
+    LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys, TaskMover, command_error, inside_wsl,
+    open_forge, read, system_secret_store,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AgentModelOption, AgentStatus, AgentStatusView, AllowAndRemember,
     AnswerCard, AppSwitch, AttachmentContent, AttachmentId, Card, ClipboardPicture, CommandError,
-    Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView,
+    Conversation, CreateSchedule, DroppedFiles, InboxMessage, KeyState, KeyboardView, Keys,
     NotificationProblem, NotificationsChanged, PictureSupport, ProjectCommand, ProjectId,
     RemoveProject, Schedule, ScheduleId, SetAppSwitch, SetAssistantAgent, SetFinishMode,
     SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
@@ -45,6 +46,7 @@ use tokio::sync::watch;
 pub use agent_checks::AgentChecks;
 pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
+pub use code_hosts::{code_hosts, remove_code_host, save_code_host};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use hooks::{add_hook, delete_hook, hooks, set_hook_enabled};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
@@ -68,6 +70,7 @@ pub struct AppState {
     pub forge: Forge,
     pub secrets: Arc<dyn SecretStore>,
     pub service_keys: Arc<ServiceKeys>,
+    pub code_hosts: Arc<CodeHosts>,
     pub hooks: Arc<Hooks>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub data_dir: PathBuf,
@@ -128,6 +131,10 @@ impl AppState {
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
             data_dir: data_dir.to_path_buf(),
+            code_hosts: Arc::new(CodeHosts::new(
+                Arc::clone(&store),
+                Arc::clone(&service_keys),
+            )),
             service_keys,
             hooks: Arc::new(hooks),
             forge: open_forge(Arc::clone(&store), data_dir),
@@ -1259,11 +1266,14 @@ fn install_ready_state(
                 AgentKind::Devin
             }
         };
+        let service_keys = Arc::clone(&handle.state::<AppState>().service_keys);
+        let keys = Keys::new(service_keys);
         let seat = start_assistant_unless_quit(
             Arc::clone(&store),
             &data_dir,
             profiles.assistant_runtime(agent),
             profiles.crew_runtimes(),
+            keys,
             async {
                 let _ = quit_requested.await;
             },
@@ -1507,6 +1517,9 @@ pub fn run() -> Result<(), StartupError> {
             project_checks::set_check_minutes_command,
             project_checks::delete_project_check_command,
             project_checks::clean_check_folder_command,
+            code_hosts::code_hosts_command,
+            code_hosts::save_code_host_command,
+            code_hosts::remove_code_host_command,
             hooks::hooks_command,
             hooks::add_hook_command,
             hooks::set_hook_enabled_command,
