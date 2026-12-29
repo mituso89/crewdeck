@@ -70,12 +70,17 @@ impl Subject {
         })
     }
 
-    pub fn check_failed(self, check: &str, url: Option<&str>) -> Result<HookMessage> {
+    pub fn check_failed(self, checks: &[&str], url: Option<&str>) -> Result<HookMessage> {
+        let names = checks
+            .iter()
+            .map(|check| short_public_line(check, &self.private_folders))
+            .collect::<Vec<_>>()
+            .join(", ");
         Ok(HookMessage::CheckFailed {
             timestamp: self.timestamp,
             data: HookFailedCheck {
                 task: self.task,
-                check: short_public_line(check, &self.private_folders),
+                check: short_public_line(&names, &self.private_folders),
                 url: optional_web_link(url)?,
             },
         })

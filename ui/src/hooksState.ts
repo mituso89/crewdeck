@@ -43,7 +43,7 @@ export const hookEvents: { value: HookEvent; label: string }[] = [
   { value: "task.started", label: "A crewmate starts" },
   { value: "card.waiting", label: "A card needs you" },
   { value: "pull_request.opened", label: "A pull request opens" },
-  { value: "check.failed", label: "A check fails" },
+  { value: "check.failed", label: "A required or pull request check fails" },
   { value: "task.finished", label: "A task finishes" },
   { value: "crewmate.stopped", label: "A crewmate stops" },
 ];

@@ -95,14 +95,15 @@ Turn the hook on again after you fixed the cause; it then starts with what happe
 
 There are six events.
 `card.waiting` follows the same rule as desktop notifications, so a pull request card that is only refreshed sends nothing new.
-`check.failed` is sent once for each check that failed on a commit, not again each time the card is refreshed.
+`check.failed` covers two kinds of checks: the project's own [required checks](checks.md), which crewdeck runs on this computer, and every check on the task's pull request.
+Each kind is sent once for each check that failed on a commit, not again when the card is refreshed or the same check fails again on that commit.
 
 | Event | When |
 |---|---|
 | `task.started` | A crewmate starts on a task; review crewmates do not count |
 | `card.waiting` | A card starts to need you |
 | `pull_request.opened` | A pull request is opened |
-| `check.failed` | A check failed on the task's pull request, also while the pull request is a draft or has a conflict |
+| `check.failed` | A required check of the project failed, or a check failed on the task's pull request, also while the pull request is a draft or has a conflict |
 | `task.finished` | A task landed, was merged, discarded or cancelled, or its pull request was closed; `result` says which |
 | `crewmate.stopped` | A crewmate stopped and will not go on by itself |
 
@@ -130,7 +131,7 @@ Some events add more:
 |---|---|
 | `card.waiting` | `card.kind` (`decision`, `permission` or `merge`), `card.title`, and `url` if there is one |
 | `pull_request.opened` | `url` |
-| `check.failed` | `check`, the names of the checks that failed since the last message for this commit, and `url` if there is one |
+| `check.failed` | `check`, the commands of the required checks or the names of the pull request checks that newly failed on this commit, and `url` if there is a pull request |
 | `task.finished` | `result` (see below), and `url` if there is one |
 
 | `result` | Meaning |
@@ -151,10 +152,10 @@ The exact shape is `HookMessage` in [the JSON Schema](../contract/crewdeck.schem
 A message holds short facts only.
 It never has the brief, code, the text of a card, a folder of the project, or the reason why a crewmate stopped.
 
-Titles, project names and check names are cut to 120 characters.
+Titles and project names are cut to 120 characters, and so is the list of failed checks.
 crewdeck replaces known token formats, web addresses with a password, and paths in your home folder, in any project's folder and in crewdeck's data folder, which holds the task folders, with `[removed]`.
 A sign-in inside a link is taken out.
-This clean-up knows common forms only, and titles are often written by agents, so a title can still hold a private word.
+This clean-up knows common forms only, and titles are often written by agents, so a title can still hold a private word, and so can the command of a required check.
 
 ## Checking the signature
 
@@ -218,5 +219,5 @@ https://github.com/me/free-qr/pull/8
 
 - The Slack and Teams forms are covered by automated tests only.
   They have not been sent to a real Slack or Teams channel yet.
-- `check.failed` knows only the checks on a pull request, and it does not know which of them the repository needs before a merge.
+- For the checks on a pull request, `check.failed` does not know which of them the repository needs before a merge, so any failed one counts.
 - Scripts have been tested on Linux only.

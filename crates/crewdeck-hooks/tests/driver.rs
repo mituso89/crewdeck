@@ -13,9 +13,9 @@ use crewdeck_store::{
     HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, PullRequestCardDetails,
 };
 use crewdeck_types::{
-    CardShape, DecisionOption, HookEvent, HookKind, KeySource, PULL_REQUEST_CLOSED_REASON,
-    PULL_REQUEST_MERGED_REASON, PullRequestNeed, SessionRole, SessionState, TaskEventKind,
-    TaskState,
+    CardShape, CheckCommand, CheckResult, CommitIntoTarget, DecisionOption, HookEvent, HookKind,
+    KeySource, PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestNeed,
+    SessionRole, SessionState, TaskEventKind, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -372,6 +372,122 @@ async fn a_failed_check_is_told_once_for_a_commit_whatever_else_blocks_the_merge
     assert_eq!(told, ["unit tests", "lint", "unit tests"]);
     fixture.all_events_read().await;
     assert_eq!(fixture.runs().len(), 3);
+    driver.shutdown().await;
+}
+
+async fn require(fixture: &Fixture, words: &[&str]) {
+    let words = words.iter().map(|word| (*word).to_owned()).collect();
+    let command = CheckCommand::from_words(words).unwrap();
+    let writer = fixture.store.writer();
+    writer
+        .add_project_check(fixture.project.id, command, 30)
+        .await
+        .unwrap();
+}
+
+async fn run_required_checks(fixture: &Fixture, base_head: &str, head: &str, failing: &[&str]) {
+    let change = CommitIntoTarget {
+        project_id: fixture.project.id,
+        base: "main".to_owned(),
+        base_head: base_head.to_owned(),
+        head: head.to_owned(),
+    };
+    let writer = fixture.store.writer();
+    let (_, started) = writer
+        .start_checks(fixture.task.id, change, true)
+        .await
+        .unwrap();
+    assert!(started);
+    let reader = fixture.store.reader().unwrap();
+    while let Some(next) = reader.next_waiting_check().unwrap() {
+        let result = if failing.contains(&next.command.args().last().unwrap().as_str()) {
+            CheckResult::Failed
+        } else {
+            CheckResult::Passed
+        };
+        assert!(writer.begin_check_run(next.id).await.unwrap());
+        writer
+            .end_check_run(next.id, result, "private output".to_owned())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_required_check_is_told_once_for_a_commit_and_needs_no_pull_request() {
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    fixture
+        .webhook(
+            HookKind::Webhook,
+            &[HookEvent::CheckFailed],
+            &service.address,
+        )
+        .await;
+    require(&fixture, &["npm", "test"]).await;
+    require(&fixture, &["npm", "run", "lint"]).await;
+    let driver = fixture.driver();
+    for (base_head, head, failing) in [
+        ("base-1", "head-1", &[][..]),
+        ("base-1", "head-2", &["test"]),
+        ("base-1", "head-2", &["test"]),
+        ("base-2", "head-2", &["test", "lint"]),
+        ("base-2", "head-3", &["test"]),
+    ] {
+        run_required_checks(&fixture, base_head, head, failing).await;
+    }
+    let writer = fixture.store.writer();
+    writer
+        .record_pull_request_opened(fixture.task.id, URL, "head-3", 8, "crewdeck/work")
+        .await
+        .unwrap();
+    run_required_checks(&fixture, "base-2", "head-4", &["test", "lint"]).await;
+
+    let mut told = Vec::new();
+    for _ in 0..4 {
+        let message = service.next().await.json();
+        assert_eq!(message["type"], "check.failed");
+        told.push(json!([
+            message["data"]["check"],
+            message["data"].get("url")
+        ]));
+    }
+    assert_eq!(
+        told,
+        [
+            json!(["npm test", null]),
+            json!(["npm run lint", null]),
+            json!(["npm test", null]),
+            json!(["npm test, npm run lint", URL]),
+        ]
+    );
+    fixture.all_events_read().await;
+    assert_eq!(fixture.runs().len(), 4);
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_or_a_token_in_a_required_check_never_leaves_this_computer() {
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    fixture
+        .webhook(
+            HookKind::Webhook,
+            &[HookEvent::CheckFailed],
+            &service.address,
+        )
+        .await;
+    let folder = format!("{}/tools", fixture.project.repo_path);
+    let token = format!("ghp_{}", "a".repeat(36));
+    require(&fixture, &["make", "-C", &folder]).await;
+    require(&fixture, &["deploy", &token]).await;
+    require(&fixture, &["npm", "test"]).await;
+    let driver = fixture.driver();
+    run_required_checks(&fixture, "base", "head", &[&folder, &token, "test"]).await;
+    assert_eq!(
+        service.next().await.json()["data"]["check"],
+        "make -C [removed], deploy [removed], npm test"
+    );
     driver.shutdown().await;
 }
 

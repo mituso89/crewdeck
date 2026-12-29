@@ -78,7 +78,7 @@ fn all_messages(title: &str) -> [HookMessage; 6] {
             .unwrap(),
         subject(title).pull_request_opened(PULL_REQUEST).unwrap(),
         subject(title)
-            .check_failed("cargo test --locked", None)
+            .check_failed(&["cargo test --locked"], None)
             .unwrap(),
         subject(title)
             .task_finished(HookResult::Merged, Some(PULL_REQUEST))
@@ -252,7 +252,7 @@ fn private_words_are_removed_from_every_text() {
         )
         .unwrap();
     let failed = subject()
-        .check_failed(&format!("deploy --token={TOKEN}"), None)
+        .check_failed(&[&format!("deploy --token={TOKEN}")], None)
         .unwrap();
 
     let waiting = &body(MessageForm::Json, &waiting)["data"];
@@ -284,7 +284,7 @@ fn the_project_and_task_folders_are_removed_from_every_text() {
             )
             .unwrap();
         let failed = subject()
-            .check_failed(&format!("make -C {folder} test"), None)
+            .check_failed(&[&format!("make -C {folder} test")], None)
             .unwrap();
 
         assert_eq!(
@@ -317,7 +317,7 @@ fn an_empty_optional_link_is_left_out() {
                 .card_waiting(&card(CardPurpose::Note, "Done"), Some(empty))
                 .unwrap(),
             subject("Add dark mode")
-                .check_failed("cargo test", Some(empty))
+                .check_failed(&["cargo test"], Some(empty))
                 .unwrap(),
             subject("Add dark mode")
                 .task_finished(HookResult::Landed, Some(empty))
@@ -358,7 +358,7 @@ fn a_link_that_is_not_a_web_address_is_refused() {
         Err(Error::LinkScheme(scheme)) if scheme == "file"
     ));
     assert!(matches!(
-        subject("Add dark mode").check_failed("cargo test", Some("file:///srv/report")),
+        subject("Add dark mode").check_failed(&["cargo test"], Some("file:///srv/report")),
         Err(Error::LinkScheme(scheme)) if scheme == "file"
     ));
     assert!(matches!(

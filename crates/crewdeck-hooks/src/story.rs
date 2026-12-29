@@ -29,8 +29,8 @@ enum Happening<'a> {
         url: &'a str,
     },
     CheckFailed {
-        check: String,
-        url: &'a str,
+        checks: Vec<&'a str>,
+        url: Option<&'a str>,
     },
     Finished {
         result: HookResult,
@@ -129,7 +129,7 @@ impl Story {
             Happening::Started => subject.task_started(),
             Happening::Waiting { card, url } => subject.card_waiting(card, url)?,
             Happening::PullRequestOpened { url } => subject.pull_request_opened(url)?,
-            Happening::CheckFailed { check, url } => subject.check_failed(&check, Some(url))?,
+            Happening::CheckFailed { checks, url } => subject.check_failed(&checks, url)?,
             Happening::Finished { result, url } => subject.task_finished(result, url)?,
             Happening::Stopped => subject.crewmate_stopped(),
         }))
@@ -153,7 +153,10 @@ impl Story {
             }
             TaskEventKind::CardEmitted { card_id } => self.waiting(*card_id, before, rest),
             TaskEventKind::PullRequestMergeCardPosted { .. } => {
-                failed_check(&self.events[index], before)
+                failed_on_pull_request(&self.events[index], before)
+            }
+            TaskEventKind::ChecksEnded { head, failed, .. } => {
+                failed_required(head, failed, before)
             }
             TaskEventKind::PullRequestOpened { url, .. } => {
                 let known = before.iter().any(|event| {
@@ -221,21 +224,52 @@ fn failed_checks(checks: &[String]) -> impl Iterator<Item = &str> {
         .filter_map(|line| line.strip_suffix(FAILED_CHECK_END))
 }
 
-fn failed_check<'a>(event: &'a TaskEvent, before: &[TaskEvent]) -> Option<Happening<'a>> {
+fn new_failures<'a>(
+    failed: impl Iterator<Item = &'a str>,
+    told: impl Iterator<Item = &'a str>,
+) -> Option<Vec<&'a str>> {
+    let told = told.collect::<HashSet<_>>();
+    let mut failed = failed
+        .filter(|check| !told.contains(check))
+        .collect::<Vec<_>>();
+    failed.dedup();
+    (!failed.is_empty()).then_some(failed)
+}
+
+fn failed_on_pull_request<'a>(
+    event: &'a TaskEvent,
+    before: &'a [TaskEvent],
+) -> Option<Happening<'a>> {
     let (_, shown) = merge_card(event)?;
     let told = before
         .iter()
         .filter_map(merge_card)
         .filter(|(_, old)| old.head == shown.head)
-        .flat_map(|(_, old)| failed_checks(old.checks))
-        .collect::<HashSet<_>>();
-    let mut failed = failed_checks(shown.checks)
-        .filter(|check| !told.contains(check))
-        .collect::<Vec<_>>();
-    failed.dedup();
-    (!failed.is_empty()).then(|| Happening::CheckFailed {
-        check: failed.join(", "),
-        url: shown.url,
+        .flat_map(|(_, old)| failed_checks(old.checks));
+    new_failures(failed_checks(shown.checks), told).map(|checks| Happening::CheckFailed {
+        checks,
+        url: Some(shown.url),
+    })
+}
+
+fn failed_required<'a>(
+    head: &str,
+    failed: &'a [String],
+    before: &'a [TaskEvent],
+) -> Option<Happening<'a>> {
+    let told = before
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::ChecksEnded {
+                head: old, failed, ..
+            } if old == head => Some(failed),
+            _ => None,
+        })
+        .flatten()
+        .map(String::as_str);
+    new_failures(failed.iter().map(String::as_str), told).map(|checks| Happening::CheckFailed {
+        checks,
+        url: opened_url(before),
     })
 }
 
