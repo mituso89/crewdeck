@@ -97,13 +97,14 @@ There are six events.
 `card.waiting` follows the same rule as desktop notifications, so a pull request card that is only refreshed sends nothing new.
 `check.failed` covers two kinds of checks: the project's own [required checks](checks.md), which crewdeck runs on this computer, and every check on the task's pull request.
 Each kind is sent once for each check that failed on a commit, not again when the card is refreshed or the same check fails again on that commit.
+When tasks pass alone but their combined commit for [landing together](guide.md#landing-several-tasks-together) does not, no `check.failed` is sent, because no single task failed; the shared card that says so sends `card.waiting`.
 
 | Event | When |
 |---|---|
 | `task.started` | A crewmate starts on a task; review crewmates do not count |
 | `card.waiting` | A card starts to need you |
 | `pull_request.opened` | A pull request is opened |
-| `check.failed` | A required check of the project failed, or a check failed on the task's pull request, also while the pull request is a draft or has a conflict |
+| `check.failed` | A required check of the project failed, or a check failed on the task's pull request, also while the pull request is a draft or has a conflict; not sent for the combined commit of tasks that land together |
 | `task.finished` | A task landed, was merged, discarded or cancelled, or its pull request was closed; `result` says which |
 | `crewmate.stopped` | A crewmate stopped and will not go on by itself |
 

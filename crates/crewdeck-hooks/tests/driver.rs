@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use crewdeck_hooks::{SigningKey, signing_key_link};
 use crewdeck_store::{
-    HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, PullRequestCardDetails,
+    BatchTask, HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, NewMergeBatch,
+    PullRequestCardDetails,
 };
 use crewdeck_types::{
     CardShape, CheckCommand, CheckResult, CommitIntoTarget, DecisionOption, HookEvent, HookKind,
     KeySource, PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestNeed,
-    SessionRole, SessionState, TaskEventKind, TaskState,
+    SessionRole, SessionState, TaskEventKind, TaskId, TaskState,
 };
 use serde_json::{Value, json};
 
@@ -385,18 +386,25 @@ async fn require(fixture: &Fixture, words: &[&str]) {
         .unwrap();
 }
 
-async fn run_required_checks(fixture: &Fixture, base_head: &str, head: &str, failing: &[&str]) {
-    let change = CommitIntoTarget {
+fn into_main(fixture: &Fixture, base_head: &str, head: &str) -> CommitIntoTarget {
+    CommitIntoTarget {
         project_id: fixture.project.id,
         base: "main".to_owned(),
         base_head: base_head.to_owned(),
         head: head.to_owned(),
-    };
+    }
+}
+
+async fn run_required_checks(
+    fixture: &Fixture,
+    task_id: TaskId,
+    base_head: &str,
+    head: &str,
+    failing: &[&str],
+) {
+    let change = into_main(fixture, base_head, head);
     let writer = fixture.store.writer();
-    let (_, started) = writer
-        .start_checks(fixture.task.id, change, true)
-        .await
-        .unwrap();
+    let (_, started) = writer.start_checks(task_id, change, true).await.unwrap();
     assert!(started);
     let reader = fixture.store.reader().unwrap();
     while let Some(next) = reader.next_waiting_check().unwrap() {
@@ -434,14 +442,21 @@ async fn a_failed_required_check_is_told_once_for_a_commit_and_needs_no_pull_req
         ("base-2", "head-2", &["test", "lint"]),
         ("base-2", "head-3", &["test"]),
     ] {
-        run_required_checks(&fixture, base_head, head, failing).await;
+        run_required_checks(&fixture, fixture.task.id, base_head, head, failing).await;
     }
     let writer = fixture.store.writer();
     writer
         .record_pull_request_opened(fixture.task.id, URL, "head-3", 8, "crewdeck/work")
         .await
         .unwrap();
-    run_required_checks(&fixture, "base-2", "head-4", &["test", "lint"]).await;
+    run_required_checks(
+        &fixture,
+        fixture.task.id,
+        "base-2",
+        "head-4",
+        &["test", "lint"],
+    )
+    .await;
 
     let mut told = Vec::new();
     for _ in 0..4 {
@@ -467,6 +482,60 @@ async fn a_failed_required_check_is_told_once_for_a_commit_and_needs_no_pull_req
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tasks_that_pass_alone_and_fail_together_send_only_the_shared_card() {
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    let events = [HookEvent::CardWaiting, HookEvent::CheckFailed];
+    fixture
+        .webhook(HookKind::Webhook, &events, &service.address)
+        .await;
+    require(&fixture, &["npm", "test"]).await;
+    let driver = fixture.driver();
+    let writer = fixture.store.writer();
+    let first = fixture.task.id;
+    let second = writer
+        .create_task(fixture.project.id, "Add a logo", "")
+        .await
+        .unwrap()
+        .id;
+    let alone = [(first, "head-1"), (second, "head-2")];
+    for (task_id, head) in alone {
+        run_required_checks(&fixture, task_id, "base", head, &[]).await;
+    }
+    let tasks = alone.map(|(task_id, head)| BatchTask {
+        task_id,
+        branch: format!("crewdeck/task/{task_id}"),
+        head: head.to_owned(),
+        left_out: None,
+    });
+    let batch = NewMergeBatch {
+        change: into_main(&fixture, "base", "combined"),
+        tasks: tasks.to_vec(),
+    };
+    let batch = writer.open_merge_batch(batch, "the tasks changed").await;
+    let batch = batch.unwrap().unwrap();
+    run_required_checks(&fixture, first, "base", "combined", &["test"]).await;
+    let title = "These 2 tasks do not pass together";
+    writer
+        .post_merge_batch_card(batch.id, title, "<p>private body</p>", decision())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let waiting = short(&service.next().await.json());
+    assert_eq!(waiting, json!(["card.waiting", title, null, null, null]));
+    run_required_checks(&fixture, first, "base", "head-3", &["test"]).await;
+    let failed = short(&service.next().await.json());
+    assert_eq!(
+        failed,
+        json!(["check.failed", null, "npm test", null, null])
+    );
+    fixture.all_events_read().await;
+    assert_eq!(fixture.runs().len(), 2);
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_folder_or_a_token_in_a_required_check_never_leaves_this_computer() {
     let fixture = Fixture::new().await;
     let mut service = Service::answering(&[]).await;
@@ -483,7 +552,14 @@ async fn a_folder_or_a_token_in_a_required_check_never_leaves_this_computer() {
     require(&fixture, &["deploy", &token]).await;
     require(&fixture, &["npm", "test"]).await;
     let driver = fixture.driver();
-    run_required_checks(&fixture, "base", "head", &[&folder, &token, "test"]).await;
+    run_required_checks(
+        &fixture,
+        fixture.task.id,
+        "base",
+        "head",
+        &[&folder, &token, "test"],
+    )
+    .await;
     assert_eq!(
         service.next().await.json()["data"]["check"],
         "make -C [removed], deploy [removed], npm test"

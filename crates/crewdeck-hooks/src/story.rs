@@ -155,7 +155,9 @@ impl Story {
             TaskEventKind::PullRequestMergeCardPosted { .. } => {
                 failed_on_pull_request(&self.events[index], before)
             }
-            TaskEventKind::ChecksEnded { head, failed, .. } => {
+            TaskEventKind::ChecksEnded { head, failed, .. }
+                if !self.events[index].combined_review =>
+            {
                 failed_required(head, failed, before)
             }
             TaskEventKind::PullRequestOpened { url, .. } => {
