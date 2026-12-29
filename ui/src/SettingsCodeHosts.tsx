@@ -108,7 +108,7 @@ export function CodeHostRow({ host, actions }: { host: CodeHostView; actions: Co
 }
 
 export function AddCodeHostRow({ kind, actions }: { kind: CodeHostKind; actions: CodeHostActions }) {
-  const { add, server, startAddress } = codeHostKinds[kind];
+  const { add, server, startAddress, exampleAddress } = codeHostKinds[kind];
   const [address, setAddress] = useState(startAddress);
   const [token, setToken] = useState("");
   const { busy, error, run } = useBusyAction();
@@ -129,7 +129,7 @@ export function AddCodeHostRow({ kind, actions }: { kind: CodeHostKind; actions:
           <input
             className="settings-input"
             value={address}
-            placeholder={`Address, such as ${startAddress}`}
+            placeholder={`Address, such as ${exampleAddress}`}
             aria-label={`Address of the ${server}`}
             autoComplete="off"
             spellCheck={false}

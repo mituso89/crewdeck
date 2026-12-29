@@ -131,6 +131,23 @@ describe("Settings > Code hosts", () => {
     expect(container.textContent).toContain("code.example.test");
   });
 
+  it("adds an Azure DevOps organization with its own words", async () => {
+    const address = field("Address of the Azure DevOps organization");
+    expect(address.value).toBe("dev.azure.com/");
+    await fill("Address of the Azure DevOps organization", "dev.azure.com/example");
+    const form = address.closest("form");
+    const token = form?.querySelector<HTMLInputElement>('input[type="password"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(token, "a-token");
+      token?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form?.requestSubmit());
+    expect(invokeMock).toHaveBeenLastCalledWith("save_code_host", {
+      input: { kind: "azureDevOps", address: "dev.azure.com/example", token: "a-token" },
+    });
+  });
+
   it("keeps what was typed when the server refuses the token", async () => {
     refusal = "GitLab at gitlab.com does not accept this access token; nothing was saved";
     await fill("Access token", "wrong");
@@ -168,6 +185,8 @@ describe("the words of a code host", () => {
     const gitHub = "https://github.com/acme/demo/pull/7";
     expect(requestWords(gitLab)).toEqual({ host: "GitLab", request: "Merge request" });
     expect(requestWords(gitHub)).toEqual({ host: "GitHub", request: "Pull request" });
+    const azure = "https://dev.azure.com/example/My%20Shop/_git/web/pullrequest/7";
+    expect(requestWords(azure)).toEqual({ host: "Azure DevOps", request: "Pull request" });
     const event = (type: "pullRequestOpened" | "pullRequestMergeSent", url: string) =>
       eventWords({
         id: 1,
