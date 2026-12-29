@@ -4,8 +4,9 @@ A service key is a password-like text that another service gives you, for exampl
 You save it in crewdeck once, and crewdeck uses it itself when it talks to that service for you.
 crewdeck never gives a key to the assistant or a crewmate, and it never writes one to a card, a log, a task record or its data folder.
 
+crewdeck uses these keys for the GitLab servers in Settings > Code hosts.
+Add the token of a server there, not here: crewdeck then saves the key itself, under the right service and name; see [Code hosts](code-hosts.md#gitlab).
 The addresses and signing keys of your [hooks](hooks.md) are kept in the same place, and crewdeck adds and deletes them together with the hook.
-Service connections that use a token of yours come in a later part.
 
 ## In the desktop app
 
@@ -50,7 +51,7 @@ While the desktop app is open on the same data folder, use Settings instead.
 ## Rules for a key
 
 - A key is one line of up to 1,280 characters.
-- The service and the name have up to 60 characters each.
+- The service and the name have up to 100 characters each.
 - A name can be used once for each service.
   Capital letters make no difference, so `Work` and `work` are the same name.
 

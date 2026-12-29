@@ -149,7 +149,7 @@ crewdeck-cli --data-dir ./data finish-mode --project ~/src/example pull-request
 
 `finish-mode` chooses how the project's finished tasks leave their task branch.
 `land` merges on this computer and pushes nothing; it is the default.
-`pull-request` lets crewdeck push each finished and reviewed task branch to `origin` and open a GitHub pull request for it, without asking first.
+`pull-request` lets crewdeck push each finished and reviewed task branch to `origin` and open a pull request for it on GitHub, or a merge request on GitLab, without asking first.
 The pull request is merged only after `merge` is answered on its card; see [Pull request](guide.md#pull-request).
 A task that already has a merge card or a pull request keeps the way it started with.
 The project is `--project` or the current directory.
@@ -296,7 +296,7 @@ See [Landing several tasks together](guide.md#landing-several-tasks-together) in
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
 When `land` or `discard` fails partway, for example when leftover files block the cleanup after the merge, the assistant is told the error so it can fix the cause and finish the task.
-In a project whose finish mode is `pull-request`, the card is about the GitHub pull request instead.
+In a project whose finish mode is `pull-request`, the card is about the pull request, or on GitLab the merge request, instead.
 While the pull request is open, it offers `discard` with either `merge`, when the pull request can be merged, or `check-again`, when it cannot.
 If the pull request was closed on GitHub, or merged there without all of the task's current work, the card offers `finish`, which keeps the commits on this computer; for a closed pull request it also offers `check-again`.
 See [Pull request](guide.md#pull-request) for what each choice does.
@@ -433,6 +433,30 @@ Give the whole command as one quoted argument.
 The project is `--project` or the current directory, and it must already be registered.
 `list` reads the database directly; the others require a running `crewdeck-cli run` process.
 
+### `code-host`
+
+```sh
+crewdeck-cli --data-dir ./data code-host add --kind gitlab --address gitlab.com < token.txt
+crewdeck-cli --data-dir ./data code-host list
+crewdeck-cli --data-dir ./data code-host list --json
+crewdeck-cli --data-dir ./data code-host delete <HOST_ID>
+```
+
+`code-host` manages the servers described in [Code hosts](code-hosts.md#gitlab).
+`add` reads the access token from standard input, like `service-key add`, and asks the server whether it works before anything is saved.
+Running `add` again for the same address replaces its token.
+`list` prints one line per server, and never the token:
+
+```text
+<host-id>  GitLab  <address>  token saved <date>
+```
+
+The end of the line says so when the token is missing or is only in memory.
+An empty list prints `No code hosts.`.
+`--json` prints a JSON array of `CodeHostView` values.
+`add` prints `saved` and then the whole list, and `delete` prints `deleted code host <host-id> and its access token`.
+All three require a running `crewdeck-cli run` process.
+
 ### `service-key`
 
 ```sh
@@ -504,12 +528,13 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `service-key`, `hook`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
-`service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and so do `check add`, `time`, and `delete`.
+`service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` up to 2 minutes, because it also asks the server.
+`check add`, `time`, and `delete` also wait up to 60 seconds.
 `check clean` waits up to 10 minutes, because a check folder can be large.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
