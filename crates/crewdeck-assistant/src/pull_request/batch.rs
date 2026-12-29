@@ -225,7 +225,10 @@ where
                 "crewdeck offers no shared card for these tasks. {reason} Each task keeps its own merge card."
             )));
         }
-        if look != Look::AfterNews && project.care == CareLevel::Default {
+        if look != Look::AfterNews
+            && project.care == CareLevel::Default
+            && !self.any_newly_ready(project.id, base, &candidates).await?
+        {
             if let Some(batch) = current {
                 local.withdraw(git, batch, CHANGED_REASON).await?;
             }
@@ -245,6 +248,22 @@ where
                 .map(|batch| batch.id),
         );
         Ok(news)
+    }
+
+    async fn any_newly_ready(
+        &self,
+        project_id: ProjectId,
+        base: &str,
+        candidates: &[Candidate],
+    ) -> Result<bool, AssistantToolError> {
+        let base = base.to_owned();
+        let batched = read_store(&self.store, move |reader| {
+            reader.tasks_ever_batched(project_id, &base)
+        })
+        .await?;
+        Ok(candidates
+            .iter()
+            .any(|candidate| !batched.iter().any(|task| candidate.is_on(task))))
     }
 
     async fn note_kept_apart(

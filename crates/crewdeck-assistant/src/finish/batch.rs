@@ -111,11 +111,7 @@ impl Candidate {
         candidates: Vec<Self>,
         batch: &MergeBatch,
     ) -> Result<(Vec<Self>, Vec<LeftOut>), Vec<Self>> {
-        let known = |candidate: &Self| {
-            batch.tasks.iter().find(|task| {
-                task.task_id == candidate.state.task.id && task.head == candidate.record.head
-            })
-        };
+        let known = |candidate: &Self| batch.tasks.iter().find(|task| candidate.is_on(task));
         if candidates.len() != batch.tasks.len()
             || candidates
                 .iter()
@@ -131,6 +127,10 @@ impl Candidate {
             }
         }
         Ok((joined, left_out))
+    }
+
+    pub(crate) fn is_on(&self, task: &BatchTask) -> bool {
+        task.task_id == self.state.task.id && task.head == self.record.head
     }
 
     fn key(&self) -> String {

@@ -351,6 +351,27 @@ async fn closing_a_batch_leaves_its_tasks_waiting() {
 }
 
 #[tokio::test]
+async fn every_batch_of_a_target_is_remembered_with_the_tasks_it_left_out() {
+    let fixture = Fixture::new().await;
+    let mut first = fixture.joined(3, "combined");
+    first.tasks[2].left_out = Some("conflict".to_owned());
+    let expected = first.tasks.clone();
+    let batch = fixture.open(first).await;
+    let writer = fixture.store.writer();
+    assert!(writer.close_merge_batch(batch.id, "not now").await.unwrap());
+    let mut other = fixture.joined(2, "other");
+    other.change.base = "release".to_owned();
+    let on_release = other.tasks.clone();
+    fixture.open(other).await;
+
+    let reader = fixture.store.reader().unwrap();
+    let batched = |base| reader.tasks_ever_batched(fixture.project.id, base).unwrap();
+    assert_eq!(batched("main"), expected);
+    assert_eq!(batched("release"), on_release);
+    assert!(batched("develop").is_empty());
+}
+
+#[tokio::test]
 async fn an_answered_card_keeps_its_batch_until_the_answer_is_carried_out() {
     let fixture = Fixture::new().await;
     let batch = fixture.open(fixture.joined(2, "combined")).await;

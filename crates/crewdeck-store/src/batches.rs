@@ -200,6 +200,16 @@ impl Reader {
         open_batches(&self.conn, project_id)
     }
 
+    pub fn tasks_ever_batched(&self, project_id: ProjectId, base: &str) -> Result<Vec<BatchTask>> {
+        collect(
+            &self.conn,
+            "SELECT task_id, branch, head, left_out FROM merge_batch_tasks
+             WHERE batch_id IN (SELECT id FROM merge_batches WHERE project_id = ?1 AND base = ?2)",
+            params![project_id.to_string(), base],
+            batch_task_row,
+        )
+    }
+
     pub fn merge_batch_on_card(&self, card_id: CardId) -> Result<Option<MergeBatch>> {
         batch_on_card(&self.conn, card_id)
     }
