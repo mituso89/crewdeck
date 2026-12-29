@@ -1,0 +1,709 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crewdeck_acp::AcpRuntime;
+use crewdeck_assistant::Assistant;
+use crewdeck_crew::CrewSupervisor;
+use crewdeck_store::BatchState;
+use crewdeck_types::{Card, CardShape, CareLevel, FinishMode, TaskEventKind, TaskId, TaskState};
+use serde_json::{Value, json};
+
+use crate::batch::{
+    Finished, Shelf, add_check, batch_refs, batch_state, commit, is_open, settle, settle_results,
+    wait_for_prompt,
+};
+use crate::finish::{answer, answer_with_note, cards, run_git, task, wait_until};
+use crate::review::{install_crew_script, reviewer_turn};
+use crate::support::{
+    FakeGh, git_output, immediate_turn, received_prompts, run_with_three_quarters_of_the_stack,
+};
+
+const NO_SHARED_CARD: &str = "No shared card for pull requests into main";
+
+struct Requests {
+    shelf: Shelf,
+    gh: FakeGh,
+}
+
+struct Running {
+    requests: Requests,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
+}
+
+impl Requests {
+    async fn new(care: CareLevel) -> Self {
+        let mut shelf = Shelf::new(care).await;
+        let gh = FakeGh::install(shelf.fixture.dir.path(), &shelf.repo);
+        gh.set("squashesOnRemote", Value::from(true));
+        shelf.fixture.gh_search_path = Some(gh.search_path.clone());
+        shelf
+            .fixture
+            .store
+            .writer()
+            .set_project_finish_mode(shelf.fixture.project.id, FinishMode::PullRequest)
+            .await
+            .expect("finish mode");
+        Self { shelf, gh }
+    }
+
+    async fn pair() -> (Self, Finished, Finished) {
+        let requests = Self::new(CareLevel::Quick).await;
+        let one = requests.shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = requests.shelf.finished("Add two", "two.txt", "two\n").await;
+        (requests, one, two)
+    }
+
+    fn origin(&self) -> PathBuf {
+        self.shelf.fixture.dir.path().join("origin.git")
+    }
+
+    fn target(&self) -> String {
+        git_output(&self.origin(), &["rev-parse", "refs/heads/main"])
+    }
+
+    fn files_on_target(&self) -> String {
+        git_output(
+            &self.origin(),
+            &["ls-tree", "--name-only", "refs/heads/main"],
+        )
+    }
+
+    fn squashed_since(&self, base: &str) -> String {
+        git_output(
+            &self.origin(),
+            &["log", "--reverse", "--format=%s", &format!("{base}..main")],
+        )
+    }
+
+    fn notes(&self, title: &str) -> Vec<Card> {
+        self.shelf
+            .fixture
+            .tasks()
+            .iter()
+            .flat_map(|task| cards(&self.shelf.fixture, task.id))
+            .filter(|card| card.shape == CardShape::Note && card.title == title)
+            .collect()
+    }
+
+    async fn wait_for_note(&self, title: &str) -> Card {
+        wait_until(|| !self.notes(title).is_empty(), title).await;
+        self.notes(title).remove(0)
+    }
+
+    fn own_card(&self, id: TaskId) -> Option<Card> {
+        cards(&self.shelf.fixture, id)
+            .into_iter()
+            .find(|card| card.together.is_empty() && is_open(card))
+    }
+
+    fn state_of(&self, id: TaskId) -> TaskState {
+        task(&self.shelf.fixture, id).state
+    }
+
+    async fn start(self) -> Running {
+        let (assistant, crew) = self.shelf.fixture.start().await;
+        Running {
+            requests: self,
+            assistant,
+            crew,
+        }
+    }
+
+    async fn settled(self, tasks: &[&Finished], more: &[Value]) -> Running {
+        let mut turns = vec![settle("done", tasks)];
+        turns.extend_from_slice(more);
+        self.shelf.script(&turns);
+        let running = self.start().await;
+        running.shelf().fixture.post_user("settle them").await;
+        wait_until(
+            || settle_results(&running.shelf().fixture).len() == tasks.len(),
+            "the settles",
+        )
+        .await;
+        running
+    }
+}
+
+impl Running {
+    fn shelf(&self) -> &Shelf {
+        &self.requests.shelf
+    }
+
+    async fn stop(self) {
+        self.requests
+            .shelf
+            .fixture
+            .stop(self.assistant, self.crew)
+            .await;
+    }
+
+    async fn quit(self) -> Requests {
+        self.assistant
+            .finish(std::future::ready(()))
+            .await
+            .expect("assistant stop");
+        self.crew.shutdown().await;
+        self.requests
+    }
+}
+
+fn push_foreign_work(requests: &Requests) {
+    let dir = requests.shelf.fixture.dir.path();
+    run_git(dir, &["clone", "-q", "-b", "main", "origin.git", "other"]);
+    let other = dir.join("other");
+    for (name, value) in [("name", "Other"), ("email", "other@example.invalid")] {
+        run_git(&other, &["config", &format!("user.{name}"), value]);
+    }
+    commit(&other, "foreign.txt", "foreign\n", "foreign work");
+    run_git(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn strict_ruleset() -> Value {
+    json!({"baseRef": {
+        "branchProtectionRule": null,
+        "refUpdateRule": null,
+        "rules": {"nodes": [
+            {"parameters": null},
+            {"parameters": {}},
+            {"parameters": {"strictRequiredStatusChecksPolicy": true}}
+        ]}
+    }})
+}
+
+fn hidden_protection() -> Value {
+    json!({"baseRef": {
+        "branchProtectionRule": null,
+        "refUpdateRule": {"requiredStatusCheckContexts": ["test"]},
+        "rules": {"nodes": []}
+    }})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_press_merges_the_pull_requests_one_after_another() {
+    let requests = Requests::new(CareLevel::Quick).await;
+    let shelf = &requests.shelf;
+    let one = shelf.finished("Add one", "shared.txt", "one\n").await;
+    let clash = shelf.finished("Add <clash>", "shared.txt", "clash\n").await;
+    let two = shelf.finished("Add two", "two.txt", "two\n").await;
+    let three = shelf.finished("Add three", "three.txt", "three\n").await;
+    requests.gh.set("undecidedViewsAfterMerge", Value::from(5));
+    let base = requests.target();
+    let running = requests.settled(&[&one, &clash, &two, &three], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+
+    assert_eq!(card.title, "Merge these 3 pull requests?");
+    assert_eq!(card.together, [one.id, two.id, three.id]);
+    let CardShape::Decision { options, .. } = &card.shape else {
+        panic!("a decision card");
+    };
+    assert_eq!(options.len(), 1);
+    assert_eq!(
+        (options[0].id.as_str(), options[0].label.as_str()),
+        ("merge", "Merge 3 pull requests")
+    );
+    for text in [
+        "Add one · pull request #1",
+        "Add three · pull request #4",
+        &one.head[..12],
+        &two.head[..12],
+        &base[..12],
+        "Add &lt;clash&gt;: its changes conflict with the tasks above in shared.txt",
+        "crewdeck stops at the first pull request that cannot be merged",
+    ] {
+        assert!(card.body_html.contains(text), "{text}: {}", card.body_html);
+    }
+    assert_eq!(requests.gh.commands("merge"), 0);
+    let combined = shelf
+        .fixture
+        .read(|reader| reader.merge_batch_on_card(card.id))
+        .expect("batch")
+        .change
+        .head;
+    let combined_tree = git_output(&shelf.repo, &["rev-parse", &format!("{combined}^{{tree}}")]);
+
+    requests.gh.set("baseMovingAnswers", Value::from(1));
+    answer(&shelf.fixture, &card, "merge").await;
+    shelf.wait_for_done(&[&one, &two, &three]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+
+    assert_eq!(
+        requests.squashed_since(&base),
+        "Add one\nAdd two\nAdd three"
+    );
+    assert_eq!(
+        git_output(&requests.origin(), &["rev-parse", "main^{tree}"]),
+        combined_tree
+    );
+    assert_eq!(requests.gh.commands("merge"), 4, "one was asked for again");
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Landed);
+    assert_eq!(batch_refs(shelf), "");
+    assert_eq!(shelf.main(), base, "the own checkout is unchanged");
+    assert_eq!(requests.state_of(clash.id), TaskState::Waiting);
+    assert!(requests.own_card(clash.id).is_some());
+    assert!(!two.worktree.exists());
+    assert!(requests.notes("main has other changes too").is_empty());
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_refusal_stops_the_rest_and_a_note_counts_what_merged() {
+    let (requests, one, two) = Requests::pair().await;
+    let three = requests
+        .shelf
+        .finished("Add three", "three.txt", "three\n")
+        .await;
+    requests.gh.set("refusedMerges", json!([2]));
+    let base = requests.target();
+    let running = requests.settled(&[&one, &two, &three], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    answer(&shelf.fixture, &card, "merge").await;
+    let note = requests.wait_for_note("1 of 3 pull requests merged").await;
+    for text in [
+        format!("Merged: {}.", one.key),
+        format!("{}: GitHub refused the merge", two.key),
+        format!("Not tried after that: {}.", three.key),
+    ] {
+        assert!(note.body_html.contains(&text), "{text}: {}", note.body_html);
+    }
+    assert_eq!(note.task_id, two.id);
+    let told = wait_for_prompt(&shelf.fixture, "crewdeck merged 1 of 3 pull requests").await;
+    assert!(told.contains(&format!("Reason: {}: ", two.key)), "{told}");
+
+    assert_eq!(requests.squashed_since(&base), "Add one");
+    assert_eq!(requests.state_of(one.id), TaskState::Done);
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Refused);
+    let next = shelf.wait_for_batch_card().await;
+    assert_eq!(next.together, [two.id, three.id]);
+    for left in [&two, &three] {
+        let own = requests.own_card(left.id).expect("own card");
+        assert!(own.offers("merge"), "{own:?}");
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_moved_before_the_press_merges_nothing() {
+    let (requests, one, two) = Requests::pair().await;
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    push_foreign_work(requests);
+    answer(&shelf.fixture, &card, "merge").await;
+    let note = requests.wait_for_note("0 of 2 pull requests merged").await;
+    assert!(
+        note.body_html.contains("Nothing was merged.")
+            && note
+                .body_html
+                .contains("main on GitHub moved after the card was shown"),
+        "{}",
+        note.body_html
+    );
+    assert_eq!(requests.gh.commands("merge"), 0);
+    let next = shelf.wait_for_batch_card().await;
+    assert_ne!(next.id, card.id);
+    answer(&shelf.fixture, &next, "merge").await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    assert_eq!(
+        requests.files_on_target(),
+        "README.md\nforeign.txt\none.txt\ntwo.txt"
+    );
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_change_between_two_merges_is_named_at_the_end() {
+    let (requests, one, two) = Requests::pair().await;
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    requests
+        .gh
+        .set("foreignChangeAfterMerge", Value::from(true));
+    answer(&shelf.fixture, &card, "merge").await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    let note = requests.wait_for_note("main has other changes too").await;
+    assert!(
+        note.body_html.contains(&format!(
+            "All 2 pull requests are merged: {} and {}.",
+            one.key, two.key
+        )),
+        "{}",
+        note.body_html
+    );
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Landed);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn required_checks_run_on_the_combined_commit_and_a_foreign_change_ends_their_word() {
+    let (requests, one, two) = Requests::pair().await;
+    add_check(&requests.shelf, "git --version").await;
+    let again = settle("done", &[&one, &two]);
+    let running = requests
+        .settled(&[&one, &two], &[again.clone(), again])
+        .await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    assert!(
+        card.body_html
+            .contains("<code>git --version</code> passed in "),
+        "{}",
+        card.body_html
+    );
+    requests
+        .gh
+        .set("foreignChangeAfterMerge", Value::from(true));
+    answer(&shelf.fixture, &card, "merge").await;
+    let note = requests.wait_for_note("1 of 2 pull requests merged").await;
+    assert!(
+        note.body_html
+            .contains("the required checks of the combined commit no longer count"),
+        "{}",
+        note.body_html
+    );
+    assert_eq!(requests.gh.commands("merge"), 1);
+    assert_eq!(requests.state_of(two.id), TaskState::Waiting);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn required_checks_let_every_pull_request_of_the_card_merge() {
+    let (requests, one, two) = Requests::pair().await;
+    add_check(&requests.shelf, "git --version").await;
+    let again = settle("done", &[&one, &two]);
+    let base = requests.target();
+    let running = requests
+        .settled(&[&one, &two], &[again.clone(), again])
+        .await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    answer(&shelf.fixture, &card, "merge").await;
+    shelf.wait_for_done(&[&one, &two]).await;
+    assert_eq!(requests.squashed_since(&base), "Add one\nAdd two");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pull_requests_that_do_not_pass_together_offer_no_merge() {
+    let (requests, one, two) = Requests::pair().await;
+    std::fs::write(requests.shelf.repo.join(".git/info/exclude"), "check.sh\n").expect("exclude");
+    let script = requests.shelf.fixture.dir.path().join("not-both.js");
+    std::fs::write(
+        &script,
+        "const fs = require('fs'); process.exit(fs.existsSync('one.txt') && fs.existsSync('two.txt') ? 1 : 0);",
+    )
+    .expect("script");
+    add_check(
+        &requests.shelf,
+        &format!("node '{}'", script.display().to_string().replace('\\', "/")),
+    )
+    .await;
+    let again = settle("done", &[&one, &two]);
+    let running = requests
+        .settled(&[&one, &two], &[again.clone(), again])
+        .await;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    assert_eq!(card.title, "These 2 tasks do not pass together");
+    assert!(card.offers("check-again") && !card.offers("merge"));
+    assert!(
+        card.body_html.contains("so they cannot merge together"),
+        "{}",
+        card.body_html
+    );
+    for done in [&one, &two] {
+        assert!(
+            running
+                .requests
+                .own_card(done.id)
+                .is_some_and(|card| card.offers("merge"))
+        );
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repository_that_wants_current_branches_gets_no_shared_card_and_says_why_once() {
+    for (rules, reason) in [
+        (
+            strict_ruleset(),
+            "only when its branch is up to date with main",
+        ),
+        (hidden_protection(), "GitHub does not show your account"),
+    ] {
+        let (mut requests, one, two) = Requests::pair().await;
+        requests.gh.set("rules", rules);
+        requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+        let running = requests.settled(&[&one, &two], &[]).await;
+        let requests = &running.requests;
+        let note = requests.wait_for_note(NO_SHARED_CARD).await;
+        assert!(note.body_html.contains(reason), "{}", note.body_html);
+        let looked = requests.gh.commands("view");
+        wait_until(
+            || requests.gh.commands("view") > looked + 6,
+            "some more looks at the pull requests",
+        )
+        .await;
+        assert_eq!(requests.notes(NO_SHARED_CARD).len(), 1);
+        assert!(running.shelf().batch_cards().is_empty());
+        for done in [&one, &two] {
+            assert!(
+                requests
+                    .own_card(done.id)
+                    .is_some_and(|card| card.offers("merge"))
+            );
+        }
+        running.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_branch_that_may_merge_proves_that_branches_may_be_old() {
+    let (requests, one, two) = Requests::pair().await;
+    requests.gh.set("rules", hidden_protection());
+    push_foreign_work(&requests);
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let card = running.shelf().wait_for_batch_card().await;
+    assert!(card.offers("merge"));
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_between_two_merges_waits_for_no_more_and_the_next_start_goes_on() {
+    let (requests, one, two) = Requests::pair().await;
+    let base = requests.target();
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let card = running.shelf().wait_for_batch_card().await;
+    running
+        .requests
+        .gh
+        .set("mergeMode", Value::from("mergesThenHangs"));
+    running.requests.gh.set("hangSeconds", Value::from(2));
+    answer(&running.shelf().fixture, &card, "merge").await;
+    wait_until(
+        || running.requests.squashed_since(&base) == "Add one",
+        "the first merge",
+    )
+    .await;
+    let requests = running.quit().await;
+    assert_eq!(requests.squashed_since(&base), "Add one");
+    assert_eq!(requests.state_of(one.id), TaskState::Done);
+    assert_eq!(requests.state_of(two.id), TaskState::Waiting);
+    requests.gh.set("mergeMode", Value::from("merges"));
+    requests.shelf.script(&[]);
+    let running = requests.start().await;
+    let shelf = running.shelf();
+    shelf.wait_for_done(&[&one, &two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(
+        running.requests.squashed_since(&base),
+        "Add one\nAdd two",
+        "each is merged once"
+    );
+    assert_eq!(running.requests.gh.commands("merge"), 2);
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Landed);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merge_whose_answer_is_lost_stops_the_rest_and_is_not_sent_again() {
+    let (requests, one, two) = Requests::pair().await;
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    requests.gh.set("mergeMode", Value::from("answerIsLost"));
+    answer(&shelf.fixture, &card, "merge").await;
+    let note = requests.wait_for_note("0 of 2 pull requests merged").await;
+    assert!(
+        note.body_html.contains("will not send the merge again"),
+        "{}",
+        note.body_html
+    );
+    assert_eq!(requests.gh.commands("merge"), 1);
+    assert!(
+        requests
+            .own_card(two.id)
+            .is_some_and(|card| card.offers("merge"))
+    );
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_discarded_on_its_own_card_first_is_never_merged() {
+    let (requests, one, two) = Requests::pair().await;
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    let own = running.requests.own_card(two.id).expect("own card");
+    let store = &shelf.fixture.store;
+    store
+        .writer()
+        .answer_decision(own.id, "discard", None)
+        .await
+        .expect("discard");
+    let pressed = store.writer().answer_decision(card.id, "merge", None).await;
+    shelf.wait_for_done(&[&two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+    assert_eq!(running.requests.gh.commands("merge"), 0);
+    if pressed.is_ok() {
+        assert_eq!(
+            running.requests.notes("0 of 2 pull requests merged").len(),
+            1
+        );
+    }
+    assert_eq!(running.requests.state_of(one.id), TaskState::Waiting);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_on_the_shared_card_reaches_the_assistant_with_every_merged_task() {
+    let (requests, one, two) = Requests::pair().await;
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    answer_with_note(
+        &shelf.fixture,
+        &card,
+        "merge",
+        Some("then start the next one"),
+    )
+    .await;
+    let told = wait_for_prompt(&shelf.fixture, "crewdeck merged all their pull requests").await;
+    assert!(told.contains("then start the next one"), "{told}");
+    for done in [&one, &two] {
+        assert!(told.contains(&format!("- {} ", done.key)), "{told}");
+    }
+    running.stop().await;
+}
+
+#[test]
+fn default_care_reviews_the_combined_pull_requests_first() {
+    run_with_three_quarters_of_the_stack(async {
+        let requests = Requests::new(CareLevel::Default).await;
+        let one = requests.shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = requests.shelf.finished("Add two", "two.txt", "two\n").await;
+        install_crew_script(
+            &requests.shelf.fixture,
+            &json!([immediate_turn()]),
+            "sonnet",
+            &json!([reviewer_turn("looksGood", "they fit", &json!([]))]),
+            &["swe-2-1-medium", "sonnet"],
+        );
+        requests.shelf.script(&[settle("done", &[&one, &two])]);
+        let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
+        requests.shelf.fixture.post_user("settle them").await;
+        let card = requests.shelf.wait_for_batch_card().await;
+        assert!(
+            card.body_html
+                .starts_with("<p>Review: looks good · sonnet on Devin"),
+            "{}",
+            card.body_html
+        );
+        let told = wait_for_prompt(
+            &requests.shelf.fixture,
+            "joined into one commit, not at the task named above",
+        )
+        .await;
+        assert!(told.contains("offers to merge them together"), "{told}");
+        assert!(
+            received_prompts(&crate::support::read_log_lines(
+                &requests.shelf.fixture.crew_log
+            ))
+            .iter()
+            .any(|prompt| prompt.contains("2 finished tasks of one project"))
+        );
+        answer(&requests.shelf.fixture, &card, "merge").await;
+        requests.shelf.wait_for_done(&[&one, &two]).await;
+        requests.shelf.fixture.wait_for_assistant_empty().await;
+        requests.shelf.fixture.stop(assistant, crew).await;
+    });
+}
+
+#[test]
+fn looking_again_never_starts_a_second_review_by_itself() {
+    run_with_three_quarters_of_the_stack(async {
+        let mut requests = Requests::new(CareLevel::Default).await;
+        let one = requests.shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = requests.shelf.finished("Add two", "two.txt", "two\n").await;
+        requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+        install_crew_script(
+            &requests.shelf.fixture,
+            &json!([immediate_turn()]),
+            "sonnet",
+            &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
+            &["swe-2-1-medium", "sonnet"],
+        );
+        requests.shelf.script(&[settle("done", &[&one, &two])]);
+        let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
+        requests.shelf.fixture.post_user("settle them").await;
+        let asked = || {
+            let events = requests
+                .shelf
+                .fixture
+                .read(|reader| reader.events(one.id).map(Some))
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            events
+                .iter()
+                .filter(|event| matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
+                .count()
+        };
+        wait_until(|| asked() > 0, "the combined review").await;
+        requests.shelf.fixture.wait_for_assistant_empty().await;
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let settled = asked();
+        let looked = requests.gh.commands("view");
+        wait_until(
+            || requests.gh.commands("view") > looked + 20,
+            "many more looks at the pull requests",
+        )
+        .await;
+        assert_eq!(asked(), settled);
+        assert!(requests.shelf.batch_cards().is_empty());
+        requests.shelf.fixture.stop(assistant, crew).await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pull_request_that_goes_to_another_target_leaves_the_shared_card() {
+    let (mut requests, one, two) = Requests::pair().await;
+    let three = requests
+        .shelf
+        .finished("Add three", "three.txt", "three\n")
+        .await;
+    requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+    run_git(&requests.origin(), &["branch", "release", "main"]);
+    let running = requests.settled(&[&one, &two, &three], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    assert_eq!(card.together, [one.id, two.id, three.id]);
+
+    requests.gh.set_pr("baseRefName", Value::from("release"));
+    wait_until(
+        || {
+            shelf
+                .batch_cards()
+                .iter()
+                .any(|card| is_open(card) && card.together == [two.id, three.id])
+        },
+        "a card for the pull requests that still share a target",
+    )
+    .await;
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Replaced);
+    let own = requests.own_card(one.id).expect("own card");
+    assert!(own.body_html.contains("release"), "{}", own.body_html);
+    assert_eq!(requests.gh.commands("merge"), 0);
+    running.stop().await;
+}

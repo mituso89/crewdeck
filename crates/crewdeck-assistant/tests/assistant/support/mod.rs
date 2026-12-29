@@ -600,15 +600,21 @@ impl FakeGh {
             .count()
     }
 
+    fn save(&self, state: &Value) {
+        let next = self.state.with_extension("next");
+        std::fs::write(&next, state.to_string()).expect("next gh state");
+        std::fs::rename(next, &self.state).expect("gh state");
+    }
+
     pub fn set(&self, field: &str, value: Value) {
         let mut state = self.state();
         state[field] = value;
-        std::fs::write(&self.state, state.to_string()).expect("gh state");
+        self.save(&state);
     }
 
     pub fn set_pr(&self, field: &str, value: Value) {
         let mut state = self.state();
         state["prs"][0][field] = value;
-        std::fs::write(&self.state, state.to_string()).expect("gh state");
+        self.save(&state);
     }
 }

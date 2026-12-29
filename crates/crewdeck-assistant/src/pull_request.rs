@@ -1,5 +1,10 @@
+mod batch;
+
+pub(crate) use batch::{BatchPress, Look};
+
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, error_chain};
@@ -10,10 +15,11 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, Keys, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, unsettled_move,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, Keys, ProjectId, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState, unsettled_move,
 };
-use tokio::sync::{Mutex, MutexGuard, watch};
+use tokio::sync::{Mutex, MutexGuard};
+use uuid::Uuid;
 
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::finish::{
@@ -23,7 +29,6 @@ use crate::finish::{
 };
 use crate::on_heap;
 use crate::prompt::ENDED_GUIDANCE;
-use crate::seat::{Stop, stop_requested};
 
 pub(crate) enum PreparePullRequest {
     NotUsed,
@@ -74,6 +79,7 @@ pub(crate) struct PullRequestFinish<C: AgentRuntime> {
     gh_search_path: Option<OsString>,
     keys: Keys,
     turn: Mutex<()>,
+    carried: StdMutex<HashSet<Uuid>>,
 }
 
 impl<C> PullRequestFinish<C>
@@ -92,6 +98,7 @@ where
             gh_search_path,
             keys,
             turn: Mutex::new(()),
+            carried: StdMutex::default(),
         }
     }
 }
@@ -285,25 +292,18 @@ where
         on_heap(|| self.carry_out(&forge, card_id)).await
     }
 
-    pub(crate) async fn watch(&self, every: std::time::Duration, mut stop: watch::Receiver<Stop>) {
-        let mut ticks = tokio::time::interval(every);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                () = stop_requested(&mut stop) => return,
-                _ = ticks.tick() => {}
-            }
-            tokio::select! {
-                () = stop_requested(&mut stop) => return,
-                () = self.refresh_open_cards() => {}
-            }
-        }
-    }
-
-    async fn refresh_open_cards(&self) {
+    pub(crate) async fn refresh_open_cards(&self) -> BTreeSet<ProjectId> {
         let waiting = read_store(&self.store, |reader| {
             let mut waiting = Vec::new();
+            let mut projects = BTreeSet::new();
             for project in reader.projects()? {
+                if reader
+                    .open_merge_batches(project.id)?
+                    .iter()
+                    .any(|batch| batch.finish_mode == FinishMode::PullRequest)
+                {
+                    projects.insert(project.id);
+                }
                 for task in reader.tasks(project.id)? {
                     if is_finished(task.state) {
                         continue;
@@ -312,21 +312,22 @@ where
                     let cards = reader.cards(task.id)?;
                     if open_merge_card(&events, &cards).is_some() {
                         waiting.push(task.id);
+                        projects.insert(project.id);
                     }
                 }
             }
-            Ok(waiting)
+            Ok((waiting, projects))
         })
         .await;
-        let waiting = match waiting {
-            Ok(waiting) => waiting,
+        let (waiting, projects) = match waiting {
+            Ok(found) => found,
             Err(error) => {
                 tracing::warn!(?error, "listing open pull request cards failed");
-                return;
+                return BTreeSet::new();
             }
         };
         if waiting.is_empty() {
-            return;
+            return projects;
         }
         let forge = self.forge().await;
         for task_id in waiting {
@@ -334,6 +335,7 @@ where
                 tracing::warn!(?error, %task_id, "refreshing a pull request card failed");
             }
         }
+        projects
     }
 
     pub(crate) async fn show_checks(&self, task_id: TaskId) -> Result<bool, AssistantToolError> {
@@ -455,6 +457,8 @@ where
             }),
             LocalMergeAnswer::Refused
             | LocalMergeAnswer::NotLocal
+            | LocalMergeAnswer::Requests(_)
+            | LocalMergeAnswer::RequestsPaused
             | LocalMergeAnswer::CheckedAgain { .. } => {
                 let state = local.state(task_id).await?;
                 let reason = local_refusal_reason(&state.events, card.id)

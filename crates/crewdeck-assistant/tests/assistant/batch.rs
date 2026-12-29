@@ -24,20 +24,20 @@ use crate::support::{
 const BUILDER: &str = "swe-2-1-medium";
 const LATE_DISCARD_PROMPT: &str = "crewdeck did not carry that answer out";
 
-struct Finished {
-    id: TaskId,
-    key: String,
-    head: String,
-    worktree: PathBuf,
+pub(crate) struct Finished {
+    pub(crate) id: TaskId,
+    pub(crate) key: String,
+    pub(crate) head: String,
+    pub(crate) worktree: PathBuf,
 }
 
-struct Shelf {
-    fixture: Fixture,
-    repo: PathBuf,
+pub(crate) struct Shelf {
+    pub(crate) fixture: Fixture,
+    pub(crate) repo: PathBuf,
 }
 
 impl Shelf {
-    async fn new(care: CareLevel) -> Self {
+    pub(crate) async fn new(care: CareLevel) -> Self {
         let fixture = Fixture::new(&json!([]), &json!([immediate_turn()])).await;
         fixture
             .store
@@ -49,19 +49,25 @@ impl Shelf {
         Self { fixture, repo }
     }
 
-    fn git(&self) -> Git {
+    pub(crate) fn git(&self) -> Git {
         Git::new(&self.repo, self.fixture.dir.path().join("worktrees"))
     }
 
-    fn main(&self) -> String {
+    pub(crate) fn main(&self) -> String {
         git_output(&self.repo, &["rev-parse", "refs/heads/main"])
     }
 
-    async fn finished(&self, title: &str, file: &str, content: &str) -> Finished {
+    pub(crate) async fn finished(&self, title: &str, file: &str, content: &str) -> Finished {
         self.finished_with(title, file, content, BUILDER).await
     }
 
-    async fn finished_with(&self, title: &str, file: &str, content: &str, model: &str) -> Finished {
+    pub(crate) async fn finished_with(
+        &self,
+        title: &str,
+        file: &str,
+        content: &str,
+        model: &str,
+    ) -> Finished {
         let project = &self.fixture.project;
         let writer = self.fixture.store.writer();
         let task = writer
@@ -86,7 +92,7 @@ impl Shelf {
         done
     }
 
-    async fn review(&self, done: &Finished, builder: &str) {
+    pub(crate) async fn review(&self, done: &Finished, builder: &str) {
         let head = git_output(&done.worktree, &["rev-parse", "HEAD"]);
         let request = ReviewRequest {
             head,
@@ -112,7 +118,7 @@ impl Shelf {
         }
     }
 
-    async fn closed_session(
+    pub(crate) async fn closed_session(
         &self,
         task_id: TaskId,
         role: SessionRole,
@@ -158,15 +164,15 @@ impl Shelf {
             .expect("close session");
     }
 
-    fn signal(&self, name: &str) -> PathBuf {
+    pub(crate) fn signal(&self, name: &str) -> PathBuf {
         self.fixture.dir.path().join(name)
     }
 
-    fn give_signal(&self, name: &str) {
+    pub(crate) fn give_signal(&self, name: &str) {
         std::fs::write(self.signal(name), "").expect("signal");
     }
 
-    fn script(&self, turns: &[Value]) {
+    pub(crate) fn script(&self, turns: &[Value]) {
         let mut turns = turns.to_vec();
         turns.extend((0..12).map(|_| immediate_turn()));
         self.fixture
@@ -176,7 +182,7 @@ impl Shelf {
             ));
     }
 
-    fn batch_cards(&self) -> Vec<Card> {
+    pub(crate) fn batch_cards(&self) -> Vec<Card> {
         let mut found = self
             .fixture
             .tasks()
@@ -188,11 +194,11 @@ impl Shelf {
         found
     }
 
-    fn open_batch_card(&self) -> Option<Card> {
+    pub(crate) fn open_batch_card(&self) -> Option<Card> {
         self.batch_cards().into_iter().find(is_open)
     }
 
-    async fn wait_for_batch_card(&self) -> Card {
+    pub(crate) async fn wait_for_batch_card(&self) -> Card {
         wait_until(
             || self.open_batch_card().is_some(),
             "the card that lands tasks together",
@@ -201,14 +207,14 @@ impl Shelf {
         self.open_batch_card().expect("open batch card")
     }
 
-    fn single_card(&self, id: TaskId) -> Card {
+    pub(crate) fn single_card(&self, id: TaskId) -> Card {
         cards(&self.fixture, id)
             .into_iter()
             .rfind(|card| card.purpose == CardPurpose::Merge && card.together.is_empty())
             .expect("single merge card")
     }
 
-    async fn wait_for_done(&self, tasks: &[&Finished]) {
+    pub(crate) async fn wait_for_done(&self, tasks: &[&Finished]) {
         wait_until(
             || {
                 tasks
@@ -220,7 +226,7 @@ impl Shelf {
         .await;
     }
 
-    async fn wait_for_note(&self, id: TaskId, title: &str) -> Card {
+    pub(crate) async fn wait_for_note(&self, id: TaskId, title: &str) -> Card {
         let found = || {
             cards(&self.fixture, id)
                 .into_iter()
@@ -231,7 +237,7 @@ impl Shelf {
     }
 }
 
-fn is_open(card: &Card) -> bool {
+pub(crate) fn is_open(card: &Card) -> bool {
     matches!(
         card.shape,
         CardShape::Decision {
@@ -242,14 +248,14 @@ fn is_open(card: &Card) -> bool {
     )
 }
 
-fn commit(dir: &std::path::Path, file: &str, content: &str, message: &str) -> String {
+pub(crate) fn commit(dir: &std::path::Path, file: &str, content: &str, message: &str) -> String {
     std::fs::write(dir.join(file), content).expect("write");
     run_git(dir, &["add", "--", file]);
     run_git(dir, &["commit", "-q", "-m", message]);
     git_output(dir, &["rev-parse", "HEAD"])
 }
 
-fn settle(outcome: &str, tasks: &[&Finished]) -> Value {
+pub(crate) fn settle(outcome: &str, tasks: &[&Finished]) -> Value {
     let steps = tasks
         .iter()
         .map(|done| {
@@ -291,7 +297,7 @@ fn refused_actions(fixture: &Fixture, card_id: CardId, id: TaskId) -> Vec<LocalM
         .collect()
 }
 
-async fn wait_for_prompt(fixture: &Fixture, text: &'static str) -> String {
+pub(crate) async fn wait_for_prompt(fixture: &Fixture, text: &'static str) -> String {
     let lines = fixture
         .wait_for_assistant_log(move |lines| {
             received_prompts(lines)
@@ -305,7 +311,7 @@ async fn wait_for_prompt(fixture: &Fixture, text: &'static str) -> String {
         .expect("prompt")
 }
 
-fn settle_results(fixture: &Fixture) -> Vec<Value> {
+pub(crate) fn settle_results(fixture: &Fixture) -> Vec<Value> {
     mcp_results(
         &crate::support::read_log_lines(&fixture.assistant_log),
         "settle_task",
@@ -325,14 +331,14 @@ fn merged_with(fixture: &Fixture, id: TaskId) -> Vec<(CardId, String)> {
         .collect()
 }
 
-fn batch_state(fixture: &Fixture, card: &Card) -> BatchState {
+pub(crate) fn batch_state(fixture: &Fixture, card: &Card) -> BatchState {
     fixture
         .read(|reader| reader.merge_batch_on_card(card.id))
         .expect("batch")
         .state
 }
 
-fn batch_refs(shelf: &Shelf) -> String {
+pub(crate) fn batch_refs(shelf: &Shelf) -> String {
     git_output(
         &shelf.repo,
         &[
@@ -865,7 +871,7 @@ async fn a_note_on_the_shared_card_reaches_the_assistant_with_every_landed_task(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_project_that_finishes_with_pull_requests_gets_no_shared_card() {
+async fn a_project_that_changes_to_pull_requests_loses_the_card_that_lands() {
     let (shelf, one, two) = quick_pair().await;
     shelf.script(&[settle("done", &[&one, &two]), settle("done", &[&one])]);
     let (assistant, crew) = shelf.fixture.start().await;
@@ -971,7 +977,7 @@ async fn a_shared_land_after_the_first_task_was_discarded_is_refused_with_its_re
     )
     .await;
     assert!(
-        told.contains("Reason: the tasks that can land together, or their target branch, changed"),
+        told.contains("Reason: the tasks that can go together, or their target branch, changed"),
         "{told}"
     );
     shelf.fixture.wait_for_assistant_empty().await;
@@ -1363,7 +1369,7 @@ async fn a_commit_made_after_a_failed_clean_up_gets_a_new_card_and_is_never_lost
 
 const FAILS_ON_A_JOINED_COMMIT: &str = "git revert --no-commit HEAD";
 
-async fn add_check(shelf: &Shelf, command: &str) {
+pub(crate) async fn add_check(shelf: &Shelf, command: &str) {
     shelf
         .fixture
         .store

@@ -17,6 +17,7 @@ mod finish;
 #[path = "../../../crewdeck-forge/tests/support/gitlab.rs"]
 mod gitlab;
 mod merge_request;
+mod merge_together;
 mod pull_request;
 mod recovery;
 mod review;

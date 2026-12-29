@@ -1,13 +1,13 @@
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardId, CardPurpose, CardShape, LocalMergeAction, Task,
+    CHECK_AGAIN_OPTION, Card, CardId, CardPurpose, CardShape, FinishMode, LocalMergeAction, Task,
     TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
 
 use super::{
-    CardDraft, Writer, check_required, expire_decision_in_tx, insert_card, moving, required,
-    validate_card_shape,
+    AnswerFrom, CardDraft, Writer, answer_decision_in_tx, check_required, expire_decision_in_tx,
+    insert_card, moving, required, validate_card_shape,
 };
 use crate::batches::{self, BatchState, BatchTask, MergeBatch, NewMergeBatch};
 use crate::queries::{self, CardOrigin};
@@ -18,6 +18,13 @@ pub const LANDED_TOGETHER_REASON: &str =
 
 const CHECKED_AGAIN_REASON: &str = "the required checks ran again";
 const MOVED_AWAY_REASON: &str = "a task on this card moved to another computer";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosingNote {
+    pub task_id: TaskId,
+    pub title: String,
+    pub body_html: String,
+}
 
 impl Writer {
     pub async fn open_merge_batch(
@@ -194,6 +201,86 @@ impl Writer {
         .await
     }
 
+    pub async fn answer_card_in_batch(
+        &self,
+        id: Uuid,
+        card_id: CardId,
+        option_id: &'static str,
+    ) -> Result<Card> {
+        self.write_batch(move |tx, now| {
+            let batch = require_batch(tx, id)?;
+            let card = queries::card(tx, card_id)?.ok_or_else(|| Error::NotFound {
+                kind: "card",
+                id: card_id.to_string(),
+            })?;
+            if batch.state != BatchState::Open
+                || !waits_to_land(tx, &batch)?
+                || !batch.joins(card.task_id)
+            {
+                return Err(Error::Invalid(format!(
+                    "the shared card does not answer card {card_id}"
+                )));
+            }
+            answer_decision_in_tx(
+                tx,
+                card_id,
+                option_id.to_owned(),
+                AnswerFrom::SharedCard,
+                None,
+                now,
+            )
+        })
+        .await
+    }
+
+    pub async fn end_pull_request_batch(
+        &self,
+        id: Uuid,
+        all_merged: bool,
+        note: Option<ClosingNote>,
+    ) -> Result<()> {
+        self.write_batch(move |tx, now| {
+            let batch = require_batch(tx, id)?;
+            if batch.finish_mode != FinishMode::PullRequest {
+                return Err(Error::Invalid(format!(
+                    "merge batch {id} does not merge pull requests"
+                )));
+            }
+            if batch.state != BatchState::Open {
+                return Ok(());
+            }
+            let ended = if all_merged {
+                BatchState::Landed
+            } else {
+                BatchState::Refused
+            };
+            set_state(tx, id, ended)?;
+            if let Some(note) = note {
+                queries::require_task(tx, note.task_id)?;
+                let (kind, options) = validate_card_shape(&CardShape::Note)?;
+                insert_card(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id: note.task_id,
+                        title: note.title,
+                        body_html: note.body_html,
+                        shape: CardShape::Note,
+                        kind,
+                        options,
+                        posted_by: CardOrigin::App,
+                        purpose: CardPurpose::Note,
+                        remember_command: None,
+                        resume_on_resolve: false,
+                    },
+                    now,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn write_batch<T, F>(&self, op: F) -> Result<T>
     where
         T: Send + 'static,
@@ -216,7 +303,7 @@ pub(super) fn refuse_answer_while_moving(tx: &Transaction<'_>, card_id: CardId) 
     for task in batch.joined() {
         if moving::is_leaving(tx, task.task_id)? {
             return Err(Error::Invalid(
-                "a task on this card is on its way to another computer, so these tasks cannot land together now"
+                "a task on this card is on its way to another computer, so nothing can be done with these tasks together now"
                     .to_owned(),
             ));
         }
@@ -338,8 +425,8 @@ fn waits_to_land(tx: &Transaction<'_>, batch: &MergeBatch) -> Result<bool> {
             } if answer != CHECK_AGAIN_OPTION
         )
     });
-    if !answered {
-        return Ok(false);
+    if !answered || batch.finish_mode == FinishMode::PullRequest {
+        return Ok(answered);
     }
     for task in batch.joined() {
         if matches!(
@@ -369,8 +456,8 @@ fn close_in_tx(
 fn insert_in_tx(tx: &Transaction<'_>, new: &NewMergeBatch, now: i64) -> Result<MergeBatch> {
     let id = Uuid::now_v7();
     tx.execute(
-        "INSERT INTO merge_batches (id, project_id, base, base_head, head, state, created_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO merge_batches (id, project_id, base, base_head, head, state, created_at_ms, finish_mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             id.to_string(),
             new.change.project_id.to_string(),
@@ -378,7 +465,8 @@ fn insert_in_tx(tx: &Transaction<'_>, new: &NewMergeBatch, now: i64) -> Result<M
             new.change.base_head,
             new.change.head,
             BatchState::Open.as_str(),
-            now
+            now,
+            new.finish_mode.as_str()
         ],
     )?;
     for (position, task) in (0_i64..).zip(&new.tasks) {

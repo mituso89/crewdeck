@@ -20,8 +20,11 @@ use crate::backend::{
 };
 use crate::keyed_task::KeyedTask;
 use crate::on_heap;
-use crate::prompt::overtaken_guidance;
+use crate::prompt::{JointOutcome, overtaken_guidance};
 
+pub(crate) use batch::{
+    Candidate, NOT_TOGETHER_REASON, Together, answered_at, batches_of, key_of, listed, short,
+};
 pub(crate) use checks::{ChecksOutcome, FailedChecks, PassedChecks, pushed};
 
 pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
@@ -60,11 +63,13 @@ pub(crate) struct LandedCleanup {
     pub(crate) worktree_kept_for_ignored_files: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LocalMergeAnswer {
     NotLocal,
     Landed,
     LandedTogether,
+    Requests(JointOutcome),
+    RequestsPaused,
     Discarded,
     CheckedAgain { waiting: bool },
     Refused,
@@ -1432,7 +1437,10 @@ async fn branch_contains_target(git: &Git, record: &LocalMergeCard) -> crewdeck_
     }
 }
 
-fn unfinished_tasks(reader: &Reader, project_id: ProjectId) -> crewdeck_store::Result<Vec<Task>> {
+pub(crate) fn unfinished_tasks(
+    reader: &Reader,
+    project_id: ProjectId,
+) -> crewdeck_store::Result<Vec<Task>> {
     Ok(reader
         .tasks(project_id)?
         .into_iter()

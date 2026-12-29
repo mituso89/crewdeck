@@ -29,9 +29,10 @@ use crate::prompt::{
     overtaken_guidance,
 };
 use crate::pull_request::{
-    PreparePullRequest, PullRequestAnswer, PullRequestFinish, has_pull_request,
+    BatchPress, Look, PreparePullRequest, PullRequestAnswer, PullRequestFinish, has_pull_request,
 };
 use crate::review::{GateOutcome, ReviewGate};
+use crate::seat::{Stop, stop_requested};
 
 const ATTACHMENT_READ_CHARS: usize = 8_000;
 
@@ -763,6 +764,16 @@ where
                     "finishedByLocalMerge": true,
                 }));
             }
+            if let Some(task) =
+                on_heap(|| self.pull_requests.finish_answered_batch(task_id)).await?
+            {
+                let project =
+                    read_store(&self.store, move |reader| reader.project(task.project_id)).await?;
+                return Ok(json!({
+                    "task": task_json(&task, project.as_ref()),
+                    "finishedByPullRequest": true,
+                }));
+            }
         }
         let mut result = on_heap(|| self.settle_one(task_id, outcome, reason)).await;
         let news = on_heap(|| self.offer_batches(task_id)).await;
@@ -775,19 +786,36 @@ where
     }
 
     async fn offer_batches(&self, task_id: TaskId) -> Vec<String> {
-        let _turn = self.batches.lock().await;
-        let offered = async {
-            let task = read_store(&self.store, move |reader| reader.task(task_id)).await?;
-            match task {
-                Some(task) => self.local().offer_batches(task.project_id).await,
-                None => Ok(Vec::new()),
+        match read_store(&self.store, move |reader| reader.task(task_id)).await {
+            Ok(Some(task)) => self.offer_batches_of(task.project_id).await,
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(?error, %task_id, "offering finished tasks together failed");
+                Vec::new()
             }
         }
-        .await;
-        offered.unwrap_or_else(|error| {
-            tracing::warn!(?error, %task_id, "offering finished tasks together failed");
-            Vec::new()
-        })
+    }
+
+    async fn offer_batches_of(&self, project_id: ProjectId) -> Vec<String> {
+        let _turn = self.batches.lock().await;
+        let local = self.local();
+        let mut news = Vec::new();
+        for offered in [
+            on_heap(|| local.offer_batches(project_id)).await,
+            on_heap(|| {
+                self.pull_requests
+                    .offer_batches(project_id, Look::AfterNews)
+            })
+            .await,
+        ] {
+            match offered {
+                Ok(offered) => news.extend(offered),
+                Err(error) => {
+                    tracing::warn!(?error, %project_id, "offering finished tasks together failed");
+                }
+            }
+        }
+        news
     }
 
     pub(crate) async fn offer_reviewed_batch(&self, session_id: AgentSessionId, head: String) {
@@ -1051,11 +1079,11 @@ where
             }
             let local = self.local();
             let outcome = on_heap(|| local.checks_ended(task_id)).await?;
-            self.offer_batches(task_id).await;
             let state = local.state(task_id).await?;
             let on_card = has_pull_request(&state.events)
                 && !is_finished(state.task.state)
                 && on_heap(|| self.pull_requests.show_checks(task_id)).await?;
+            self.offer_batches(task_id).await;
             Ok::<_, AssistantToolError>(match outcome {
                 None | Some(ChecksOutcome::Waiting { .. }) => ChecksNews::Handled,
                 Some(ChecksOutcome::Pass(passed))
@@ -1075,7 +1103,7 @@ where
         }
     }
 
-    pub(crate) async fn run_checks(&self, stop: tokio::sync::watch::Receiver<crate::seat::Stop>) {
+    pub(crate) async fn run_checks(&self, stop: tokio::sync::watch::Receiver<Stop>) {
         let worktrees_dir = self.crew.worktrees_dir().to_path_buf();
         crate::checks::run_waiting_checks(Arc::clone(&self.store), worktrees_dir, stop).await;
     }
@@ -1179,15 +1207,47 @@ where
         &self,
         card_id: crewdeck_types::CardId,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
-        self.pull_requests.answer_card(card_id).await
+        let answer = self.pull_requests.answer_card(card_id).await?;
+        if answer != PullRequestAnswer::NotPullRequest {
+            let card = read_store(&self.store, move |reader| reader.card(card_id)).await?;
+            if let Some(card) = card {
+                on_heap(|| self.offer_batches(card.task_id)).await;
+            }
+        }
+        Ok(answer)
     }
 
     pub(crate) async fn watch_pull_requests(
         &self,
         every: std::time::Duration,
-        stop: tokio::sync::watch::Receiver<crate::seat::Stop>,
+        mut stop: tokio::sync::watch::Receiver<Stop>,
     ) {
-        self.pull_requests.watch(every, stop).await;
+        let mut ticks = tokio::time::interval(every);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                () = stop_requested(&mut stop) => return,
+                _ = ticks.tick() => {}
+            }
+            tokio::select! {
+                () = stop_requested(&mut stop) => return,
+                () = self.look_at_pull_requests() => {}
+            }
+        }
+    }
+
+    async fn look_at_pull_requests(&self) {
+        for project_id in self.pull_requests.refresh_open_cards().await {
+            let _turn = self.batches.lock().await;
+            let offered = on_heap(|| {
+                self.pull_requests
+                    .offer_batches(project_id, Look::ByTheClock)
+            })
+            .await;
+            if let Err(error) = offered {
+                tracing::warn!(?error, %project_id, "offering pull requests together failed");
+            }
+        }
     }
 
     async fn fetch_cloud_work(&self, task_id: TaskId) -> Result<(), AssistantToolError> {
@@ -1254,12 +1314,19 @@ where
     pub(crate) async fn answer_local_merge(
         &self,
         card_id: crewdeck_types::CardId,
+        stop: &tokio::sync::watch::Receiver<Stop>,
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let turn = self.batches.lock().await;
         let finish = self.local();
-        let answer = match on_heap(|| finish.answer_batch(card_id)).await? {
-            Some(answer) => answer,
-            None => on_heap(|| finish.answer_card(card_id)).await?,
+        let quitting = || *stop.borrow() != Stop::No;
+        let pressed = on_heap(|| self.pull_requests.answer_batch(card_id, quitting)).await?;
+        let answer = match pressed {
+            BatchPress::Paused => return Ok(LocalMergeAnswer::RequestsPaused),
+            BatchPress::Ended(outcome) => LocalMergeAnswer::Requests(outcome),
+            BatchPress::NotRequests => match on_heap(|| finish.answer_batch(card_id)).await? {
+                Some(answer) => answer,
+                None => on_heap(|| finish.answer_card(card_id)).await?,
+            },
         };
         drop(turn);
         if answer != LocalMergeAnswer::NotLocal {

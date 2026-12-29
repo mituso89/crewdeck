@@ -39,7 +39,7 @@ pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};
 pub use writer::{
-    LANDED_TOGETHER_REASON, LocalMergeCardDetails, LocalMergeDetails, NewAgentSession,
+    ClosingNote, LANDED_TOGETHER_REASON, LocalMergeCardDetails, LocalMergeDetails, NewAgentSession,
     NewMovedTask, PullRequestCardDetails, Writer,
 };
 

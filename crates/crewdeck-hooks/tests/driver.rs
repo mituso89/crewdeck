@@ -15,8 +15,8 @@ use crewdeck_store::{
     PullRequestCardDetails,
 };
 use crewdeck_types::{
-    CardShape, CheckCommand, CheckResult, CommitIntoTarget, DecisionOption, HookEvent, HookKind,
-    KeySource, PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestNeed,
+    CardShape, CheckCommand, CheckResult, CommitIntoTarget, DecisionOption, FinishMode, HookEvent,
+    HookKind, KeySource, PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestNeed,
     SessionRole, SessionState, TaskEventKind, TaskId, TaskState,
 };
 use serde_json::{Value, json};
@@ -510,6 +510,7 @@ async fn tasks_that_pass_alone_and_fail_together_send_only_the_shared_card() {
         left_out: None,
     });
     let batch = NewMergeBatch {
+        finish_mode: FinishMode::Land,
         change: into_main(&fixture, "base", "combined"),
         tasks: tasks.to_vec(),
     };
