@@ -141,6 +141,7 @@ Rules for a new host:
 - Report every check in `checks`, also when the host would merge without it.
 - Answer `Refused` only when it is certain that nothing was merged.
   Use `Unclear` for a timeout, a lost connection or an answer you do not know.
+- Answer `BranchNotShown` to `create` when the host took the push but does not show the new branch yet, because crewdeck then tries again for a few seconds.
 - Send the commit with the merge, so that the host refuses when the branch moved.
 
 The GitHub part is `src/gh.rs`, and the GitLab part is `src/gitlab.rs`.
