@@ -1053,3 +1053,29 @@ async fn a_pull_request_card_names_a_missing_local_target() {
     assert_eq!(open.checked_targets().last(), Some(&moved));
     open.running.stop().await;
 }
+
+#[tokio::test]
+async fn a_project_without_checks_settles_a_pull_request_when_origin_cannot_be_read() {
+    let turns = [create_spawn_turn(), settle_turn(), settle_turn()];
+    let mut fixture = fixture_with(&[], &turns, &[crew_commit_turn()]).await;
+    let gh = use_pull_requests(&mut fixture).await;
+    fixture.pull_request_poll = Duration::from_millis(100);
+    let running = Running::start(fixture).await;
+    running.card(MERGE).await;
+    running.fixture.wait_for_assistant_empty().await;
+    gh.set_pr("isDraft", Value::from(true));
+    let held = running.card("Not ready to merge: Add hello.txt").await;
+    let missing = running.fixture.dir.path().join("missing.git");
+    let missing = missing.to_string_lossy();
+    run_git(&running.repo(), &["remote", "set-url", "origin", &missing]);
+
+    running.fixture.post_user("settle it again").await;
+    wait_until(|| settle_results(&running.fixture).len() == 2, "the settle").await;
+    let settled = settle_results(&running.fixture).remove(1);
+    assert_eq!(
+        settled["pullRequestCard"]["id"],
+        json!(held.id),
+        "{settled}"
+    );
+    running.stop().await;
+}

@@ -120,7 +120,10 @@ where
         Ok(change)
     }
 
-    async fn has_required_checks(&self, state: &LocalState) -> Result<bool, AssistantToolError> {
+    pub(crate) async fn has_required_checks(
+        &self,
+        state: &LocalState,
+    ) -> Result<bool, AssistantToolError> {
         let project_id = state.project.id;
         read_store(&self.store, move |reader| {
             reader.has_required_checks(project_id)
@@ -382,10 +385,11 @@ fn is_decided(state: &LocalState) -> bool {
 }
 
 fn shows_failed_checks(state: &LocalState) -> bool {
-    state
-        .cards
-        .iter()
-        .any(|card| is_open_decision(card) && card.offers(CHECK_AGAIN_OPTION))
+    !has_pull_request(&state.events)
+        && state
+            .cards
+            .iter()
+            .any(|card| is_open_decision(card) && card.offers(CHECK_AGAIN_OPTION))
 }
 
 pub(crate) fn pushed(events: &[TaskEvent], commit: &str) -> bool {

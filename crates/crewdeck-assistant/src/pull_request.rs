@@ -368,8 +368,11 @@ where
         let card = self.card(card_id).await?;
         let task_id = card.task_id;
         let local = self.local();
+        let has_checks = local
+            .has_required_checks(&local.state(task_id).await?)
+            .await?;
         let mut ready_to_push = false;
-        if decision_answer(&card) == Some(CHECK_AGAIN_OPTION) {
+        if has_checks && decision_answer(&card) == Some(CHECK_AGAIN_OPTION) {
             let again = async {
                 match self.finish_ended(forge, task_id, None).await? {
                     EndedFinish::StillOpen => {}
@@ -405,7 +408,9 @@ where
             MergeOutcome::CheckedAgain => Ok(PullRequestAnswer::CheckedAgain { ready_to_push }),
             MergeOutcome::Refused { reason } => {
                 let answer = self.note_unfinished(task_id, "Not merged", reason).await?;
-                if let Err(error) = on_heap(|| self.refresh_in_turn(forge, task_id)).await {
+                if has_checks
+                    && let Err(error) = on_heap(|| self.refresh_in_turn(forge, task_id)).await
+                {
                     tracing::warn!(?error, %task_id, "refreshing a pull request card failed");
                 }
                 Ok(answer)
