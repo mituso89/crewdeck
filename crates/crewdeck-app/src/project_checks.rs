@@ -32,7 +32,7 @@ pub async fn clean_check_folder(
     state: &AppState,
     project_id: ProjectId,
 ) -> Result<bool, CommandError> {
-    crewdeck_core::clean_check_folder(&state.store, &state.check_root, project_id).await
+    crewdeck_core::clean_check_folder(&state.store, &state.data_dir, project_id).await
 }
 
 #[tauri::command(rename = "add_project_check")]

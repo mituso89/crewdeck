@@ -66,6 +66,7 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub service_keys: Arc<ServiceKeys>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
+    pub data_dir: PathBuf,
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
     pub inside_wsl: bool,
@@ -120,8 +121,9 @@ impl AppState {
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
+            data_dir: data_dir.to_path_buf(),
             service_keys: Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets)),
-            forge: open_forge(Arc::clone(&store), &check_root),
+            forge: open_forge(Arc::clone(&store), data_dir),
             store,
             secrets,
             agent_profiles,
@@ -186,7 +188,7 @@ pub async fn start_task_again(
     state: &AppState,
     task_id: TaskId,
 ) -> Result<(TaskStartedAgain, i64), CommandError> {
-    crewdeck_core::start_task_again(&state.store, &state.check_root, task_id).await
+    crewdeck_core::start_task_again(&state.store, &state.data_dir, task_id).await
 }
 
 pub async fn steer_task(
@@ -384,7 +386,7 @@ pub async fn remove_project(
     state: &AppState,
     input: RemoveProject,
 ) -> Result<SettingsView, CommandError> {
-    crewdeck_core::remove_project(&state.store, &state.check_root, input.project_id).await?;
+    crewdeck_core::remove_project(&state.store, &state.data_dir, input.project_id).await?;
     settings(state).await
 }
 
