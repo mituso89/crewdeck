@@ -366,6 +366,16 @@ where
                 }
             }
         }
+        if let Some(stop) = &stop {
+            for (at, member) in members.iter().enumerate().skip(stop.merged) {
+                let reason = if stop.who == Some(at) {
+                    stop.reason.clone()
+                } else {
+                    stop.explained(&members)
+                };
+                on_heap(|| self.take_back_merge(&forge, member.state.task.id, &reason)).await?;
+            }
+        }
         let note = match &stop {
             Some(stop) => Some(stopped_note(lead, &members, stop)),
             None => self.result_note(&forge, &batch, &members).await,
@@ -391,6 +401,29 @@ where
             reason: stop.explained(&members),
             problems,
         }))
+    }
+
+    async fn take_back_merge(
+        &self,
+        forge: &Forge,
+        task_id: TaskId,
+        reason: &str,
+    ) -> Result<(), AssistantToolError> {
+        if is_finished(self.local().state(task_id).await?.task.state) {
+            return Ok(());
+        }
+        let outcome = forge
+            .take_back_merge(task_id, reason)
+            .await
+            .map_err(|error| map_forge_error(&error))?;
+        if matches!(
+            outcome,
+            Some(MergeOutcome::Merged { .. } | MergeOutcome::Ended)
+        ) && let Err(error) = self.finish_ended(forge, task_id, None).await
+        {
+            tracing::warn!(?error, %task_id, "finishing a task whose pull request ended failed");
+        }
+        Ok(())
     }
 
     async fn members(&self, batch: &MergeBatch) -> Result<Vec<Member>, AssistantToolError> {
@@ -500,6 +533,7 @@ where
                     .answer_card_in_batch(batch.id, offer.card_id, MERGE_OPTION_ID)
                     .await
                     .map_err(map_store_error)?;
+                crewdeck_types::crash_point("assistant.batch.after-answer");
             }
             let outcome = forge
                 .merge_jointly(offer.card_id, joint)

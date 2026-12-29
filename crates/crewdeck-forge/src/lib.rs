@@ -602,6 +602,7 @@ impl Forge {
                 reason.clone(),
             )
             .await?;
+        crash_point("forge.merge.after-refusal");
         self.repost(card.task_id, MergeOutcome::Refused { reason })
             .await
     }

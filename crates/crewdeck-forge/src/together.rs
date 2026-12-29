@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crewdeck_git::Git;
-use crewdeck_types::{Card, CardId, CommitIntoTarget, Project, TaskEvent};
+use crewdeck_types::{Card, CardId, CommitIntoTarget, Project, TaskEvent, TaskId};
 
 use crate::host::BranchRule;
 use crate::pr::MergeAnswer;
@@ -127,6 +127,29 @@ impl Forge {
             return Err(Error::MergeCardUnanswered(card_id));
         }
         self.merge(&card, &record, Some(joint)).await
+    }
+
+    pub async fn take_back_merge(
+        &self,
+        task_id: TaskId,
+        reason: &str,
+    ) -> Result<Option<MergeOutcome>> {
+        let state = self.state(task_id).await?;
+        if card::open_merge_card(&state.events, &state.cards).is_some() {
+            return Ok(None);
+        }
+        let reason = reason.to_owned();
+        let Some(answered) = card::answer_in_progress(&state.events, &state.cards) else {
+            return self
+                .repost(task_id, MergeOutcome::Refused { reason })
+                .await
+                .map(Some);
+        };
+        if card::decision_answer(&answered) != Some(MERGE_OPTION_ID) {
+            return Ok(None);
+        }
+        let (card, record) = self.answered_card(answered.id).await?;
+        self.refuse(&card, &record, None, reason).await.map(Some)
     }
 
     pub async fn target_has_files_of(
