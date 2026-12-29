@@ -7,16 +7,16 @@ use std::process::ExitCode;
 use crewdeck_types::{
     AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AddedHook, AgentModel,
     AgentModelOption, AgentSession, AgentStatusView, AllowAndRemember, AnswerCard,
-    AttachmentContent, Card, CardSharing, ClipboardPicture, CommandError, Conversation,
-    CreateSchedule, Direction, DroppedFiles, FileDrag, HookMessage, InboxMessage, KeyBinding,
-    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveResult, MoveTask,
-    MoveView, MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project,
-    ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey, Schedule,
-    ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
-    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
-    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation,
-    SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task,
-    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
+    AttachmentContent, Card, CardSharing, ClipboardPicture, CodeHostView, CommandError,
+    Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, HookMessage, InboxMessage,
+    KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveResult,
+    MoveTask, MoveView, MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project,
+    ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey,
+    SaveCodeHost, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
+    SetFinishMode, SetHookEnabled, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel,
+    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards,
+    SetWorkerLocation, SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged,
+    SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -137,6 +137,8 @@ fn schema_document() -> Value {
     generator.subschema_for::<ServiceKey>();
     generator.subschema_for::<AddServiceKey>();
     generator.subschema_for::<ReplaceServiceKey>();
+    generator.subschema_for::<CodeHostView>();
+    generator.subschema_for::<SaveCodeHost>();
     generator.subschema_for::<AllowAndRemember>();
     generator.subschema_for::<ProjectCommand>();
     generator.subschema_for::<RememberedCommand>();

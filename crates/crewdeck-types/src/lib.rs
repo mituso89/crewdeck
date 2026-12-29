@@ -3,6 +3,7 @@ mod card;
 mod change;
 mod check;
 mod clock;
+mod code_host;
 mod commit;
 mod direction;
 mod event;
@@ -42,6 +43,7 @@ pub use check::{
     RequiredCheck, RequiredChecks, SetCheckMinutes,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use code_host::{CodeHost, CodeHostKind, CodeHostToken, CodeHostView, SaveCodeHost};
 pub use commit::CommitIntoTarget;
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
@@ -54,7 +56,7 @@ pub use hook::{
     HookMessage, HookPullRequest, HookResult, HookRun, HookTask, HookWaitingCard, SetHookEnabled,
 };
 pub use ids::{
-    AgentSessionId, AttachmentId, CardId, CheckId, DirectionId, HookId, HookMessageId,
+    AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, DirectionId, HookId, HookMessageId,
     InboxMessageId, ProjectId, ScheduleId, ServiceKeyId, TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
@@ -86,7 +88,7 @@ pub use schedule::{
 };
 pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use service_key::{
-    AddServiceKey, KeyAnswer, KeyLink, KeyRefusal, KeySource, ReplaceServiceKey, SecretText,
+    AddServiceKey, KeyAnswer, KeyLink, KeyRefusal, KeySource, Keys, ReplaceServiceKey, SecretText,
     ServiceKey,
 };
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};

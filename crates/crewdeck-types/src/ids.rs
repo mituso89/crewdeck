@@ -60,6 +60,7 @@ id_type!(TimerId);
 id_type!(ScheduleId);
 id_type!(DirectionId);
 id_type!(ServiceKeyId);
+id_type!(CodeHostId);
 id_type!(AttachmentId);
 id_type!(HookId);
 id_type!(HookMessageId);
