@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -404,6 +404,33 @@ An empty list prints `No schedules.`.
 Schedules fire only while a core, either the desktop app or `crewdeck-cli run`, owns the data folder.
 When a core starts after a schedule missed one or more runs, that schedule runs once right away and then continues on its rule.
 
+### `check`
+
+```sh
+crewdeck-cli --data-dir ./data check --project ~/src/example add "npm test"
+crewdeck-cli --data-dir ./data check --project ~/src/example add "cargo test --locked" --minutes 60
+crewdeck-cli --data-dir ./data check --project ~/src/example list
+crewdeck-cli --data-dir ./data check --project ~/src/example list --json
+crewdeck-cli --data-dir ./data check time <CHECK_ID> 45
+crewdeck-cli --data-dir ./data check delete <CHECK_ID>
+crewdeck-cli --data-dir ./data check --project ~/src/example clean
+```
+
+`check` manages the commands described in [Required checks](checks.md).
+Give the whole command as one quoted argument.
+`add` uses a limit of 30 minutes unless `--minutes` gives another one, and `time` changes the limit.
+`list` prints one line per check, or `No required checks.`:
+
+```text
+<check-id>  <command>  up to <minutes> min
+```
+
+`--json` prints a JSON array of `ProjectCheck` values.
+`add`, `time` and `delete` print `added`, `changed` or `deleted` and the same text as `list`.
+`clean` removes the project's check folder, and says so when there is none.
+The project is `--project` or the current directory, and it must already be registered.
+`list` reads the database directly; the others require a running `crewdeck-cli run` process.
+
 ### `service-key`
 
 ```sh
@@ -442,21 +469,22 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `service-key`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `service-key`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
-`service-key` waits up to 60 seconds, because a key store can be slow.
+`service-key` waits up to 60 seconds, because a key store can be slow, and so do `check add`, `time`, and `delete`.
+`check clean` waits up to 10 minutes, because a check folder can be large.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
 When the answer could not be read, the core has already carried out the request.
 
-`tasks`, `task`, `cards`, `schedule list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `builder-model` and `crew-agent` without a value report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
 
 ## Exit codes
 
