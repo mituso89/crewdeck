@@ -1,4 +1,5 @@
 mod checks;
+mod hooks;
 mod moving;
 mod service_keys;
 
@@ -19,16 +20,17 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use crewdeck_core::{
-    AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock, ServiceKeys, TaskMover,
+    AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock, Hooks, ServiceKeys, TaskMover,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, CHECK_MINUTES, Card, CardId, CardShape, CareLevel,
-    CommandError, CreateSchedule, FinishMode, InboxMessage, Project, Schedule, ScheduleId,
-    ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation,
-    latest_review, latest_review_request,
+    CommandError, CreateSchedule, FinishMode, HookEvent, HookKind, InboxMessage, Project, Schedule,
+    ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId,
+    WorkerLocation, latest_review, latest_review_request,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -142,6 +144,10 @@ enum Command {
         #[command(subcommand)]
         command: CheckCommand,
     },
+    Hook {
+        #[command(subcommand)]
+        command: HookCommand,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -225,6 +231,59 @@ enum ServiceKeyCommand {
     },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum HookChoice {
+    Webhook,
+    Slack,
+    Teams,
+    Script,
+    BeforeStart,
+}
+
+impl From<HookChoice> for HookKind {
+    fn from(choice: HookChoice) -> Self {
+        match choice {
+            HookChoice::Webhook => Self::Webhook,
+            HookChoice::Slack => Self::Slack,
+            HookChoice::Teams => Self::Teams,
+            HookChoice::Script => Self::Script,
+            HookChoice::BeforeStart => Self::BeforeStart,
+        }
+    }
+}
+
+fn known_event() -> impl TypedValueParser<Value = HookEvent> {
+    PossibleValuesParser::new(HookEvent::ALL.map(HookEvent::as_str))
+        .try_map(|event| event.parse::<HookEvent>())
+}
+
+#[derive(Subcommand)]
+enum HookCommand {
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Add {
+        #[arg(long)]
+        kind: HookChoice,
+        #[arg(long)]
+        name: String,
+        #[arg(long = "event", value_name = "EVENT", value_parser = known_event())]
+        events: Vec<HookEvent>,
+        #[arg(last = true, value_name = "PROGRAM")]
+        command: Vec<String>,
+    },
+    On {
+        hook_id: String,
+    },
+    Off {
+        hook_id: String,
+    },
+    Delete {
+        hook_id: String,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Control {
@@ -297,6 +356,7 @@ struct ControlState {
     data_dir: Arc<Path>,
     mover: TaskMover,
     service_keys: Arc<ServiceKeys>,
+    hooks: Arc<Hooks>,
     store: Arc<Store>,
     token: Arc<str>,
 }
@@ -369,6 +429,7 @@ impl Command {
             | Self::Moved { .. }
             | Self::OpenMoved { .. }
             | Self::ServiceKey { .. }
+            | Self::Hook { .. }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
@@ -445,6 +506,26 @@ async fn execute(cli: Cli) -> Result<(), String> {
             }
             ServiceKeyCommand::Delete { key_id } => service_keys::delete(&data_dir, &key_id).await,
         },
+        Command::Hook { command } => match command {
+            HookCommand::List { json } => hooks::list(&data_dir, json).await,
+            HookCommand::Add {
+                kind,
+                name,
+                events,
+                command,
+            } => {
+                let new = hooks::NewHook {
+                    kind: kind.into(),
+                    name,
+                    events,
+                    command,
+                };
+                hooks::add(&data_dir, cli.project, new).await
+            }
+            HookCommand::On { hook_id } => hooks::set_enabled(&data_dir, &hook_id, true).await,
+            HookCommand::Off { hook_id } => hooks::set_enabled(&data_dir, &hook_id, false).await,
+            HookCommand::Delete { hook_id } => hooks::delete(&data_dir, &hook_id).await,
+        },
     }
 }
 
@@ -494,6 +575,15 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     };
     let assistant_changed = Arc::new(Notify::new());
     let (crew, crew_of_seat) = watch::channel(None);
+    let service_keys = Arc::new(ServiceKeys::new(
+        Arc::clone(&store),
+        service_keys::key_store(),
+    ));
+    let hooks = Arc::new(Hooks::new(
+        Arc::clone(&store),
+        Arc::clone(&service_keys),
+        data_dir,
+    ));
     let app = Router::new()
         .route("/ping", get(ping_handler))
         .route("/say", post(say_handler))
@@ -518,6 +608,10 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/service-keys", post(service_keys::list_handler))
         .route("/service-keys/add", post(service_keys::add_handler))
         .route("/service-keys/delete", post(service_keys::delete_handler))
+        .route("/hooks", post(hooks::list_handler))
+        .route("/hooks/add", post(hooks::add_handler))
+        .route("/hooks/enable", post(hooks::enable_handler))
+        .route("/hooks/delete", post(hooks::delete_handler))
         .route("/crew-agent", post(crew_agent_handler))
         .route("/assistant-agent", post(assistant_agent_handler))
         .route("/reviewer-agent", post(reviewer_agent_handler))
@@ -526,10 +620,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             crew: crew_of_seat,
             data_dir: Arc::from(data_dir),
             mover: TaskMover::new(Arc::clone(&store), data_dir),
-            service_keys: Arc::new(ServiceKeys::new(
-                Arc::clone(&store),
-                service_keys::key_store(),
-            )),
+            service_keys,
+            hooks: Arc::clone(&hooks),
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
         });
@@ -546,6 +638,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     });
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
+    let hook_driver = hooks.start();
     let mut interrupted = None;
     let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
@@ -585,6 +678,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     if let Err(error) = timers.shutdown().await {
         print_error_line!("crewdeck-cli: the timer driver stopped with an error: {error}");
     }
+    hook_driver.shutdown().await;
     let _ = quit.send(true);
     if let Some(follower) = follower
         && let Err(error) = follower.await

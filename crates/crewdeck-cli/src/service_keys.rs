@@ -58,7 +58,7 @@ pub(crate) async fn delete_handler(
 }
 
 pub(crate) async fn add(data_dir: &Path, service: &str, name: &str) -> Result<(), String> {
-    let value = tokio::task::spawn_blocking(value_from_input)
+    let value = tokio::task::spawn_blocking(|| secret_from_input("key"))
         .await
         .map_err(|error| error.to_string())??;
     let input = serde_json::json!({
@@ -99,19 +99,18 @@ pub(crate) async fn delete(data_dir: &Path, key_id: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn value_from_input() -> Result<SecretText, String> {
+pub(crate) fn secret_from_input(what: &str) -> Result<SecretText, String> {
     let input = std::io::stdin();
     if input.is_terminal() {
-        return Err(
-            "the key is read from standard input, so that it never shows on the screen or in the shell history; pass it with a pipe or with < and a file"
-                .to_owned(),
-        );
+        return Err(format!(
+            "the {what} is read from standard input, so that it never shows on the screen or in the shell history; pass it with a pipe or with < and a file"
+        ));
     }
     let mut value = String::new();
     input
         .take(INPUT_MAX_BYTES)
         .read_to_string(&mut value)
-        .map_err(|error| format!("the key could not be read from standard input: {error}"))?;
+        .map_err(|error| format!("the {what} could not be read from standard input: {error}"))?;
     let value = value.strip_prefix('\u{feff}').unwrap_or(&value);
     Ok(SecretText::new(value.to_owned()))
 }

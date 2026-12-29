@@ -224,6 +224,11 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["check", "time", id, "45"],
         &["check", "delete", id],
         &["check", "clean"],
+        &["hook", "list"],
+        &["hook", "add", "--kind", "slack", "--name", "a"],
+        &["hook", "on", id],
+        &["hook", "off", id],
+        &["hook", "delete", id],
     ] {
         let output = run(args);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1299,6 +1304,71 @@ fn service_keys_are_added_from_standard_input_listed_and_deleted() {
         printed(&data, &["service-key", "list"]),
         "No service keys.\n"
     );
+}
+
+#[test]
+fn hooks_are_added_listed_turned_off_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let turns = json!([immediate_turn()]);
+    let core = start_core(dir.path(), &data, &turns, &turns);
+    assert_eq!(printed(&data, &["hook", "list"]), "No hooks.\n");
+
+    let address = dir.path().join("address");
+    std::fs::write(&address, "https://hooks.example.test/top-secret\n").unwrap();
+    let add = ["hook", "add", "--kind", "webhook", "--name", "My service"];
+    let events = ["--event", "card.waiting", "--event", "task.finished"];
+    let added = support::cli_command(&data)
+        .args(add)
+        .args(events)
+        .stdin(std::fs::File::open(&address).unwrap())
+        .output()
+        .unwrap();
+    let added_text = String::from_utf8_lossy(&added.stdout).into_owned();
+    assert!(added.status.success(), "{added:?}");
+    assert!(
+        added_text.contains("shown only this once: whsec_"),
+        "{added_text}"
+    );
+
+    let program = std::env::current_exe().unwrap();
+    let program = program.to_str().unwrap();
+    let script = ["hook", "add", "--kind", "before-start", "--name", "ticket"];
+    let script = [&script[..], &["--", program, "--id", "a b"]].concat();
+    assert!(printed(&data, &script).starts_with("added hook "));
+
+    let listed = printed(&data, &["hook", "list"]);
+    let lines = listed.lines().collect::<Vec<_>>();
+    assert!(
+        lines[0].ends_with("  webhook  My service  all projects  on"),
+        "{listed}"
+    );
+    assert_eq!(lines[1], "  events: card.waiting, task.finished");
+    assert!(
+        lines[2].ends_with("  before-start  ticket  all projects  on"),
+        "{listed}"
+    );
+    let json = printed(&data, &["hook", "list", "--json"]);
+    let hooks: Vec<crewdeck_types::Hook> = serde_json::from_str(&json).expect("hooks");
+    assert_eq!(
+        hooks[1].command.as_ref().unwrap(),
+        &[program, "--id", "a b"]
+    );
+    for shown in [&added_text, &listed, &json, &core.stdout(), &core.stderr()] {
+        assert!(!shown.contains("top-secret"), "{shown}");
+    }
+
+    let id = hooks[0].id.to_string();
+    let off = printed(&data, &["hook", "off", &id]);
+    assert_eq!(off, format!("turned off hook {id}\n"));
+    assert!(printed(&data, &["hook", "list"]).contains("all projects  off"));
+    printed(&data, &["hook", "on", &id]);
+    for hook in &hooks {
+        printed(&data, &["hook", "delete", &hook.id.to_string()]);
+    }
+    assert_eq!(printed(&data, &["hook", "list"]), "No hooks.\n");
+    let keys = printed(&data, &["service-key", "list"]);
+    assert_eq!(keys, "No service keys.\n");
 }
 
 #[test]
