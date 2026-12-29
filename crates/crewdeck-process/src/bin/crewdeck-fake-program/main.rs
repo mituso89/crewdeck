@@ -32,6 +32,7 @@ fn main() -> Result<ExitCode, Error> {
                 writeln!(stdout, "line {line}")?;
             }
         }
+        ["hang"] => std::thread::sleep(HANG),
         ["hang", address] => hang(address)?,
         ["hang-with-child", address] => {
             start_child(address)?;

@@ -17,7 +17,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::backend::{
-    ActionKind, Backend, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
+    ActionKind, Backend, ChecksNews, CurrentTurn, CurrentTurnSlot, TurnAction, changed_tasks,
     open_session as open_crew_session, works_in_cloud,
 };
 use crate::directions;
@@ -130,11 +130,17 @@ where
         let stop = shutdown.clone();
         async move { backend.watch_pull_requests(every, stop).await }
     };
+    let checks = {
+        let backend = Arc::clone(&backend);
+        let stop = shutdown.clone();
+        async move { backend.run_checks(stop).await }
+    };
     let fallback_terminal = Arc::clone(&terminal);
     let fallback_store = Arc::clone(&store);
     let loop_events = events.clone();
     let task = tokio::spawn(async move {
         let watcher = tokio::spawn(watcher);
+        let checks = tokio::spawn(checks);
         let Some(error) = seat_loop(
             store,
             mcp,
@@ -149,7 +155,7 @@ where
         )
         .await
         else {
-            let _ = watcher.await;
+            let _ = tokio::join!(watcher, checks);
             return;
         };
         let reason = stop_reason(&error);
@@ -157,7 +163,7 @@ where
         fallback_down.store(true, Ordering::SeqCst);
         report_while_unavailable(fallback_store, reason, fallback_shutdown, fallback_terminal)
             .await;
-        let _ = watcher.await;
+        let _ = tokio::join!(watcher, checks);
     });
     Ok(SeatParts {
         initial_resumed,
@@ -470,6 +476,13 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingOnPullRequest => {
             "The pull request has a card that shows its state.".to_owned()
         }
+        ActionKind::WaitedForChecks { started: true } => "Started the required checks.".to_owned(),
+        ActionKind::WaitedForChecks { started: false } => {
+            "The required checks are still running.".to_owned()
+        }
+        ActionKind::ShowedFailedChecks => {
+            "A required check failed, so the work cannot land yet.".to_owned()
+        }
         ActionKind::WaitedForReview { started: true } => {
             "Started the independent review.".to_owned()
         }
@@ -634,6 +647,7 @@ where
         let mut pull_request_answer = None;
         let mut overtaken_tasks = Vec::new();
         let mut cloud_reload_answer = None;
+        let mut checks_news = None;
         if let InboxMessageBody::DecisionAnswered {
             card_id,
             task_id,
@@ -646,7 +660,11 @@ where
             match on_heap(|| backend.answer_pull_request(*card_id)).await {
                 Ok(PullRequestAnswer::NotPullRequest) => {}
                 Ok(
-                    answer @ (PullRequestAnswer::Refused { .. } | PullRequestAnswer::Held { .. }),
+                    answer @ (PullRequestAnswer::Refused { .. }
+                    | PullRequestAnswer::Held { .. }
+                    | PullRequestAnswer::CheckedAgain {
+                        ready_to_push: true,
+                    }),
                 ) => pull_request_answer = Some(answer),
                 Ok(answer) if has_note => pull_request_answer = Some(answer),
                 Ok(_) => {
@@ -676,6 +694,22 @@ where
                         LocalMergeAnswer::Discarded => Some(LocalMergeOutcome::Discarded {
                             kept_ref: crewdeck_git::Git::kept_ref(*task_id),
                         }),
+                        LocalMergeAnswer::CheckedAgain { waiting: true } if !has_note => {
+                            if let Err(error) = inbox.acknowledge(message.id).await {
+                                return Some(
+                                    fatal_stop(running, &mcp, &events, error.into()).await,
+                                );
+                            }
+                            continue;
+                        }
+                        LocalMergeAnswer::CheckedAgain { waiting } => {
+                            checks_news = Some(if waiting {
+                                ChecksNews::RunningAgain
+                            } else {
+                                ChecksNews::Passed
+                            });
+                            None
+                        }
                         LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused => None,
                     };
                     if let Some(outcome) = outcome {
@@ -707,6 +741,18 @@ where
 
         if let InboxMessageBody::ReviewReported { session_id, review } = &message.body {
             on_heap(|| backend.offer_reviewed_batch(*session_id, review.head.clone())).await;
+        }
+
+        if let InboxMessageBody::ChecksEnded { task_id, head } = &message.body {
+            match on_heap(|| backend.checks_ended(*task_id, head.clone())).await {
+                ChecksNews::Handled => {
+                    if let Err(error) = inbox.acknowledge(message.id).await {
+                        return Some(fatal_stop(running, &mcp, &events, error.into()).await);
+                    }
+                    continue;
+                }
+                news => checks_news = Some(news),
+            }
         }
 
         let (project_id, attached) = match &message.body {
@@ -754,6 +800,7 @@ where
         context.pull_request_answer = pull_request_answer;
         context.overtaken_tasks = overtaken_tasks;
         context.cloud_reload_answer = cloud_reload_answer;
+        context.checks_news = checks_news;
         match &message.body {
             InboxMessageBody::ReviewReported { session_id, .. } => {
                 if let Err(error) = crew.close(*session_id).await {
@@ -1210,6 +1257,10 @@ async fn gather_context(
                     _ => None,
                 });
             }
+            InboxMessageBody::ChecksEnded { task_id, .. } => {
+                task = reader.task(*task_id)?;
+                session = open_crew_session(&reader.sessions(*task_id)?).cloned();
+            }
             InboxMessageBody::TaskStartedAgain { task_id } => {
                 task = reader.task(*task_id)?;
                 let events = reader.events(*task_id)?;
@@ -1298,6 +1349,7 @@ async fn gather_context(
             pull_request_answer: None,
             overtaken_tasks: Vec::new(),
             cloud_reload_answer: None,
+            checks_news: None,
             prior_tasks,
             earlier_actions,
             action_tasks,

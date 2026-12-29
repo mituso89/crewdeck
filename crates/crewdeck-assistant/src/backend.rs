@@ -19,14 +19,18 @@ use serde_json::{Value, json};
 
 use crate::directions;
 use crate::finish::{
-    LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
+    ChecksOutcome, FailedChecks, LocalFinish, LocalMergeAnswer, OvertakenTask, PassedChecks,
+    PrepareLocalMerge, dirty_file_list, pushed,
 };
 use crate::keyed_task::task_json;
 use crate::on_heap;
 use crate::prompt::{
-    ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, attachment_list, crewmate_brief, overtaken_guidance,
+    ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, attachment_list, crewmate_brief, failed_checks_guidance,
+    overtaken_guidance,
 };
-use crate::pull_request::{PreparePullRequest, PullRequestAnswer, PullRequestFinish};
+use crate::pull_request::{
+    PreparePullRequest, PullRequestAnswer, PullRequestFinish, has_pull_request,
+};
 use crate::review::{GateOutcome, ReviewGate};
 
 const ATTACHMENT_READ_CHARS: usize = 8_000;
@@ -64,6 +68,16 @@ pub(crate) enum ActionKind {
     WaitingOnLocalMerge,
     WaitingOnPullRequest,
     WaitedForReview { started: bool },
+    WaitedForChecks { started: bool },
+    ShowedFailedChecks,
+}
+
+pub(crate) enum ChecksNews {
+    Handled,
+    RunningAgain,
+    Passed,
+    Failed(Box<FailedChecks>),
+    Unknown { reason: String },
 }
 
 pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
@@ -77,6 +91,7 @@ pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
 }
 
 const PULL_REQUEST_WAIT: &str = "pullRequest";
+const CHECKS_WAIT: &str = "checks";
 
 pub(crate) type CurrentTurnSlot = Arc<Mutex<Option<CurrentTurn>>>;
 
@@ -193,6 +208,14 @@ where
                 let kind = if value.get("waitingFor").and_then(Value::as_str) == Some("review") {
                     Some(ActionKind::WaitedForReview {
                         started: value.get("started").and_then(Value::as_bool) == Some(true),
+                    })
+                } else if value.get("waitingFor").and_then(Value::as_str) == Some(CHECKS_WAIT) {
+                    Some(if value.get("checksFailed").is_some() {
+                        ActionKind::ShowedFailedChecks
+                    } else {
+                        ActionKind::WaitedForChecks {
+                            started: value.get("started").and_then(Value::as_bool) == Some(true),
+                        }
                     })
                 } else if value.get("waitingFor").and_then(Value::as_str) == Some(PULL_REQUEST_WAIT)
                 {
@@ -823,8 +846,24 @@ where
             &events,
             &model_identities,
         );
+        let mut passed = PassedChecks::default();
+        if settling_done {
+            let local = self.local();
+            let has_checks = local
+                .has_required_checks(&local.state(task_id).await?)
+                .await?;
+            if has_checks
+                && let Some(ended) = on_heap(|| self.settle_ended(task_id, &project)).await?
+            {
+                return Ok(ended);
+            }
+            match on_heap(|| self.wait_for_checks(&task, &project)).await? {
+                Ok(checks) => passed = checks,
+                Err(waiting) => return Ok(waiting),
+            }
+        }
         if verify_reviewed_head {
-            match on_heap(|| gate.before_done(&task)).await? {
+            match on_heap(|| gate.before_done(&task, &passed)).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
@@ -917,7 +956,7 @@ where
             self.fetch_cloud_work(task_id).await?;
         }
         if verify_reviewed_head {
-            match on_heap(|| gate.before_done(&task)).await? {
+            match on_heap(|| gate.before_done(&task, &passed)).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
@@ -960,6 +999,81 @@ where
         }
     }
 
+    async fn wait_for_checks(
+        &self,
+        task: &Task,
+        project: &Project,
+    ) -> Result<Result<PassedChecks, Value>, AssistantToolError> {
+        let action = self.journal_action(task.id, &ActionKind::ShowedFailedChecks);
+        let outcome = self.local().checks_before_done(task.id, action).await?;
+        Ok(match outcome {
+            ChecksOutcome::Pass(passed) => Ok(passed),
+            ChecksOutcome::Waiting { started, commands } => Err(json!({
+                "task": task_json(task, Some(project)),
+                "waitingFor": CHECKS_WAIT,
+                "started": started,
+                "commands": commands,
+            })),
+            ChecksOutcome::Failed(failed) => {
+                if !failed.posted {
+                    self.journal_standalone(task.id, &ActionKind::ShowedFailedChecks)
+                        .await?;
+                }
+                Err(json!({
+                    "task": task_json(task, Some(project)),
+                    "waitingFor": CHECKS_WAIT,
+                    "checksFailed": failed_checks_guidance(&failed),
+                    "posted": failed.posted,
+                }))
+            }
+        })
+    }
+
+    pub(crate) async fn checks_ended(&self, task_id: TaskId, head: String) -> ChecksNews {
+        let ended = async {
+            let of_batch = read_store(&self.store, move |reader| {
+                reader.merge_batch_led_by(task_id, &head)
+            })
+            .await?;
+            if of_batch.is_some() {
+                self.offer_batches(task_id).await;
+                return Ok(ChecksNews::Handled);
+            }
+            let ended = on_heap(|| self.pull_requests.settle_ended(task_id, None)).await?;
+            if ended.is_some() {
+                return Ok(ChecksNews::Handled);
+            }
+            let local = self.local();
+            let outcome = on_heap(|| local.checks_ended(task_id)).await?;
+            self.offer_batches(task_id).await;
+            let state = local.state(task_id).await?;
+            let on_card = has_pull_request(&state.events)
+                && !is_finished(state.task.state)
+                && on_heap(|| self.pull_requests.show_checks(task_id)).await?;
+            Ok::<_, AssistantToolError>(match outcome {
+                None | Some(ChecksOutcome::Waiting { .. }) => ChecksNews::Handled,
+                Some(ChecksOutcome::Pass(passed))
+                    if on_card && pushed(&state.events, passed.head()) =>
+                {
+                    ChecksNews::Handled
+                }
+                Some(ChecksOutcome::Pass(_)) => ChecksNews::Passed,
+                Some(ChecksOutcome::Failed(failed)) => ChecksNews::Failed(failed),
+            })
+        };
+        match ended.await {
+            Ok(news) => news,
+            Err(AssistantToolError::Refused(reason) | AssistantToolError::Internal(reason)) => {
+                ChecksNews::Unknown { reason }
+            }
+        }
+    }
+
+    pub(crate) async fn run_checks(&self, stop: tokio::sync::watch::Receiver<crate::seat::Stop>) {
+        let worktrees_dir = self.crew.worktrees_dir().to_path_buf();
+        crate::checks::run_waiting_checks(Arc::clone(&self.store), worktrees_dir, stop).await;
+    }
+
     async fn resume_discard(&self, task_id: TaskId) -> Result<Option<Value>, AssistantToolError> {
         let Some(prepared) = self.pull_requests.resume_discard(task_id).await? else {
             return Ok(None);
@@ -969,6 +1083,18 @@ where
         })
         .await?;
         self.pull_request_result(task_id, &project, prepared).await
+    }
+
+    async fn settle_ended(
+        &self,
+        task_id: TaskId,
+        project: &Project,
+    ) -> Result<Option<Value>, AssistantToolError> {
+        let action = self.journal_action(task_id, &ActionKind::WaitingOnPullRequest);
+        let Some(ended) = self.pull_requests.settle_ended(task_id, action).await? else {
+            return Ok(None);
+        };
+        self.pull_request_result(task_id, project, ended).await
     }
 
     async fn offer_pull_request(

@@ -7,6 +7,7 @@
 mod attachments;
 mod batch;
 mod behavior;
+mod checks;
 mod directions;
 mod finish;
 mod pull_request;

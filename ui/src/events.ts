@@ -99,6 +99,15 @@ export function eventWords(event: TaskEvent): string {
       return `${event.combinedReview ? "Combined review" : "Review"} requested (${kind.request.reviewerModel})`;
     case "reviewed":
       return `${event.combinedReview ? "Combined review" : "Reviewed"}: ${kind.review.verdict === "looksGood" ? "looks good" : "needs changes"}`;
+    case "checksStarted":
+      if (kind.commands.length === 1) {
+        return `${event.combinedReview ? "Combined" : "Required"} check started`;
+      }
+      return `${kind.commands.length} ${event.combinedReview ? "combined" : "required"} checks started`;
+    case "checksEnded":
+      return `${event.combinedReview ? "Combined" : "Required"} ${kind.failed.length === 0 ? "checks passed" : `check failed: ${kind.failed.join(", ")}`}`;
+    case "checksStopped":
+      return `${event.combinedReview ? "Combined" : "Required"} checks stopped`;
     case "sessionStateChanged":
       switch (kind.to) {
         case "active":
@@ -124,6 +133,9 @@ export function eventDot(event: TaskEvent): EventDot {
     kind.type === "localMergeCardPosted"
   ) {
     return "hot";
+  }
+  if (kind.type === "checksEnded") {
+    return kind.failed.length > 0 ? "hot" : "accent";
   }
   if (kind.type === "reviewed") {
     return kind.review.verdict === "needsChanges" ? "hot" : "accent";

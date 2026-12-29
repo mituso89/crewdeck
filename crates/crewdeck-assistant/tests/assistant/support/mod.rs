@@ -398,6 +398,12 @@ pub fn fake_agent_path() -> PathBuf {
         .clone()
 }
 
+pub fn fake_program_path() -> PathBuf {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| build_fake("crewdeck-process", "crewdeck-fake-program"))
+        .clone()
+}
+
 fn fake_gh_path() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| build_fake("crewdeck-forge", "crewdeck-fake-gh"))

@@ -1,5 +1,6 @@
 use crewdeck_types::{
-    Card, CardId, CardPurpose, CardShape, LocalMergeAction, Task, TaskEventKind, TaskId, TaskState,
+    CHECK_AGAIN_OPTION, Card, CardId, CardPurpose, CardShape, LocalMergeAction, Task,
+    TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use crate::{Error, Result};
 pub const LANDED_TOGETHER_REASON: &str =
     "the task already landed together with other tasks through their shared card";
 
+const CHECKED_AGAIN_REASON: &str = "the required checks ran again";
 const MOVED_AWAY_REASON: &str = "a task on this card moved to another computer";
 
 impl Writer {
@@ -86,8 +88,14 @@ impl Writer {
         let (kind, options) = validate_card_shape(&shape)?;
         self.write_batch(move |tx, now| {
             let batch = require_batch(tx, id)?;
-            if batch.state != BatchState::Open || batch.card_id.is_some() {
+            if batch.state != BatchState::Open {
                 return Ok(None);
+            }
+            if let Some(shown) = batch.card_id {
+                if !queries::card(tx, shown)?.is_some_and(|card| card.offers(CHECK_AGAIN_OPTION)) {
+                    return Ok(None);
+                }
+                expire_decision_in_tx(tx, shown, CHECKED_AGAIN_REASON, now)?;
             }
             let card = insert_card(
                 tx,
@@ -325,9 +333,9 @@ fn waits_to_land(tx: &Transaction<'_>, batch: &MergeBatch) -> Result<bool> {
         matches!(
             card.shape,
             CardShape::Decision {
-                answer: Some(_),
+                answer: Some(answer),
                 ..
-            }
+            } if answer != CHECK_AGAIN_OPTION
         )
     });
     if !answered {

@@ -143,6 +143,9 @@ fn mark_combined_reviews(conn: &Connection, mut events: Vec<TaskEvent>) -> Resul
         let head = match &event.kind {
             TaskEventKind::ReviewRequested { request, .. } => &request.head,
             TaskEventKind::Reviewed { review, .. } => &review.head,
+            TaskEventKind::ChecksStarted { head, .. }
+            | TaskEventKind::ChecksEnded { head, .. }
+            | TaskEventKind::ChecksStopped { head, .. } => head,
             _ => continue,
         };
         if let Some(task_id) = event.task_id {

@@ -1360,3 +1360,108 @@ async fn a_commit_made_after_a_failed_clean_up_gets_a_new_card_and_is_never_lost
     );
     late.stop().await;
 }
+
+const FAILS_ON_A_JOINED_COMMIT: &str = "git revert --no-commit HEAD";
+
+async fn add_check(shelf: &Shelf, command: &str) {
+    shelf
+        .fixture
+        .store
+        .writer()
+        .add_project_check(
+            shelf.fixture.project.id,
+            command.parse().expect("command"),
+            30,
+        )
+        .await
+        .expect("add check");
+}
+
+fn has_merge_card(shelf: &Shelf, id: TaskId) -> bool {
+    cards(&shelf.fixture, id).iter().any(|card| {
+        card.purpose == CardPurpose::Merge
+            && card.together.is_empty()
+            && card.offers("land")
+            && is_open(card)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tasks_that_pass_alone_but_not_together_cannot_land_together() {
+    let shelf = Shelf::new(CareLevel::Quick).await;
+    let one = shelf.finished("Add one", "one.txt", "one\n").await;
+    let two = shelf.finished("Add two", "two.txt", "two\n").await;
+    add_check(&shelf, FAILS_ON_A_JOINED_COMMIT).await;
+    shelf.script(&[
+        settle("done", &[&one, &two]),
+        settle("done", &[&one]),
+        settle("done", &[&two]),
+    ]);
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+
+    assert_eq!(card.title, "These 2 tasks do not pass together");
+    assert!(card.offers("check-again") && !card.offers("land"));
+    for text in [one.key.as_str(), &two.key, "is a merge but no -m option"] {
+        assert!(card.body_html.contains(text), "{text}: {}", card.body_html);
+    }
+    assert!(has_merge_card(&shelf, one.id) && has_merge_card(&shelf, two.id));
+
+    let own = shelf.single_card(one.id);
+    answer(&shelf.fixture, &card, "check-again").await;
+    wait_until(
+        || {
+            shelf
+                .open_batch_card()
+                .is_some_and(|shown| shown.id != card.id)
+        },
+        "the result of the second try",
+    )
+    .await;
+    let shown = shelf.wait_for_batch_card().await;
+    assert!(shown.offers("check-again"));
+    assert_eq!(batch_state(&shelf.fixture, &shown), BatchState::Open);
+
+    answer(&shelf.fixture, &own, "land").await;
+    shelf.wait_for_done(&[&one]).await;
+    assert_eq!(shelf.main(), one.head);
+    shelf.fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_joined_commit_is_checked_before_the_shared_card_and_at_the_press() {
+    let shelf = Shelf::new(CareLevel::Quick).await;
+    let one = shelf.finished("Add one", "one.txt", "one\n").await;
+    let two = shelf.finished("Add two", "two.txt", "two\n").await;
+    add_check(&shelf, "git --version").await;
+    shelf.script(&[
+        settle("done", &[&one, &two]),
+        settle("done", &[&one]),
+        settle("done", &[&two]),
+    ]);
+    let base = shelf.main();
+    let (assistant, crew) = shelf.fixture.start().await;
+    shelf.fixture.post_user("settle them").await;
+    let card = shelf.wait_for_batch_card().await;
+    assert!(card.offers("land"));
+    assert!(
+        card.body_html
+            .contains("<code>git --version</code> passed in "),
+        "{}",
+        card.body_html
+    );
+
+    add_check(&shelf, FAILS_ON_A_JOINED_COMMIT).await;
+    answer(&shelf.fixture, &card, "land").await;
+    let note = shelf
+        .wait_for_note(one.id, "Could not land 2 tasks together")
+        .await;
+    assert!(
+        note.body_html.contains("has not run for commit"),
+        "{}",
+        note.body_html
+    );
+    assert_eq!(shelf.main(), base);
+    shelf.fixture.stop(assistant, crew).await;
+}

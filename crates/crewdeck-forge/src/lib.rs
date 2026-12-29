@@ -19,8 +19,8 @@ use std::time::Duration;
 use crewdeck_git::{Git, TaskWorktree};
 use crewdeck_store::{AssistantAction, PullRequestCardDetails, Store};
 use crewdeck_types::{
-    Card, CardId, Project, Task, TaskEvent, TaskEventKind, TaskId, crash_point, unsettled_move,
-    unsettled_pull_request_merge,
+    Card, CardId, CommitIntoTarget, Project, RequiredChecks, Task, TaskEvent, TaskEventKind,
+    TaskId, crash_point, unsettled_move, unsettled_pull_request_merge,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
@@ -28,7 +28,7 @@ use card::{CardDraft, MergeCardRecord, PullRequestRecord};
 use ending::{Ended, Standing, TaskWork};
 use host::{CodeHost, MergeReply, NewPullRequest};
 
-pub use card::address_html;
+pub use card::{address_html, shown_target};
 pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
 pub use host::HostWords;
@@ -40,7 +40,7 @@ pub use pr::{
 pub use text::short_public_line;
 
 pub const MERGE_OPTION_ID: &str = "merge";
-pub const CHECK_AGAIN_OPTION_ID: &str = "check-again";
+pub const CHECK_AGAIN_OPTION_ID: &str = crewdeck_types::CHECK_AGAIN_OPTION;
 pub const DISCARD_OPTION_ID: &str = "discard";
 pub const FINISH_OPTION_ID: &str = "finish";
 
@@ -193,7 +193,7 @@ impl Forge {
         }
         git.push_task_branch(&worktree, &head)
             .await
-            .map_err(Error::from_push)?;
+            .map_err(Error::from_origin)?;
         crash_point("forge.open.after-push");
         let url = match recorded {
             Some(recorded) => recorded.url,
@@ -232,7 +232,7 @@ impl Forge {
                 .await
                 .map(Standing::new),
         };
-        let work = self.task_work(&state, &record).await;
+        let (standing, work) = self.checked_work(&state, &record, standing).await;
         self.ensure_card(&state, &record, standing, work, action)
             .await
     }
@@ -266,7 +266,8 @@ impl Forge {
         let record =
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
         let standing = self.standing(&state, &record.url).await?;
-        let work = self.task_work(&state, &record).await;
+        let (standing, work) = self.checked_work(&state, &record, Ok(standing)).await;
+        let standing = standing?;
         if let Standing::Open(status) = &standing
             && status.is_undecided()
             && shown.ended.is_none()
@@ -275,6 +276,7 @@ impl Forge {
             && status.head == shown.head
             && shown.base.as_deref() == Some(status.base.as_str())
             && shown.checks == Some(status.check_lines())
+            && open.body_html.contains(&work.checks.html())
         {
             return Ok(Some(MergeCardOutcome::Waiting {
                 card: open,
@@ -479,7 +481,16 @@ impl Forge {
         let task_id = state.task.id;
         let record =
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
-        let work = self.task_work(state, &record).await;
+        let mut work = self.task_work(state, &record).await;
+        match self.checks_into(state, &status.base, &work.head).await {
+            Ok(checks) => work.checks = checks,
+            Err(error) => {
+                return Ok(Some(format!(
+                    "Nothing was merged. {}",
+                    card::sentence(&error)
+                )));
+            }
+        }
         if let Some(problem) = card::merge_problem(state, &record, status, &work, self.now_ms()) {
             return Ok(Some(format!("Nothing was merged. {}", problem.text)));
         }
@@ -733,6 +744,50 @@ impl Forge {
         self.host.read(&dir, url).await.map(Standing::new)
     }
 
+    async fn checked_work(
+        &self,
+        state: &TaskState,
+        record: &PullRequestRecord,
+        standing: Result<Standing>,
+    ) -> (Result<Standing>, TaskWork) {
+        let mut work = self.task_work(state, record).await;
+        if let Ok(Standing::Open(status)) = &standing {
+            match self.checks_into(state, &status.base, &work.head).await {
+                Ok(checks) => work.checks = checks,
+                Err(error) => return (Err(error), work),
+            }
+        }
+        (standing, work)
+    }
+
+    async fn checks_into(
+        &self,
+        state: &TaskState,
+        base: &str,
+        head: &str,
+    ) -> Result<RequiredChecks> {
+        let project_id = state.project.id;
+        if !self
+            .read_store(move |reader| reader.has_required_checks(project_id))
+            .await?
+        {
+            return Ok(RequiredChecks::default());
+        }
+        let base_head = self
+            .git(&state.project)
+            .target_on_origin(base)
+            .await
+            .map_err(Error::from_origin)?;
+        let change = CommitIntoTarget {
+            project_id,
+            base: base.to_owned(),
+            base_head,
+            head: head.to_owned(),
+        };
+        self.read_store(move |reader| reader.required_checks(&change))
+            .await
+    }
+
     async fn task_work(&self, state: &TaskState, record: &PullRequestRecord) -> TaskWork {
         let git = self.git(&state.project);
         let task_id = state.task.id;
@@ -751,6 +806,7 @@ impl Forge {
                     return TaskWork {
                         head: expected,
                         blocked: Some(error.to_string()),
+                        checks: RequiredChecks::default(),
                     };
                 }
             },
@@ -760,7 +816,11 @@ impl Forge {
             Ok(true) => Some("the task worktree has uncommitted changes".to_owned()),
             Err(error) => Some(error.to_string()),
         };
-        TaskWork { head, blocked }
+        TaskWork {
+            head,
+            blocked,
+            checks: RequiredChecks::default(),
+        }
     }
 
     fn now_ms(&self) -> i64 {

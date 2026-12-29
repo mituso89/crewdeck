@@ -31,6 +31,7 @@ const view: SettingsView = {
   anthropicKey: null,
   projects: [harbor],
   rememberedCommands: [],
+  projectChecks: [],
   sharedCards: [],
   crewModels: [],
   notifyCards: true,

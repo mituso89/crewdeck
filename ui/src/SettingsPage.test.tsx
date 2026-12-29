@@ -161,6 +161,20 @@ async function backend(command: string, args?: { input: ProjectInput; cardId?: s
         rememberedCommands: view.rememberedCommands.filter((entry) => entry.command !== args?.input.command),
       };
       return view;
+    case "add_project_check":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = {
+        ...view,
+        projectChecks: [
+          ...view.projectChecks,
+          { id: "c1", projectId: args?.input.projectId ?? "", command: args?.input.command ?? "", minutes: 30 },
+        ],
+      };
+      return view;
+    case "clean_check_folder":
+      return true;
     default:
       throw new Error(`unexpected command ${command}`);
   }
@@ -190,6 +204,7 @@ beforeEach(async () => {
     reviewerAgent: null,
     projects: [project],
     rememberedCommands: [],
+    projectChecks: [],
     sharedCards: [],
     crewModels: [
       { agent: "devin", model: "swe-2" },
@@ -875,5 +890,38 @@ describe("remembered commands", () => {
   it("says that Codex does not use them", async () => {
     await choose("harbor crew agent", "codex");
     expect(container.querySelector(".remembered-commands")?.textContent).toContain("Codex always asks");
+  });
+});
+
+describe("required checks", () => {
+  const command = () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="harbor required check to add"]') as HTMLInputElement;
+  const press = (label: string) =>
+    act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.click());
+
+  async function add(text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(command(), text);
+      command().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Add this required check to harbor");
+  }
+
+  it("saves a check for its project and cleans the check folder", async () => {
+    await add("npm test");
+    expect(invokeMock).toHaveBeenLastCalledWith("add_project_check", {
+      input: { projectId: "p1", command: "npm test", minutes: 30 },
+    });
+    expect(container.querySelector(".project-checks code")?.textContent).toBe("npm test");
+    await press("Clean the check folder of harbor");
+    expect(invokeMock).toHaveBeenLastCalledWith("clean_check_folder", { projectId: "p1" });
+    expect(container.querySelector(".check-folder [role=status]")?.textContent).toContain("is removed");
+  });
+
+  it("shows why a check is refused and keeps its text", async () => {
+    refuse = true;
+    await add("npm test && id");
+    expect(container.querySelector(".settings-error")?.textContent).toBe(refusal);
+    expect(command().value).toBe("npm test && id");
   });
 });

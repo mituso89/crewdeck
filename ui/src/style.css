@@ -2743,7 +2743,46 @@ button:focus-visible > .tip,
 }
 .remember-choice .btn { flex: none; }
 
-.remembered-commands { margin-top: 12px; }
+.remembered-commands,
+.project-checks { margin-top: 12px; }
+.check-minutes {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.check-minutes .settings-input {
+  width: 58px;
+  min-width: 0;
+  flex: none;
+  text-align: right;
+  appearance: textfield;
+}
+.check-minutes .settings-input::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.project-checks .remembered-list .command-pill {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.check-folder {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.project-checks .remembered-list .btn,
+.project-checks .remembered-add .btn {
+  flex: none;
+  justify-content: center;
+  width: 56px;
+}
+.check-folder .btn { flex: none; }
+.check-folder .project-review-help { margin: 0; }
 .remembered-list {
   list-style: none;
   margin: 8px 0 0;

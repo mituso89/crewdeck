@@ -12,6 +12,7 @@ crewdeck-forge.workspace = true
 crewdeck-git.workspace = true
 crewdeck-inbox.workspace = true
 crewdeck-mcp.workspace = true
+crewdeck-process.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 serde.workspace = true

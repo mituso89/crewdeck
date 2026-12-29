@@ -5,6 +5,7 @@ mod directions;
 mod merge_change;
 mod moving;
 mod notices;
+mod project_checks;
 mod service_keys;
 mod sharing;
 mod updates;
@@ -48,6 +49,9 @@ pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WslNotices, notices_for,
     system_notices,
 };
+pub use project_checks::{
+    add_project_check, clean_check_folder, delete_project_check, set_check_minutes,
+};
 pub use service_keys::{add_service_key, delete_service_key, replace_service_key, service_keys};
 pub use sharing::{card_sharing, remove_card_link, set_share_cards, share_card};
 pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
@@ -62,6 +66,7 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub service_keys: Arc<ServiceKeys>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
+    pub data_dir: PathBuf,
     pub check_root: PathBuf,
     pub notices: Arc<Notices>,
     pub inside_wsl: bool,
@@ -116,8 +121,9 @@ impl AppState {
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
+            data_dir: data_dir.to_path_buf(),
             service_keys: Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets)),
-            forge: open_forge(Arc::clone(&store), &check_root),
+            forge: open_forge(Arc::clone(&store), data_dir),
             store,
             secrets,
             agent_profiles,
@@ -182,7 +188,7 @@ pub async fn start_task_again(
     state: &AppState,
     task_id: TaskId,
 ) -> Result<(TaskStartedAgain, i64), CommandError> {
-    crewdeck_core::start_task_again(&state.store, &state.check_root, task_id).await
+    crewdeck_core::start_task_again(&state.store, &state.data_dir, task_id).await
 }
 
 pub async fn steer_task(
@@ -219,15 +225,17 @@ pub async fn delete_schedule(
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     let creating_link = state.forge.creating_link();
-    let (stored, projects, remembered_commands, shared_cards) = read(&state.store, |reader| {
-        Ok((
-            reader.settings()?,
-            reader.projects()?,
-            reader.remembered_commands()?,
-            reader.shared_cards()?,
-        ))
-    })
-    .await?;
+    let (stored, projects, remembered_commands, project_checks, shared_cards) =
+        read(&state.store, |reader| {
+            Ok((
+                reader.settings()?,
+                reader.projects()?,
+                reader.remembered_commands()?,
+                reader.project_checks()?,
+                reader.shared_cards()?,
+            ))
+        })
+        .await?;
     let secrets = Arc::clone(&state.secrets);
     let key_state = tokio::task::spawn_blocking(move || secrets.read(LEGACY_ANTHROPIC_KEY))
         .await
@@ -245,6 +253,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         projects,
         remembered_commands,
+        project_checks,
         shared_cards,
         creating_link,
         crew_models: crewdeck_core::crew_models(),
@@ -377,12 +386,7 @@ pub async fn remove_project(
     state: &AppState,
     input: RemoveProject,
 ) -> Result<SettingsView, CommandError> {
-    state
-        .store
-        .writer()
-        .remove_project(input.project_id)
-        .await
-        .map_err(|error| command_error(&error))?;
+    crewdeck_core::remove_project(&state.store, &state.data_dir, input.project_id).await?;
     settings(state).await
 }
 
@@ -1481,6 +1485,10 @@ pub fn run() -> Result<(), StartupError> {
             directions::add_direction_command,
             directions::update_direction_command,
             directions::delete_direction_command,
+            project_checks::add_project_check_command,
+            project_checks::set_check_minutes_command,
+            project_checks::delete_project_check_command,
+            project_checks::clean_check_folder_command,
             service_keys::service_keys_command,
             service_keys::add_service_key_command,
             service_keys::replace_service_key_command,

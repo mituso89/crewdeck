@@ -60,6 +60,14 @@ describe("eventWords", () => {
       "this project configures the agent to approve some tools by itself",
     );
     expect(eventDot(event({ type: "agentSelfApprovalConfigured" }))).toBe("hot");
+    const change = { base: "main", baseHead: "b", head: "h" };
+    expect(eventWords(event({ type: "checksStarted", ...change, commands: ["npm test"] }))).toBe("Required check started");
+    expect(eventWords(event({ type: "checksStarted", ...change, commands: ["a", "b"] }))).toBe("2 required checks started");
+    expect(eventWords(event({ type: "checksEnded", ...change, failed: [] }))).toBe("Required checks passed");
+    expect(eventWords(event({ type: "checksEnded", ...change, failed: ["npm test"] }))).toBe(
+      "Required check failed: npm test",
+    );
+    expect(eventWords(event({ type: "checksStopped", ...change }))).toBe("Required checks stopped");
     expect(eventWords(event({ type: "rememberedCommandAllowed", sessionId: "s", command: "npm test" }))).toBe(
       "Allowed without a card: npm test",
     );
@@ -201,6 +209,11 @@ describe("eventWords", () => {
     expect(
       combined({ type: "reviewed", sessionId: "s", review: { ...review, verdict: "needsChanges" } }),
     ).toBe("Combined review: needs changes");
+    expect(combined({ type: "checksStarted", ...change, commands: ["npm test"] })).toBe("Combined check started");
+    expect(combined({ type: "checksStarted", ...change, commands: ["a", "b"] })).toBe("2 combined checks started");
+    expect(combined({ type: "checksEnded", ...change, failed: [] })).toBe("Combined checks passed");
+    expect(combined({ type: "checksEnded", ...change, failed: ["npm test"] })).toBe("Combined check failed: npm test");
+    expect(combined({ type: "checksStopped", ...change })).toBe("Combined checks stopped");
   });
 });
 

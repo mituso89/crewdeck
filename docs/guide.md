@@ -234,7 +234,7 @@ With `Pull request`, crewdeck pushes each finished task branch to GitHub and ope
 `Share cards` is off for every project until you turn it on; see [Sharing a card as a link](#sharing-a-card-as-a-link).
 
 Removing a project only removes it from crewdeck.
-It never deletes the folder or any files.
+It never deletes your project folder or any files in it.
 crewdeck refuses to remove a project that still has open tasks.
 Its [standing directions](#standing-directions) stop applying, and come back if you add the same repository again.
 
@@ -447,6 +447,12 @@ crewdeck uses a saved key itself and never gives one to the assistant or a crewm
 No part of this version uses these keys yet.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
+
+## Required checks
+
+You can give each project up to five commands of its own, such as `npm test`, that crewdeck runs by itself on finished work.
+Work cannot land until they pass.
+[Required checks](checks.md) explains how to set them up, when they run and what happens when one fails.
 
 ## Hooks
 
@@ -736,6 +742,7 @@ A project belongs to its folder path: if you rename or move the folder and add i
 A merge card appears when finished work is ready to leave its task branch.
 It summarizes the commits, files, branch, and head commit.
 When independent review ran, the review summary comes before those facts.
+When the project has [required checks](checks.md), the card lists them with their results.
 What landing and discarding do is explained at the end of the card.
 When the work cannot land until its branch is rebased, the card starts with that reason.
 
@@ -768,6 +775,7 @@ A card that lands [several tasks together](#landing-several-tasks-together) name
 
 The usual choices are `Land` and `Discard`.
 In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
+When a required check failed, the card offers `Check again` instead of `Land`; see [When a check fails](checks.md#when-a-check-fails).
 `Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
 Press `Discard work` to go on, or `Go back` or Escape to return to the card with nothing changed.
 The question starts on `Go back`, and number keys do nothing while it is open, so pressing or holding a key by accident does not discard.
@@ -1119,12 +1127,13 @@ If the reviewer finds problems, the card still appears and shows them, but Land 
 crewdeck keeps this review in the record of the first task on the card, where it is called `Combined review`.
 The review of that task alone stays in the record as it was, and `crewdeck-cli task` shows only that one.
 If no such model is available, there is no shared card, and each task keeps its own.
-Under `Quick` care, the card appears at once.
-crewdeck runs no tests, and a reviewer cannot run any, so run your tests after you land tasks together.
+Under `Quick` care, the card appears without a review.
+A reviewer cannot run tests.
+crewdeck runs only the [required checks](checks.md) of the project on the combined commit, before the review; without any, run your tests after you land tasks together.
 
 **What one press does.**
 `Land 3 tasks` lands exactly the commits on the card, all of them or none.
-crewdeck checks the target branch, each task's commit and the review again first.
+crewdeck checks the target branch, each task's commit, the required checks and the review again first.
 If something moved, or the target checkout has uncommitted changes to tracked files, nothing lands and a note says why.
 The same happens when you chose `Discard` for one of these tasks first: the Discard counts, and nothing lands.
 A Discard that you choose after the shared Land changes nothing, because the work already landed.
@@ -1168,7 +1177,7 @@ It needs three things:
 - the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`
 
 **What is sent to GitHub, and when.**
-When a task is finished, and reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
+When a task is finished, has passed the project's [required checks](checks.md), and is reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
 In the project on your computer, the same branch is called `crewdeck/work/<id>/task`; see [Task branches](#task-branches).
 It does this without asking again, because you chose it in Settings.
 The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
@@ -1178,7 +1187,7 @@ The push runs in your project folder, so a push hook of the project runs as you 
 A push hook that runs tests on the checked-out files therefore checks your project folder, not the task's files.
 
 **The card.**
-It shows the pull request's address, the target branch, each check, and the exact commit.
+It shows the pull request's address, the target branch, each check on GitHub, the project's own [required checks](checks.md), and the exact commit.
 The address is plain text: copy it into a browser to open the pull request.
 Below that it shows the review findings and the changed files of exactly that commit, as on every [merge card](#merge-cards), and `See the change` opens them.
 The change is compared with the point where it left the target branch on GitHub, so later work of other people there is not listed.
@@ -1189,7 +1198,7 @@ For about one minute after a push, an empty list of checks counts as not ready, 
 After that, `Merge` is offered and the card says that this repository reported no checks.
 
 - `Merge` squashes exactly that commit into the target branch on GitHub.
-- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, or work on this computer that is not in the pull request.
+- `Check again` appears instead of `Merge` when the pull request cannot be merged, with the reason first: checks that failed or are still running, on GitHub or your own, a review that GitHub requires, conflicts, a draft, a merge queue, missing permission, or work on this computer that is not in the pull request.
   It also appears when crewdeck cannot read the pull request while it makes the card, for example because GitHub is out of reach or `gh` is signed out.
   It also appears when crewdeck does not use Git for the task, for the reasons in [Git in task folders](#git-in-task-folders); the card shows the message.
   A card that already offers `Merge` stays as it is when a later read fails; if you press `Merge` while the pull request still cannot be read, crewdeck refuses, sends nothing, and shows a new card with the reason.
@@ -1852,7 +1861,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
-- Landing several tasks together works only for `Land here` projects, needs Git 2.41 or newer, and does not run your tests on the combined work.
+- Landing several tasks together works only for `Land here` projects, and needs Git 2.41 or newer.
 - The reviewer of tasks that land together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
@@ -1877,7 +1886,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules and required checks.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

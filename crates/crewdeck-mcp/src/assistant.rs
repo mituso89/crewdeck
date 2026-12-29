@@ -436,7 +436,7 @@ impl AssistantTools {
     }
 
     #[tool(
-        description = "Finish a task as done, failed, or cancelled and close its crewmate. Finishing as done first runs any required independent review and may return waitingFor review; once the review lets done pass, it posts a local merge card when unlanded branch work remains and leaves the task waiting for the user."
+        description = "Finish a task as done, failed, or cancelled and close its crewmate. Finishing as done first runs the project's required checks and may return waitingFor checks, then any required independent review and may return waitingFor review; once both let done pass, it posts a local merge card when unlanded branch work remains and leaves the task waiting for the user."
     )]
     async fn settle_task(
         &self,

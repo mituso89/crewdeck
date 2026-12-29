@@ -1,3 +1,4 @@
+mod checks;
 mod merge_change;
 mod moving;
 mod secrets;
@@ -13,6 +14,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+pub use checks::{
+    add_project_check, clean_check_folder, delete_project_check, remove_project, set_check_minutes,
+};
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
@@ -690,7 +694,7 @@ pub async fn set_project_crew_agent(
         .map_err(|error| command_error(&error))
 }
 
-async fn registered_project_at_path(
+pub async fn registered_project_at_path(
     store: &Arc<Store>,
     path: &Path,
 ) -> Result<crewdeck_types::Project, CommandError> {

@@ -86,6 +86,10 @@ pub enum InboxMessageBody {
     TaskStartedAgain {
         task_id: TaskId,
     },
+    ChecksEnded {
+        task_id: TaskId,
+        head: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

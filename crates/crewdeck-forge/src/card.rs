@@ -1,8 +1,8 @@
 use crewdeck_git::Git;
 use crewdeck_store::PullRequestCardDetails;
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, DecisionOption, PullRequestEnd, PullRequestNeed, TaskEvent,
-    TaskEventKind, unsettled_pull_request_merge,
+    Card, CardId, CardShape, CareLevel, CheckStanding, DecisionOption, PullRequestEnd,
+    PullRequestNeed, TaskEvent, TaskEventKind, unsettled_pull_request_merge,
 };
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
@@ -14,6 +14,7 @@ use crate::{
 };
 
 const SHORT_HEAD_CHARS: usize = 12;
+pub(crate) const UNKNOWN_BASE: &str = "unknown";
 const CHECKS_GRACE_MS: i64 = 60_000;
 const IGNORED_FILES_NOTICE: &str =
     "Ignored files are never copied to the kept ref; any in the task worktree are removed with it.";
@@ -66,7 +67,7 @@ impl CardDraft {
                 shown
                     .as_ref()
                     .and_then(|card| card.base.clone())
-                    .unwrap_or_else(|| "unknown".to_owned()),
+                    .unwrap_or_else(|| UNKNOWN_BASE.to_owned()),
                 shown.and_then(|card| card.checks).unwrap_or_default(),
             ),
         };
@@ -100,7 +101,14 @@ impl CardDraft {
         };
         Self {
             title,
-            body: body(state, record.number, &details, review, problem.as_deref()),
+            body: body(
+                state,
+                record.number,
+                &details,
+                review,
+                &work.checks.html(),
+                problem.as_deref(),
+            ),
             shape: shape(&if problem.is_none() {
                 [(MERGE_OPTION_ID, "Merge"), (DISCARD_OPTION_ID, "Discard")]
             } else {
@@ -260,18 +268,29 @@ pub(crate) fn merge_problem(
 }
 
 fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
+    let held_back = work.checks.hold_back_reason(&work.head);
+    let need =
+        (work.checks.standing() == CheckStanding::Failed).then_some(PullRequestNeed::FailedCheck);
     if work.head != record.head {
-        return Some(Problem::waiting(format!(
+        let text = format!(
             "The task on this computer is now at commit {}, which is not in the {}.",
             short_head(&work.head),
             words.request
-        )));
+        );
+        return Some(Problem {
+            text: match held_back {
+                Some(reason) => format!("{text} crewdeck does not push it yet: {reason}."),
+                None => text,
+            },
+            need,
+        });
     }
-    work.blocked.as_ref().map(|blocked| {
-        Problem::waiting(format!(
-            "The work on this computer is not ready: {blocked}."
-        ))
-    })
+    let text = match (&work.blocked, held_back) {
+        (Some(blocked), _) => format!("The work on this computer is not ready: {blocked}."),
+        (None, Some(reason)) => format!("crewdeck does not merge this yet: {reason}."),
+        (None, None) => return None,
+    };
+    Some(Problem { text, need })
 }
 
 pub(crate) fn unsettled_reason(state: &TaskState, url: &str, head: &str) -> String {
@@ -313,6 +332,7 @@ fn body(
     number: u64,
     details: &PullRequestCardDetails,
     review: &str,
+    own_checks: &str,
     problem: Option<&str>,
 ) -> String {
     let HostWords {
@@ -354,7 +374,7 @@ fn body(
         String::new()
     };
     format!(
-        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
+        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}{own_checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
         escape_html(&details.head),
         address = state.words.address_html(&details.url),
     )
@@ -446,6 +466,13 @@ fn merge_card_records(
 
 pub(crate) fn latest_merge_card(events: &[TaskEvent]) -> Option<(CardId, MergeCardRecord)> {
     merge_card_records(events).next()
+}
+
+#[must_use]
+pub fn shown_target(events: &[TaskEvent]) -> Option<String> {
+    latest_merge_card(events)
+        .and_then(|(_, shown)| shown.base)
+        .filter(|base| base != UNKNOWN_BASE)
 }
 
 pub(crate) fn shown_change_start(events: &[TaskEvent], base: &str, head: &str) -> Option<String> {
