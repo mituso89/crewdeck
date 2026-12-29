@@ -8,6 +8,7 @@ mod file_diff;
 mod filters;
 mod guard;
 mod moved;
+mod origin;
 mod process;
 mod settings;
 mod task_branch;
@@ -39,6 +40,7 @@ pub use file_diff::DiffLimits;
 pub use moved::{
     ArrivedTask, Claim, Delivery, MovedContent, MovingCommit, MovingWork, WrittenMove,
 };
+pub use origin::{OriginAddress, OriginScheme};
 
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
