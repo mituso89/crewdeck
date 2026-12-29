@@ -1,5 +1,6 @@
 mod batch;
 mod change;
+mod check_folder;
 mod checked;
 mod error;
 mod fetches;
@@ -26,6 +27,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 pub use batch::{Combined, Commit, JoinOutcome, Joining};
 pub use change::{ChangedFile, FileVersion, LineCounts};
+pub use check_folder::CheckFolder;
 pub use checked::{end_checked_calls, remove_unused_settings};
 pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};

@@ -40,6 +40,8 @@ pub enum Error {
     BaseNotFound(String),
     #[error("a worktree, branch, or marker for task {0} already exists")]
     AlreadyExists(TaskId),
+    #[error("a check runs in this folder right now; try again when it has ended")]
+    CheckFolderInUse,
     #[error("review checkout {} already exists", .0.display())]
     ReviewCheckoutExists(PathBuf),
     #[error("review checkout {} is not directly under the crewdeck reviews folder", .0.display())]
