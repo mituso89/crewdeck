@@ -34,6 +34,27 @@
         "path"
       ]
     },
+    "AddProjectCheck": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "projectId",
+        "command",
+        "minutes"
+      ]
+    },
     "AddServiceKey": {
       "type": "object",
       "properties": {
@@ -482,6 +503,10 @@
         "quick",
         "default"
       ]
+    },
+    "CheckId": {
+      "type": "string",
+      "format": "uuid"
     },
     "ClipboardPicture": {
       "type": "object",
@@ -1346,6 +1371,26 @@
             "type",
             "taskId"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "checksEnded"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "taskId",
+            "head"
+          ]
         }
       ]
     },
@@ -2132,6 +2177,31 @@
         "createdAtMs"
       ]
     },
+    "ProjectCheck": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CheckId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "command": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "command",
+        "minutes"
+      ]
+    },
     "ProjectCommand": {
       "type": "object",
       "properties": {
@@ -2509,6 +2579,23 @@
         "agent"
       ]
     },
+    "SetCheckMinutes": {
+      "type": "object",
+      "properties": {
+        "checkId": {
+          "$ref": "#/$defs/CheckId"
+        },
+        "minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "checkId",
+        "minutes"
+      ]
+    },
     "SetFinishMode": {
       "type": "object",
       "properties": {
@@ -2694,6 +2781,12 @@
             "$ref": "#/$defs/RememberedCommand"
           }
         },
+        "projectChecks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectCheck"
+          }
+        },
         "sharedCards": {
           "type": "array",
           "items": {
@@ -2759,6 +2852,7 @@
       "required": [
         "projects",
         "rememberedCommands",
+        "projectChecks",
         "sharedCards",
         "crewModels",
         "notifyCards",
@@ -3864,6 +3958,92 @@
             "type",
             "sessionId",
             "review"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "checksStarted"
+            },
+            "base": {
+              "type": "string"
+            },
+            "baseHead": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            },
+            "commands": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "base",
+            "baseHead",
+            "head",
+            "commands"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "checksEnded"
+            },
+            "base": {
+              "type": "string"
+            },
+            "baseHead": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            },
+            "failed": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "base",
+            "baseHead",
+            "head",
+            "failed"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "checksStopped"
+            },
+            "base": {
+              "type": "string"
+            },
+            "baseHead": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "base",
+            "baseHead",
+            "head"
           ]
         }
       ]

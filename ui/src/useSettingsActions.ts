@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, SettingsView, SharedCard, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SettingsView, SharedCard, WorkerLocation } from "@contract";
 
 import {
   addProject,
+  addProjectCheck,
   cardSharing,
   chooseProjectFolder,
+  cleanCheckFolder,
+  deleteProjectCheck,
   errorText,
   forgetCommand,
   onNotificationsChanged,
@@ -15,6 +18,7 @@ import {
   removeProject,
   setAppSwitch,
   setAssistantAgent,
+  setCheckMinutes,
   setProjectAgent,
   setProjectCare,
   setProjectBuilderModel,
@@ -269,6 +273,36 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyProjectSetting],
   );
 
+  const addCheck = useCallback(
+    (project: Project, command: string, minutes: number) =>
+      applyProjectSetting(project, addProjectCheck({ projectId: project.id, command, minutes })),
+    [applyProjectSetting],
+  );
+
+  const changeCheckMinutes = useCallback(
+    (project: Project, check: ProjectCheck, minutes: number) =>
+      applyProjectSetting(project, setCheckMinutes({ checkId: check.id, minutes })),
+    [applyProjectSetting],
+  );
+
+  const deleteCheck = useCallback(
+    (project: Project, check: ProjectCheck) => {
+      void applyProjectSetting(project, deleteProjectCheck(check.id));
+    },
+    [applyProjectSetting],
+  );
+
+  const cleanChecks = useCallback(async (project: Project): Promise<string | null> => {
+    try {
+      const removed = await cleanCheckFolder(project.id);
+      setProjectSettingError(null);
+      return removed ? "The check folder is removed. The next check makes a new one." : "There is no check folder yet.";
+    } catch (cause: unknown) {
+      setProjectSettingError({ projectId: project.id, message: errorText(cause) });
+      return null;
+    }
+  }, []);
+
   const startRemoveProject = useCallback((project: Project) => {
     setRemoveState(confirmProjectRemove(project.id));
   }, []);
@@ -318,6 +352,10 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     changeBuilderModel,
     rememberProjectCommand,
     forgetProjectCommand,
+    addCheck,
+    changeCheckMinutes,
+    deleteCheck,
+    cleanChecks,
     startRemoveProject,
     cancelRemoveProject,
     removeKey,

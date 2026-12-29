@@ -9,6 +9,12 @@ export interface AddProject {
   path: string;
 }
 
+export interface AddProjectCheck {
+  projectId: ProjectId;
+  command: string;
+  minutes: number;
+}
+
 export interface AddServiceKey {
   service: string;
   name: string;
@@ -112,6 +118,8 @@ export type CardSharing =
   | { kind: "shared"; shared: SharedCard };
 
 export type CareLevel = "quick" | "default";
+
+export type CheckId = string;
 
 export interface ClipboardPicture {
   base64?: string | null;
@@ -261,7 +269,8 @@ export type InboxMessageBody =
   | { type: "permissionRequested"; sessionId: AgentSessionId; cardId: CardId }
   | { type: "sessionDied"; sessionId: AgentSessionId; reason: string }
   | { type: "decisionAnswered"; taskId: TaskId; cardId: CardId; optionId: string; label: string; note?: string | null }
-  | { type: "taskStartedAgain"; taskId: TaskId };
+  | { type: "taskStartedAgain"; taskId: TaskId }
+  | { type: "checksEnded"; taskId: TaskId; head: string };
 
 export type InboxMessageId = string;
 
@@ -438,6 +447,13 @@ export interface Project {
   createdAtMs: number;
 }
 
+export interface ProjectCheck {
+  id: CheckId;
+  projectId: ProjectId;
+  command: string;
+  minutes: number;
+}
+
 export interface ProjectCommand {
   projectId: ProjectId;
   command: string;
@@ -543,6 +559,11 @@ export interface SetAssistantAgent {
   agent: AgentKind;
 }
 
+export interface SetCheckMinutes {
+  checkId: CheckId;
+  minutes: number;
+}
+
 export interface SetFinishMode {
   projectId: ProjectId;
   finishMode: FinishMode;
@@ -596,6 +617,7 @@ export interface SettingsView {
   anthropicKey?: KeyState | null;
   projects: Project[];
   rememberedCommands: RememberedCommand[];
+  projectChecks: ProjectCheck[];
   sharedCards: SharedCard[];
   creatingLink?: CardId | null;
   crewModels: AgentModel[];
@@ -710,7 +732,10 @@ export type TaskEventKind =
   | { type: "sessionStateChanged"; sessionId: AgentSessionId; from: SessionState; to: SessionState; reason?: string | null }
   | { type: "statusReported"; sessionId: AgentSessionId; state: TaskState; reason: string }
   | { type: "reviewRequested"; sessionId: AgentSessionId; request: ReviewRequest }
-  | { type: "reviewed"; sessionId: AgentSessionId; review: Review };
+  | { type: "reviewed"; sessionId: AgentSessionId; review: Review }
+  | { type: "checksStarted"; base: string; baseHead: string; head: string; commands: string[] }
+  | { type: "checksEnded"; base: string; baseHead: string; head: string; failed: string[] }
+  | { type: "checksStopped"; base: string; baseHead: string; head: string };
 
 export type TaskId = string;
 

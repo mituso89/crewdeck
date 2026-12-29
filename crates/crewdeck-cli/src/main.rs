@@ -1,3 +1,4 @@
+mod checks;
 mod moving;
 mod service_keys;
 
@@ -24,10 +25,10 @@ use crewdeck_core::{
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
-    AGENT_SESSION_VAR, AgentKind, AnswerCard, Card, CardId, CardShape, CareLevel, CommandError,
-    CreateSchedule, FinishMode, InboxMessage, Project, Schedule, ScheduleId, ScheduleRule,
-    SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation, latest_review,
-    latest_review_request,
+    AGENT_SESSION_VAR, AgentKind, AnswerCard, CHECK_MINUTES, Card, CardId, CardShape, CareLevel,
+    CommandError, CreateSchedule, FinishMode, InboxMessage, Project, Schedule, ScheduleId,
+    ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId, WorkerLocation,
+    latest_review, latest_review_request,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,10 @@ enum Command {
         #[command(subcommand)]
         command: ServiceKeyCommand,
     },
+    Check {
+        #[command(subcommand)]
+        command: CheckCommand,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -180,6 +185,27 @@ enum ScheduleCommand {
     Delete {
         schedule_id: String,
     },
+}
+
+#[derive(Subcommand)]
+enum CheckCommand {
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Add {
+        command: String,
+        #[arg(long, default_value_t = CHECK_MINUTES)]
+        minutes: u32,
+    },
+    Time {
+        check_id: String,
+        minutes: u32,
+    },
+    Delete {
+        check_id: String,
+    },
+    Clean,
 }
 
 #[derive(Subcommand)]
@@ -268,6 +294,7 @@ type Crew = crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>;
 struct ControlState {
     assistant_changed: Arc<Notify>,
     crew: watch::Receiver<Option<Crew>>,
+    data_dir: Arc<Path>,
     mover: TaskMover,
     service_keys: Arc<ServiceKeys>,
     store: Arc<Store>,
@@ -345,6 +372,7 @@ impl Command {
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
+            Self::Check { command } => !matches!(command, CheckCommand::List { .. }),
             Self::Schedule { command } => match command {
                 ScheduleCommand::Create { .. }
                 | ScheduleCommand::Pause { .. }
@@ -399,6 +427,17 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::Moved { json } => moving::moved(&data_dir, json).await,
         Command::OpenMoved { moved_id } => moving::open_moved(&data_dir, &moved_id).await,
         Command::Schedule { command } => schedule(&data_dir, cli.project, command).await,
+        Command::Check { command } => match command {
+            CheckCommand::List { json } => checks::list(&data_dir, cli.project, json).await,
+            CheckCommand::Add { command, minutes } => {
+                checks::add(&data_dir, cli.project, command, minutes).await
+            }
+            CheckCommand::Time { check_id, minutes } => {
+                checks::time(&data_dir, &check_id, minutes).await
+            }
+            CheckCommand::Delete { check_id } => checks::delete(&data_dir, &check_id).await,
+            CheckCommand::Clean => checks::clean(&data_dir, cli.project).await,
+        },
         Command::ServiceKey { command } => match command {
             ServiceKeyCommand::List { json } => service_keys::list(&data_dir, json).await,
             ServiceKeyCommand::Add { service, name } => {
@@ -472,6 +511,10 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/schedules/pause", post(pause_schedule_handler))
         .route("/schedules/resume", post(resume_schedule_handler))
         .route("/schedules/delete", post(delete_schedule_handler))
+        .route("/checks/add", post(checks::add_handler))
+        .route("/checks/time", post(checks::time_handler))
+        .route("/checks/delete", post(checks::delete_handler))
+        .route("/checks/clean", post(checks::clean_handler))
         .route("/service-keys", post(service_keys::list_handler))
         .route("/service-keys/add", post(service_keys::add_handler))
         .route("/service-keys/delete", post(service_keys::delete_handler))
@@ -481,6 +524,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .with_state(ControlState {
             assistant_changed: Arc::clone(&assistant_changed),
             crew: crew_of_seat,
+            data_dir: Arc::from(data_dir),
             mover: TaskMover::new(Arc::clone(&store), data_dir),
             service_keys: Arc::new(ServiceKeys::new(
                 Arc::clone(&store),
@@ -2000,7 +2044,7 @@ mod tests {
                 line.push(
                     accepted
                         .first()
-                        .map_or("x", |value| value.get_name())
+                        .map_or("1", |value| value.get_name())
                         .to_owned(),
                 );
             }
@@ -2020,7 +2064,8 @@ mod tests {
                 for action in command.get_subcommands() {
                     let path = [name, action.get_name()];
                     let acts = acts_as_user(&path, action, false);
-                    assert_eq!(acts, path != ["schedule", "list"], "{path:?}");
+                    let reads = [["schedule", "list"], ["check", "list"]].contains(&path);
+                    assert_eq!(acts, !reads, "{path:?}");
                 }
                 continue;
             }

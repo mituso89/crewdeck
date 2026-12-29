@@ -1,4 +1,5 @@
 mod batches;
+mod checks;
 mod moving;
 
 pub use batches::LANDED_TOGETHER_REASON;
@@ -304,6 +305,7 @@ impl Writer {
                 "DELETE FROM remembered_commands WHERE project_id = ?1",
                 [project_id.to_string()],
             )?;
+            checks::forget_project(tx, project_id)?;
             Ok(())
         })
         .await
@@ -2934,6 +2936,12 @@ fn transition_task_in_tx(
         now,
         TaskEventKind::StateChanged { from, to, reason },
     )?;
+    if matches!(
+        to,
+        TaskState::Done | TaskState::Failed | TaskState::Cancelled
+    ) {
+        checks::stop_rounds(tx, &task, now, |_| Ok(true))?;
+    }
     task.state = to;
     task.updated_at_ms = now;
     Ok(task)
@@ -3535,6 +3543,9 @@ fn unhandled_failure_tasks_in_tx(
             Ok(vec![task.id])
         }
         InboxMessageBody::DecisionAnswered { task_id, .. } => {
+            with_assistant_action_tasks_in_tx(tx, message, vec![*task_id])
+        }
+        InboxMessageBody::ChecksEnded { task_id, .. } => {
             with_assistant_action_tasks_in_tx(tx, message, vec![*task_id])
         }
         InboxMessageBody::TaskStartedAgain { task_id } => {

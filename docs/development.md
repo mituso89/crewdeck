@@ -12,7 +12,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-process` | Runs a program without a shell, with a time limit and cut output, and ends everything it started |
-| `crates/crewdeck-git` | Task worktrees, ownership markers, local landing, discard, kept refs, and the refs of moved tasks |
+| `crates/crewdeck-git` | Task worktrees, check folders, ownership markers, local landing, discard, kept refs, and the refs of moved tasks |
 | `crates/crewdeck-forge` | GitHub pull requests through the `gh` CLI, merge cards pinned to the reviewed head, cards shared as secret gists, and moving tasks between computers |
 | `crates/crewdeck-hooks` | Hook messages: the short facts, Standard Webhooks signing, and the JSON, Slack and Teams forms |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AddDirection,
   AddProject,
+  AddProjectCheck,
   AddServiceKey,
   AgentKind,
   AgentStatusView,
@@ -36,6 +37,7 @@ import type {
   Schedule,
   ServiceKey,
   SetAppSwitch,
+  SetCheckMinutes,
   SetFinishMode,
   SetAssistantAgent,
   SetKeyBindings,
@@ -142,6 +144,22 @@ export function rememberCommand(input: ProjectCommand): Promise<SettingsView> {
 
 export function forgetCommand(input: ProjectCommand): Promise<SettingsView> {
   return invoke<SettingsView>("forget_command", { input });
+}
+
+export function addProjectCheck(input: AddProjectCheck): Promise<SettingsView> {
+  return invoke<SettingsView>("add_project_check", { input });
+}
+
+export function setCheckMinutes(input: SetCheckMinutes): Promise<SettingsView> {
+  return invoke<SettingsView>("set_check_minutes", { input });
+}
+
+export function deleteProjectCheck(checkId: string): Promise<SettingsView> {
+  return invoke<SettingsView>("delete_project_check", { checkId });
+}
+
+export function cleanCheckFolder(projectId: string): Promise<boolean> {
+  return invoke<boolean>("clean_check_folder", { projectId });
 }
 
 export function mergeReview(cardId: string): Promise<MergeReview | null> {

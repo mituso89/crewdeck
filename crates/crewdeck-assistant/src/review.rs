@@ -14,6 +14,7 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::backend::{escape_html, map_crew_error, map_store_error};
+use crate::finish::PassedChecks;
 use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 
@@ -86,7 +87,11 @@ where
         })
     }
 
-    pub(crate) async fn before_done(&self, task: &Task) -> Result<GateOutcome, AssistantToolError> {
+    pub(crate) async fn before_done(
+        &self,
+        task: &Task,
+        passed: &PassedChecks,
+    ) -> Result<GateOutcome, AssistantToolError> {
         if self.project.care == CareLevel::Quick {
             return Ok(GateOutcome::Pass);
         }
@@ -117,14 +122,16 @@ where
         if inspection.ahead_of_base == 0 {
             return Ok(GateOutcome::Pass);
         }
+        let change = inspection.change(self.project.id);
+        let passed_checks = passed.on(&change.head);
         self.review_of(
             ReviewSubject {
                 task,
                 git: &git,
                 dir: &worktree.path,
-                change: &inspection.change(self.project.id),
+                change: &change,
             },
-            |request, material| reviewer_brief(task, request, material),
+            |request, material| reviewer_brief(task, &passed_checks, request, material),
         )
         .await
     }

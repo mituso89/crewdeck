@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use crewdeck_process::{Ended, Finished, Limits, group_output, run};
+use crewdeck_process::{Ended, Finished, Limits, group_output, run, run_in_one_output};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
@@ -117,6 +117,31 @@ async fn a_program_past_its_time_ends_with_its_child_and_keeps_its_output() {
     assert_eq!(done.ended, Ended::TimedOut);
     assert!(!done.succeeded());
     assert_eq!(done.stdout.text(), "started");
+    assert_ends(child).await;
+}
+
+#[tokio::test]
+async fn one_output_holds_both_streams_and_ends_with_the_time_limit() {
+    let (ended, output) = run_in_one_output(program(&["fail", "half done"]), LIMITS)
+        .await
+        .unwrap();
+    assert!(matches!(ended, Ended::Exited(status) if status.code() == Some(3)));
+    let text = output.text();
+    assert!(
+        text.contains("half done") && text.contains("failed on purpose"),
+        "{text}"
+    );
+
+    let (listener, address) = listener().await;
+    let limits = Limits {
+        time: Duration::from_secs(3),
+        ..LIMITS
+    };
+    let hanging = program(&["hang-with-child", address.as_str()]);
+    let (done, child) = tokio::join!(run_in_one_output(hanging, limits), connected(&listener));
+    let (ended, output) = done.unwrap();
+    assert_eq!(ended, Ended::TimedOut);
+    assert_eq!(output.text(), "started");
     assert_ends(child).await;
 }
 

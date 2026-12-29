@@ -21,8 +21,8 @@ use crewdeck_forge::{
 use crewdeck_git::Git;
 use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, Card, CardId, CardShape, CareLevel, ManualClock, ReviewRequest,
-    ReviewVerdict, SessionRole, Task, TaskEventKind, TaskId,
+    AgentKind, AgentSessionId, Card, CardId, CardShape, CareLevel, CheckResult, CommitIntoTarget,
+    ManualClock, ReviewRequest, ReviewVerdict, SessionRole, Task, TaskEventKind, TaskId,
 };
 use serde_json::{Value, json};
 use support::install_fake_gh;
@@ -864,6 +864,121 @@ async fn anything_that_changed_after_the_card_refuses_the_press_and_shows_a_new_
         assert_eq!(fixture.card(task.id).await.id, fresh.id);
         assert_eq!(fixture.merges_sent(), 0, "{expected}");
     }
+}
+
+impl Fixture {
+    async fn pass_checks(&self, task: &Task, head: &str) {
+        let change = CommitIntoTarget {
+            project_id: task.project_id,
+            base: "main".to_owned(),
+            base_head: self.remote_branch_head("refs/heads/main"),
+            head: head.to_owned(),
+        };
+        let writer = self.store.writer();
+        writer.start_checks(task.id, change, false).await.unwrap();
+        let waiting = self.store.reader().unwrap().next_waiting_check();
+        let run = waiting.unwrap().unwrap().id;
+        writer.begin_check_run(run).await.unwrap();
+        writer
+            .end_check_run(run, CheckResult::Passed, String::new())
+            .await
+            .unwrap();
+    }
+
+    fn move_target_on_origin(&self) {
+        git(
+            &self.repo,
+            &argv!["commit", "-q", "--allow-empty", "-m", "other work"],
+        );
+        git(&self.repo, &argv!["push", "-q", "origin", "main"]);
+    }
+}
+
+#[tokio::test]
+async fn merge_is_neither_offered_nor_sent_on_checks_for_an_older_target() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    let command = "git --version".parse().unwrap();
+    let writer = fixture.store.writer();
+    writer
+        .add_project_check(task.project_id, command, 30)
+        .await
+        .unwrap();
+    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("SUCCESS"))]);
+    fixture.pass_checks(&task, &head).await;
+    let offered = fixture.card(task.id).await;
+    assert_eq!(
+        option_ids(&offered),
+        [MERGE_OPTION_ID, DISCARD_OPTION_ID],
+        "{}",
+        offered.body_html
+    );
+
+    fixture.move_target_on_origin();
+    let outcome = fixture.press(offered.id, MERGE_OPTION_ID).await;
+    let reason = refused(&outcome);
+    assert!(
+        reason.contains("git --version") && reason.contains("has not run"),
+        "{reason}"
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+    let held = fixture.card(task.id).await;
+    assert_eq!(
+        option_ids(&held),
+        [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]
+    );
+
+    fixture.pass_checks(&task, &head).await;
+    let offered = fixture.card(task.id).await;
+    assert_eq!(option_ids(&offered), [MERGE_OPTION_ID, DISCARD_OPTION_ID]);
+    fixture.move_target_on_origin();
+    fixture.forge.refresh(task.id).await.unwrap();
+    let held = fixture.card(task.id).await;
+    assert_eq!(
+        option_ids(&held),
+        [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]
+    );
+
+    fixture.pass_checks(&task, &head).await;
+    git(
+        &fixture.repo,
+        &argv!["push", "-q", "origin", "main:refs/heads/release"],
+    );
+    fixture.set_pr("baseRefName", Value::from("release"));
+    let held = fixture.card(task.id).await;
+    assert_eq!(
+        option_ids(&held),
+        [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID],
+        "a result for main does not count for release"
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn a_target_that_cannot_be_read_offers_no_merge() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    let command = "git --version".parse().unwrap();
+    let writer = fixture.store.writer();
+    writer
+        .add_project_check(task.project_id, command, 30)
+        .await
+        .unwrap();
+    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("SUCCESS"))]);
+    fixture.pass_checks(&task, &head).await;
+    let offered = fixture.card(task.id).await;
+    let away = fixture.remote.with_file_name("away.git");
+    fs::rename(&fixture.remote, &away).unwrap();
+
+    let outcome = fixture.press(offered.id, MERGE_OPTION_ID).await;
+    let reason = refused(&outcome);
+    assert!(reason.starts_with("Nothing was merged."), "{reason}");
+    assert_eq!(fixture.merges_sent(), 0);
+    let held = fixture.card(task.id).await;
+    assert_eq!(
+        option_ids(&held),
+        [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]
+    );
 }
 
 fn posted_changes(events: &[TaskEventKind]) -> Vec<(Option<String>, String)> {

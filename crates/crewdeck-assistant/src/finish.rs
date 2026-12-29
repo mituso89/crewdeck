@@ -1,4 +1,5 @@
 mod batch;
+mod checks;
 
 use std::sync::Arc;
 
@@ -8,9 +9,9 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Reader, Store};
 use crewdeck_types::{
-    AgentSession, Card, CardId, CardShape, CareLevel, DecisionOption, LocalMergeAction, Project,
-    ProjectId, SessionModels, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
-    verified_review_at,
+    AgentSession, CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding,
+    DecisionOption, LocalMergeAction, Project, ProjectId, SessionModels, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState, verified_review_at,
 };
 
 use crate::backend::{
@@ -19,6 +20,8 @@ use crate::backend::{
 use crate::keyed_task::KeyedTask;
 use crate::on_heap;
 use crate::prompt::overtaken_guidance;
+
+pub(crate) use checks::{ChecksOutcome, FailedChecks, PassedChecks, pushed};
 
 pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
 pub(crate) const DISCARD_OPTION: &str = LocalMergeAction::Discard.option_id();
@@ -62,6 +65,7 @@ pub(crate) enum LocalMergeAnswer {
     Landed,
     LandedTogether,
     Discarded,
+    CheckedAgain { waiting: bool },
     Refused,
 }
 
@@ -222,11 +226,20 @@ where
                 inspection.head
             )));
         }
+        let change = inspection.change(state.project.id);
+        let mut checks_html = String::new();
+        if inspection.can_fast_forward {
+            if let Some(reason) = self.held_back_by_checks(&change).await? {
+                return Err(AssistantToolError::Refused(reason));
+            }
+            checks_html = self.required_checks(&change).await?.html();
+        }
         let current = open
             .iter()
             .rev()
-            .find(|(_, record)| {
-                record.head == inspection.head
+            .find(|(card, record)| {
+                card.body_html.contains(&checks_html)
+                    && record.head == inspection.head
                     && record.base == inspection.base
                     && record.base_head.as_deref() == Some(inspection.base_head.as_str())
             })
@@ -245,6 +258,8 @@ where
                     "the target branch changed after this card was posted"
                 } else if record.base_head.as_deref() != Some(inspection.base_head.as_str()) {
                     TARGET_MOVED_REASON
+                } else if !card.body_html.contains(&checks_html) {
+                    "the required checks changed after this card was posted"
                 } else {
                     "a newer local merge card replaced this one"
                 };
@@ -283,12 +298,10 @@ where
                     &summary,
                     rebase_needed,
                     review_html.as_deref(),
+                    &checks_html,
                 ),
                 merge_card_shape(rebase_needed),
-                LocalMergeCardDetails::new(
-                    inspection.branch.clone(),
-                    inspection.change(state.project.id),
-                ),
+                LocalMergeCardDetails::new(inspection.branch.clone(), change),
                 assistant_action,
             )
             .await
@@ -425,6 +438,12 @@ where
             }
             LAND_OPTION => on_heap(|| self.land_answered(state, &card, &record)).await,
             DISCARD_OPTION => on_heap(|| self.discard_answered(state, &card, &record, None)).await,
+            CHECK_AGAIN_OPTION => {
+                let outcome = on_heap(|| self.check_again(state.task.id)).await?;
+                Ok(LocalMergeAnswer::CheckedAgain {
+                    waiting: matches!(outcome, ChecksOutcome::Waiting { .. }),
+                })
+            }
             other => Err(AssistantToolError::Internal(format!(
                 "local merge card {card_id} has unexpected answer `{other}`"
             ))),
@@ -492,6 +511,23 @@ where
                             reason: format!(
                                 "head {short_head} has no matching review; a new review is needed before it can be landed; call settle_task with outcome done again so the review can run"
                             ),
+                            action: LocalMergeAction::Land,
+                            aftermath: RefusalAftermath::Unchanged,
+                        })
+                        .await;
+                }
+                if !inspection.landed
+                    && let Some(reason) = self
+                        .held_back_by_checks(&inspection.change(state.project.id))
+                        .await?
+                {
+                    return self
+                        .refuse(Refusal {
+                            state: &state,
+                            card,
+                            record,
+                            actual_head: Some(record.head.clone()),
+                            reason,
                             action: LocalMergeAction::Land,
                             aftermath: RefusalAftermath::Unchanged,
                         })
@@ -651,6 +687,15 @@ where
         if !rebase_needed && state.project.care == CareLevel::Default && review_html.is_none() {
             return Ok(false);
         }
+        let change = inspection.change(state.project.id);
+        let mut checks_html = String::new();
+        if !rebase_needed {
+            let checks = self.required_checks(&change).await?;
+            if checks.standing() != CheckStanding::Passed {
+                return Ok(false);
+            }
+            checks_html = checks.html();
+        }
         let summary = git
             .change_summary(&worktree, &inspection.base_head, &inspection.head)
             .await
@@ -666,12 +711,10 @@ where
                     &summary,
                     rebase_needed,
                     review_html.as_deref(),
+                    &checks_html,
                 ),
                 merge_card_shape(rebase_needed),
-                LocalMergeCardDetails::new(
-                    inspection.branch.clone(),
-                    inspection.change(state.project.id),
-                ),
+                LocalMergeCardDetails::new(inspection.branch.clone(), change),
                 TARGET_MOVED_REASON,
             )
             .await
@@ -1433,6 +1476,7 @@ fn merge_card_body(
     summary: &crewdeck_git::ChangeSummary,
     rebase_needed: bool,
     review_html: Option<&str>,
+    checks_html: &str,
 ) -> String {
     let commit_count = summary.subjects.len();
     let file_count = summary.files.len();
@@ -1467,7 +1511,7 @@ fn merge_card_body(
     };
     let review = review_html.unwrap_or_default();
     format!(
-        "{reason}{review}<p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p><p>{choices}</p>",
+        "{reason}{review}{checks_html}<p>What changed: {} {} touching {} {}.</p><ul>{}</ul><p class=\"faint\">branch <code>{}</code> · +{} -{} · head <code>{}</code></p><p>{choices}</p>",
         commit_count,
         plural(commit_count, "commit", "commits"),
         file_count,

@@ -3436,6 +3436,31 @@ async fn the_start_of_a_change_is_where_it_left_the_branch_on_origin() {
 }
 
 #[tokio::test]
+async fn the_target_on_origin_is_read_from_origin_itself() {
+    let origin = OriginFixture::new();
+    let fixture = &origin.fixture;
+    let on_origin = fixture.head();
+    git(
+        &fixture.repo,
+        &argv!["push", "-q", "origin", "main:refs/heads/refs/heads/release"],
+    );
+    let ahead = fixture.commit_file(&fixture.repo, "ahead.txt", "ahead\n", "ahead");
+    assert_eq!(
+        fixture.git.target_on_origin("main").await.unwrap(),
+        on_origin
+    );
+    git(
+        &origin.origin,
+        &argv!["fetch", "-q", fixture.repo.clone(), "+main:main"],
+    );
+    assert_eq!(fixture.git.target_on_origin("main").await.unwrap(), ahead);
+    assert!(matches!(
+        fixture.git.target_on_origin("release").await,
+        Err(Error::BaseNotOnOrigin { base }) if base == "release"
+    ));
+}
+
+#[tokio::test]
 async fn push_task_branch_sends_only_that_branch_and_repeats_safely() {
     let origin = OriginFixture::new();
     let (worktree, head) = committed_task(&origin).await;

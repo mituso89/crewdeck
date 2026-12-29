@@ -135,7 +135,7 @@ impl Forge {
         match git
             .delivery(task_id, &start.commit)
             .await
-            .map_err(Error::from_push)?
+            .map_err(Error::from_origin)?
         {
             Delivery::Arrived => Ok(true),
             Delivery::Missing => {
@@ -258,7 +258,7 @@ impl Forge {
         let Err(error) = git.push_move(task_id, &start.commit).await else {
             return Ok(());
         };
-        let error = Error::from_push(error);
+        let error = Error::from_origin(error);
         match git.delivery(task_id, &start.commit).await {
             Ok(Delivery::Arrived) => Ok(()),
             Ok(Delivery::OtherVersion) => Err(self.refuse_other_version(task_id).await?),
@@ -302,7 +302,7 @@ impl Forge {
                 crewdeck_git::Error::NotFound(_) => Error::MoveRefused(format!(
                     "{key} cannot move: no crewmate has started on it yet, so there is no work to send"
                 )),
-                error => Error::from_push(error),
+                error => Error::from_origin(error),
             })?;
         refuse_secrets(&key, git, &work).await?;
         let carried = self.carried(state, &sessions, &messages).await?;
@@ -502,7 +502,7 @@ impl Forge {
         let arrived = match git.arrived_tasks().await {
             Ok(arrived) => arrived,
             Err(error) => {
-                problem(Error::from_push(error).to_string());
+                problem(Error::from_origin(error).to_string());
                 return found;
             }
         };
@@ -546,7 +546,7 @@ impl Forge {
         let commit = git
             .arrived_tasks()
             .await
-            .map_err(Error::from_push)?
+            .map_err(Error::from_origin)?
             .into_iter()
             .find(|task| task.id == id)
             .map(|task| task.commit)
@@ -572,7 +572,7 @@ impl Forge {
         if git
             .claim_move(id, &commit)
             .await
-            .map_err(Error::from_push)?
+            .map_err(Error::from_origin)?
             == Claim::Taken
         {
             return Err(already_taken());

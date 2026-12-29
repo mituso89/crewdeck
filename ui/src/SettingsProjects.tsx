@@ -1,5 +1,6 @@
 import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Project } from "@contract";
 
+import { ProjectChecks, type ProjectChecksProps } from "./SettingsChecks";
 import { ModelPicker, SettingsRow, SettingsSelect, SwitchControl } from "./SettingsControls";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import { SharedCardsList, type SharedCardsProps } from "./SettingsSharedCards";
@@ -167,6 +168,7 @@ export function ProjectRow({
   onRemove,
   review,
   remembered,
+  required,
   onWorkerLocationChange,
 }: {
   project: Project;
@@ -178,6 +180,7 @@ export function ProjectRow({
   onRemove: (project: Project) => void;
   review: ProjectReviewProps;
   remembered?: RememberedCommandsProps;
+  required?: ProjectChecksProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
 }) {
   if (removeState.confirmingId === project.id) {
@@ -242,6 +245,7 @@ export function ProjectRow({
       <div className="project-agent-status">{agentSentence}</div>
       <ProjectReview project={project} builderStatus={agentStatus} {...reviewProps} />
       <ProjectFinish project={project} onFinishModeChange={onFinishModeChange} />
+      {required && <ProjectChecks project={project} {...required} />}
       <ProjectSharing project={project} onShareCardsChange={onShareCardsChange} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
     </SettingsRow>
@@ -298,6 +302,7 @@ export interface ProjectsSectionProps {
   removeState: ProjectRemoveState;
   review: ProjectReviewProps;
   remembered?: RememberedCommandsProps;
+  required?: ProjectChecksProps;
   shared: SharedCardsProps;
   newProjectPath: string;
   addProjectError: string | null;
@@ -317,6 +322,7 @@ export function ProjectsSection({
   removeState,
   review,
   remembered,
+  required,
   shared,
   newProjectPath,
   addProjectError,
@@ -338,6 +344,7 @@ export function ProjectsSection({
     onRemove: onRemoveProject,
     review,
     remembered,
+    required,
     onWorkerLocationChange,
   };
   return (

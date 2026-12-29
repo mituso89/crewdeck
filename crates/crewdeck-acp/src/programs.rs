@@ -34,6 +34,16 @@ pub async fn command_search_path(program: &str) -> Option<OsString> {
         .map(|resolution| resolution.path_env.into())
 }
 
+pub async fn resolve_command(program: &Path) -> Result<LaunchResolution, PathBuf> {
+    resolve_programs_from(
+        program,
+        &companion_programs(program),
+        std::env::var_os("PATH").as_deref(),
+        cached_login_shell_path().await.as_deref(),
+        &known_install_dirs(),
+    )
+}
+
 pub(crate) fn is_npx(program: &Path) -> bool {
     program
         .file_name()

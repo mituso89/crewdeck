@@ -220,6 +220,10 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["service-key", "list"],
         &["service-key", "add", "--service", "GitLab", "--name", "a"],
         &["service-key", "delete", id],
+        &["check", "add", "npm test"],
+        &["check", "time", id, "45"],
+        &["check", "delete", id],
+        &["check", "clean"],
     ] {
         let output = run(args);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1188,6 +1192,57 @@ fn finish_mode_goes_through_the_running_core() {
         &["finish-mode", "pull-request", "--project", repo_arg],
     );
     assert!(!stopped.status.success());
+}
+
+#[test]
+fn required_checks_are_added_listed_changed_cleaned_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let project = repo.to_str().unwrap();
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    printed(&data, &["say", "hello", "--project", project]);
+    let check = |args: &[&str]| {
+        let args = [&["check", "--project", project], args].concat();
+        printed(&data, &args)
+    };
+
+    assert_eq!(check(&["list"]), "No required checks.\n");
+    let added = check(&["add", "npm test  -- --run"]);
+    assert!(
+        added.starts_with("added ") && added.ends_with("  npm test -- --run  up to 30 min\n"),
+        "{added}"
+    );
+    let id = added.split_whitespace().nth(1).unwrap().to_owned();
+    assert_eq!(check(&["list"]), added.strip_prefix("added ").unwrap());
+    let json: serde_json::Value = serde_json::from_str(&check(&["list", "--json"])).unwrap();
+    assert_eq!(json[0]["id"], id.as_str());
+    assert_eq!(json[0]["minutes"], 30);
+
+    assert_eq!(
+        check(&["time", &id, "45"]),
+        format!("changed {id}  npm test -- --run  up to 45 min\n")
+    );
+    assert_eq!(
+        check(&["clean"]),
+        "project repo has no check folder\n".to_owned()
+    );
+    let refused = run_cli(
+        &data,
+        &["check", "--project", project, "add", "npm test && id"],
+    );
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains("&&"), "{stderr}");
+
+    assert_eq!(
+        check(&["delete", &id]),
+        format!("deleted {id}  npm test -- --run  up to 45 min\n")
+    );
+    assert_eq!(check(&["list"]), "No required checks.\n");
 }
 
 fn add_key(data: &std::path::Path, name: &str, input: &[u8]) -> std::process::Output {
