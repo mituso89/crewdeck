@@ -45,6 +45,9 @@ What is checked is always one commit on its way into one target:
   When the target branch there moves, the results no longer count: `Merge` is not offered, and the checks run again for the new target commit.
   They run on the task's own commit, which crewdeck does not merge with the target first.
   crewdeck notices a move about once a minute while the card is open, and when you press `Merge`.
+  A check that still runs for the older target commit is stopped, and the checks start again from the beginning.
+  So when the target branch moves more often than the checks take, `Merge` is not offered until the branch stays still long enough.
+  Faster checks help here.
 
 crewdeck looks at the results again when you press `Land` or `Merge`.
 If the target branch moved, or you added a check after the card was made, that press is refused and a note names the check that has not run.

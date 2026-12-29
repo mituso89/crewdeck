@@ -246,13 +246,16 @@ async fn the_crewmate_gets_the_output_of_a_failed_check_and_the_fix_can_land() {
         .find(|card| card.title == FAILED)
         .expect("failed card");
     assert_eq!(option_ids(&failed), [CHECK_AGAIN_OPTION, "discard"]);
+    let (time, output) = failed
+        .body_html
+        .split_once(&format!("<code>{NEEDS_FIX}</code> failed in "))
+        .and_then(|(_, rest)| rest.split_once("<pre>"))
+        .expect("the failed command with its result, time and output");
     assert!(
-        failed.body_html.contains("</code> failed in ")
-            && failed.body_html.contains("fixed.txt&#39; does not exist")
-            || failed.body_html.contains("fixed.txt' does not exist"),
-        "{}",
-        failed.body_html
+        time.ends_with(" s") && time.contains(|ch: char| ch.is_ascii_digit()),
+        "{time}"
     );
+    assert!(output.contains("fixed.txt' does not exist"), "{output}");
     assert!(matches!(
         failed.shape,
         CardShape::Decision {
