@@ -98,6 +98,12 @@ impl Requests {
             .find(|card| card.together.is_empty() && is_open(card))
     }
 
+    fn set_pr(&self, index: usize, field: &str, value: Value) {
+        let mut prs = self.gh.state()["prs"].clone();
+        prs[index][field] = value;
+        self.gh.set("prs", prs);
+    }
+
     fn merge_slowly(&self) {
         self.gh.set("mergeMode", Value::from("mergesThenHangs"));
         self.gh.set("hangSeconds", Value::from(2));
@@ -662,9 +668,7 @@ async fn a_second_shared_card_looks_at_every_pull_request_before_it_merges_one()
     assert_eq!(next.together, [two.id, three.id]);
 
     requests.gh.set("refusedMerges", json!([]));
-    let mut prs = requests.gh.state()["prs"].clone();
-    prs[2]["isDraft"] = Value::from(true);
-    requests.gh.set("prs", prs);
+    requests.set_pr(2, "isDraft", Value::from(true));
     let sent = requests.gh.commands("merge");
     answer(&shelf.fixture, &next, "merge").await;
     let note = requests.wait_for_note("0 of 2 pull requests merged").await;
@@ -708,6 +712,100 @@ async fn a_merged_task_that_stays_open_is_named_when_a_settle_finished_the_share
     assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Landed);
     assert_eq!(requests.state_of(one.id), TaskState::Done);
     assert_eq!(requests.state_of(two.id), TaskState::Waiting);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pull_request_closed_between_two_merges_is_named_once_in_the_note() {
+    let (requests, one, two) = Requests::pair().await;
+    let running = requests.settled(&[&one, &two], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    let card = shelf.wait_for_batch_card().await;
+    requests.merge_slowly();
+    answer(&shelf.fixture, &card, "merge").await;
+    wait_until(
+        || requests.gh.state()["prs"][0]["state"] == "MERGED",
+        "the first merge",
+    )
+    .await;
+    requests.set_pr(1, "state", Value::from("CLOSED"));
+    let note = requests.wait_for_note("1 of 2 pull requests merged").await;
+    assert!(
+        note.body_html.contains(&format!(
+            "<p>{}: The pull request was closed on GitHub without merging.",
+            two.key
+        )),
+        "{}",
+        note.body_html
+    );
+    assert_eq!(requests.gh.commands("merge"), 1);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_without_its_folder_leaves_the_shared_card_to_the_others() {
+    let (mut requests, one, two) = Requests::pair().await;
+    let three = requests
+        .shelf
+        .finished("Add three", "three.txt", "three\n")
+        .await;
+    requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+    let running = requests.settled(&[&one, &two, &three], &[]).await;
+    let shelf = running.shelf();
+    let all = shelf.wait_for_batch_card().await;
+    assert_eq!(all.together, [one.id, two.id, three.id]);
+
+    std::fs::remove_dir_all(&three.worktree).expect("remove the folder");
+    let pair = || {
+        shelf
+            .open_batch_card()
+            .filter(|card| card.together == [one.id, two.id])
+    };
+    wait_until(|| pair().is_some(), "a card for the other two").await;
+    let card = pair().expect("shared card");
+    assert!(card.offers("merge"));
+    assert_eq!(batch_state(&shelf.fixture, &all), BatchState::Replaced);
+
+    std::fs::remove_dir_all(&two.worktree).expect("remove the folder");
+    wait_until(
+        || shelf.open_batch_card().is_none(),
+        "the shared card of one task to go away",
+    )
+    .await;
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Replaced);
+    wait_until(
+        || batch_refs(shelf).is_empty(),
+        "the combined commit to be let go",
+    )
+    .await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_cannot_be_fetched_leaves_the_other_targets_their_shared_card() {
+    let (mut requests, one, two) = Requests::pair().await;
+    let shelf = &requests.shelf;
+    let three = shelf.finished("Add three", "three.txt", "three\n").await;
+    let four = shelf.finished("Add four", "four.txt", "four\n").await;
+    requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+    let running = requests.settled(&[&one, &two, &three, &four], &[]).await;
+    let requests = &running.requests;
+    let shelf = running.shelf();
+    shelf.wait_for_batch_card().await;
+
+    for index in [0, 1] {
+        requests.set_pr(index, "baseRefName", Value::from("absent"));
+    }
+    wait_until(
+        || {
+            shelf
+                .open_batch_card()
+                .is_some_and(|card| card.together == [three.id, four.id])
+        },
+        "a card for the target that can be fetched",
+    )
+    .await;
     running.stop().await;
 }
 

@@ -2395,6 +2395,32 @@ async fn shared_merge_stopped_after_a_crash_before_the_first_send_takes_the_answ
 }
 
 #[tokio::test]
+async fn shared_merge_crash_while_taking_the_answer_back_names_only_the_task_to_blame() {
+    let (fixture, _) = crash_while_merging_together("assistant.batch.after-answer", &[]).await;
+    let mut prs = fixture.gh().state()["prs"].clone();
+    prs[1]["isDraft"] = Value::from(true);
+    fixture.gh().set("prs", prs);
+    std::fs::remove_file(&fixture.marker).expect("remove the marker");
+    let mut core = fixture.restart_crashing(
+        "forge.merge.after-refusal",
+        &fixture.assistant_script(&json!([immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = restart_with(&fixture, &json!([immediate_turn(), immediate_turn()]));
+    let body = stopped_note_body(&fixture);
+    assert!(
+        body.contains("<p>DE-2: ") && body.contains("draft"),
+        "{body}"
+    );
+    assert!(!body.contains("DE-1"), "{body}");
+    assert_eq!(fixture.gh().commands("merge"), 0);
+    drop(core);
+}
+
+#[tokio::test]
 async fn shared_merge_crash_after_a_refusal_shows_the_card_of_the_refused_task_again() {
     let (fixture, finished) = crash_while_merging_together("forge.merge.after-refusal", &[1]).await;
     a_stop_after_the_restart_waits_for_a_new_press(&fixture, &finished, "GitHub refused the merge");

@@ -219,10 +219,15 @@ where
                     }),
                 }
             }
-            news.extend(
-                self.offer_batch(&project, &git, Together::Land, joining, left_out, current)
-                    .await?,
-            );
+            match self
+                .offer_batch(&project, &git, Together::Land, joining, left_out, current)
+                .await
+            {
+                Ok(offered) => news.extend(offered),
+                Err(error) => {
+                    tracing::warn!(?error, %project_id, base, "offering finished tasks to land together failed");
+                }
+            }
         }
         Ok(news)
     }

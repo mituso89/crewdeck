@@ -146,10 +146,14 @@ where
         let mut news = Vec::new();
         for (base, members) in waiting {
             let current = open.iter().find(|batch| batch.change.base == base);
-            news.extend(
-                on_heap(|| self.offer_requests(&project, &git, &base, members, current, look))
-                    .await?,
-            );
+            match on_heap(|| self.offer_requests(&project, &git, &base, members, current, look))
+                .await
+            {
+                Ok(offered) => news.extend(offered),
+                Err(error) => {
+                    tracing::warn!(?error, %project_id, base, "offering pull requests together failed");
+                }
+            }
         }
         Ok(news)
     }
@@ -177,12 +181,19 @@ where
         let mut candidates = Vec::new();
         let mut offers = Vec::new();
         for (state, offer) in members {
-            let worktree = git
-                .open_worktree(state.task.id)
-                .await
-                .map_err(|error| map_git_error(&error))?;
-            candidates.push(Candidate::of_request(state, worktree, &offer, &target));
-            offers.push(offer);
+            match git.open_worktree(state.task.id).await {
+                Ok(worktree) => {
+                    candidates.push(Candidate::of_request(state, worktree, &offer, &target));
+                    offers.push(offer);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, task_id = %state.task.id, "a finished task could not be checked for merging together");
+                }
+            }
+        }
+        if candidates.len() < 2 {
+            local.withdraw_any(git, current).await?;
+            return Ok(None);
         }
         if let Some(batch) = current {
             candidates = match Candidate::split_as(candidates, batch) {
@@ -367,12 +378,8 @@ where
             }
         }
         if let Some(stop) = &stop {
-            for (at, member) in members.iter().enumerate().skip(stop.merged) {
-                let reason = if stop.who == Some(at) {
-                    stop.reason.clone()
-                } else {
-                    stop.explained(&members)
-                };
+            let reason = stop.explained(&members);
+            for member in &members[stop.merged..] {
                 on_heap(|| self.take_back_merge(&forge, member.state.task.id, &reason)).await?;
             }
         }
@@ -470,6 +477,13 @@ where
             total: members.len(),
         };
         for (at, member) in members.iter().enumerate() {
+            if let Some(reason) = member.refused_since(pressed) {
+                return Ok(Some(Stop {
+                    merged: 0,
+                    who: Some(at),
+                    reason,
+                }));
+            }
             let problem = match member.offer(&batch.change.base) {
                 Some(offer) => forge
                     .joint_merge_problem(offer.card_id, &joint)
@@ -555,7 +569,7 @@ where
             return Ok(Step::Merged { problem: None });
         }
         let ended = self.answer_ended(forge, task.task_id).await;
-        let problem = match ended {
+        let reason = match ended {
             Ok(PullRequestAnswer::Finished(ending)) if ending.kind == EndingKind::Closed => {
                 return Ok(Step::Stopped {
                     reason: ending.summary(),
@@ -563,16 +577,16 @@ where
             }
             Ok(PullRequestAnswer::Held { reason } | PullRequestAnswer::Refused { reason })
             | Err(AssistantToolError::Refused(reason) | AssistantToolError::Internal(reason)) => {
-                Some(named(&member, &reason))
+                reason
             }
-            Ok(_) => None,
+            Ok(_) => return Ok(Step::Merged { problem: None }),
         };
-        if problem.is_some() && !self.member(task).await?.is_merged() {
-            return Ok(Step::Stopped {
-                reason: problem.unwrap_or_default(),
-            });
+        if !self.member(task).await?.is_merged() {
+            return Ok(Step::Stopped { reason });
         }
-        Ok(Step::Merged { problem })
+        Ok(Step::Merged {
+            problem: Some(named(&member, &reason)),
+        })
     }
 
     async fn result_note(
@@ -629,6 +643,17 @@ fn named(member: &Member, reason: &str) -> String {
     format!("{}: {reason}", member.key())
 }
 
+fn blamed(members: &[Member], member: &Member, reason: &str) -> String {
+    if members
+        .iter()
+        .any(|other| reason.starts_with(&format!("{}: ", other.key())))
+    {
+        reason.to_owned()
+    } else {
+        named(member, reason)
+    }
+}
+
 fn recalled(batch: &MergeBatch, members: &[Member], pressed: i64) -> JointOutcome {
     if batch.state == BatchState::Landed {
         return JointOutcome::Merged {
@@ -639,7 +664,7 @@ fn recalled(batch: &MergeBatch, members: &[Member], pressed: i64) -> JointOutcom
     let merged = merged.count();
     let reason = members
         .get(merged)
-        .and_then(|member| Some(named(member, &member.refused_since(pressed)?)))
+        .and_then(|member| Some(blamed(members, member, &member.refused_since(pressed)?)))
         .unwrap_or_else(|| "a note on one of these tasks says why".to_owned());
     JointOutcome::Stopped {
         merged,
@@ -659,7 +684,7 @@ fn still_open(merged: &[Member]) -> Vec<String> {
 impl Stop {
     fn explained(&self, members: &[Member]) -> String {
         match self.who.and_then(|at| members.get(at)) {
-            Some(member) => named(member, &self.reason),
+            Some(member) => blamed(members, member, &self.reason),
             None => self.reason.clone(),
         }
     }
