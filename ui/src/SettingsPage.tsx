@@ -92,6 +92,10 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     changeBuilderModel,
     rememberProjectCommand,
     forgetProjectCommand,
+    addCheck,
+    changeCheckMinutes,
+    deleteCheck,
+    cleanChecks,
     startRemoveProject,
     cancelRemoveProject,
     removeKey,
@@ -211,9 +215,18 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     onForget: forgetProjectCommand,
   };
 
+  const required = {
+    checks: view?.projectChecks ?? [],
+    onAdd: addCheck,
+    onMinutesChange: changeCheckMinutes,
+    onDelete: deleteCheck,
+    onClean: cleanChecks,
+  };
+
   const projectRowProps = {
     review,
     remembered,
+    required,
     removeState,
     onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
@@ -393,6 +406,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
                   removeState={removeState}
                   review={review}
                   remembered={remembered}
+                  required={required}
                   shared={shared}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}

@@ -86,6 +86,7 @@ const settingsView: SettingsView = {
   anthropicKey: null,
   projects: [],
   rememberedCommands: [],
+  projectChecks: [],
   sharedCards: [],
   crewModels: [],
   notifyCards: true,

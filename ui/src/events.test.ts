@@ -60,6 +60,14 @@ describe("eventWords", () => {
       "this project configures the agent to approve some tools by itself",
     );
     expect(eventDot(event({ type: "agentSelfApprovalConfigured" }))).toBe("hot");
+    const change = { base: "main", baseHead: "b", head: "h" };
+    expect(eventWords(event({ type: "checksStarted", ...change, commands: ["npm test"] }))).toBe("Required check started");
+    expect(eventWords(event({ type: "checksStarted", ...change, commands: ["a", "b"] }))).toBe("2 required checks started");
+    expect(eventWords(event({ type: "checksEnded", ...change, failed: [] }))).toBe("Required checks passed");
+    expect(eventWords(event({ type: "checksEnded", ...change, failed: ["npm test"] }))).toBe(
+      "Required check failed: npm test",
+    );
+    expect(eventWords(event({ type: "checksStopped", ...change }))).toBe("Required checks stopped");
     expect(eventWords(event({ type: "rememberedCommandAllowed", sessionId: "s", command: "npm test" }))).toBe(
       "Allowed without a card: npm test",
     );
