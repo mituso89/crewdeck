@@ -80,6 +80,8 @@ az boards work-item show --id "$number" --query "fields.[\"System.Title\", \"Sys
 - The text must be UTF-8 and at most 200 KB, and all text files of the first message together at most 400 KB.
   When the script prints nothing, nothing is added.
 - When the script fails, or crewdeck quits while it runs, the task starts without the text, and the task record says so.
+- While crewdeck has [paused](#when-a-hook-is-paused) the script, it does not run, and the record of each new task says that the text is missing and why the script is paused.
+  A script that you turned off leaves no note.
 - A task from `Start again` and a task that was moved here do not run it.
 
 ## When a hook is paused

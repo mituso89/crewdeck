@@ -376,6 +376,25 @@ async fn a_failed_check_is_told_once_for_a_commit_whatever_else_blocks_the_merge
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_failed_checks_with_the_same_name_are_named_once() {
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    fixture
+        .webhook(
+            HookKind::Webhook,
+            &[HookEvent::CheckFailed],
+            &service.address,
+        )
+        .await;
+    let driver = fixture.driver();
+    let checks = ["lint: failed", "test: failed", "test: failed"];
+    let failed = merge_card("head-1", Some(PullRequestNeed::FailedCheck), &checks);
+    show_merge_card(&fixture, failed).await;
+    assert_eq!(service.next().await.json()["data"]["check"], "lint, test");
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_crewmate_that_gets_a_fresh_agent_session_did_not_start_again() {
     let fixture = Fixture::new().await;
     let mut service = Service::answering(&[]).await;

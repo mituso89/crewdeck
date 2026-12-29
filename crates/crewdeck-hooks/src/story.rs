@@ -229,9 +229,10 @@ fn failed_check<'a>(event: &'a TaskEvent, before: &[TaskEvent]) -> Option<Happen
         .filter(|(_, old)| old.head == shown.head)
         .flat_map(|(_, old)| failed_checks(old.checks))
         .collect::<HashSet<_>>();
-    let failed = failed_checks(shown.checks)
+    let mut failed = failed_checks(shown.checks)
         .filter(|check| !told.contains(check))
         .collect::<Vec<_>>();
+    failed.dedup();
     (!failed.is_empty()).then(|| Happening::CheckFailed {
         check: failed.join(", "),
         url: shown.url,

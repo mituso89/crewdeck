@@ -293,7 +293,7 @@ impl Reader {
             &self.conn,
             &format!(
                 "SELECT {HOOK_COLUMNS} FROM hooks
-                 WHERE kind = 'beforeStart' AND enabled = 1
+                 WHERE kind = 'beforeStart' AND (enabled = 1 OR paused_reason IS NOT NULL)
                    AND (project_id IS NULL OR project_id = ?1)
                  ORDER BY created_at_ms, id"
             ),
@@ -498,8 +498,12 @@ impl Writer {
         task_id: TaskId,
     ) -> Result<StartScript> {
         self.write(move |tx, now| {
-            if !hook(tx, hook_id)?.enabled {
-                return Ok(StartScript::Skip("it was turned off".to_owned()));
+            let found = hook(tx, hook_id)?;
+            if !found.enabled {
+                return Ok(StartScript::Skip(found.paused_reason.map_or_else(
+                    || "it was turned off".to_owned(),
+                    |reason| format!("crewdeck paused it because {reason}"),
+                )));
             }
             let ran: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM hook_runs WHERE hook_id = ?1 AND task_id = ?2 AND event_seq IS NULL)",
