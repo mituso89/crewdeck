@@ -6,14 +6,16 @@
 
 mod support;
 
+use std::time::Duration;
+
 use crewdeck_hooks::{SigningKey, signing_key_link};
 use crewdeck_store::{
     HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, PullRequestCardDetails,
 };
 use crewdeck_types::{
     CardShape, DecisionOption, HookEvent, HookKind, KeySource, PULL_REQUEST_CLOSED_REASON,
-    PULL_REQUEST_MERGED_REASON, PullRequestEnd, PullRequestNeed, SessionRole, SessionState,
-    TaskEventKind, TaskState,
+    PULL_REQUEST_MERGED_REASON, PullRequestNeed, SessionRole, SessionState, TaskEventKind,
+    TaskState,
 };
 use serde_json::{Value, json};
 
@@ -37,16 +39,16 @@ fn decision() -> CardShape {
 fn merge_card(
     head: &str,
     need: Option<PullRequestNeed>,
-    ended: Option<PullRequestEnd>,
+    checks: &[&str],
 ) -> PullRequestCardDetails {
     PullRequestCardDetails {
         url: URL.to_owned(),
         head: head.to_owned(),
         base: "main".to_owned(),
         base_head: None,
-        checks: vec!["lint: passed".to_owned(), "unit tests: failed".to_owned()],
+        checks: checks.iter().map(|check| (*check).to_owned()).collect(),
         task_head: head.to_owned(),
-        ended,
+        ended: None,
         need,
     }
 }
@@ -288,15 +290,24 @@ async fn a_whole_pull_request_story_sends_each_fact_once() {
             .await
             .unwrap();
     }
-    show_merge_card(&fixture, merge_card("head-2", None, None)).await;
+    let pending = ["lint: passed", "unit tests: pending"];
+    show_merge_card(&fixture, merge_card("head-2", None, &pending)).await;
     for _ in 0..2 {
-        let failed = merge_card("head-2", Some(PullRequestNeed::FailedCheck), None);
+        let failed = merge_card(
+            "head-2",
+            Some(PullRequestNeed::FailedCheck),
+            &["lint: passed", "unit tests: failed"],
+        );
         show_merge_card(&fixture, failed).await;
-        show_merge_card(&fixture, merge_card("head-2", None, None)).await;
+        show_merge_card(&fixture, merge_card("head-2", None, &pending)).await;
     }
     show_merge_card(
         &fixture,
-        merge_card("head-2", Some(PullRequestNeed::Merge), None),
+        merge_card(
+            "head-2",
+            Some(PullRequestNeed::Merge),
+            &["lint: passed", "unit tests: passed"],
+        ),
     )
     .await;
     writer
@@ -330,15 +341,115 @@ async fn a_whole_pull_request_story_sends_each_fact_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_check_is_told_once_for_a_commit_whatever_else_blocks_the_merge() {
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    fixture
+        .webhook(
+            HookKind::Webhook,
+            &[HookEvent::CheckFailed],
+            &service.address,
+        )
+        .await;
+    let driver = fixture.driver();
+    let draft = Some(PullRequestNeed::Attention);
+    let conflict = Some(PullRequestNeed::Conflict);
+    let failed = Some(PullRequestNeed::FailedCheck);
+    for (head, need, checks) in [
+        ("head-1", draft, ["lint: pending", "unit tests: pending"]),
+        ("head-1", draft, ["lint: pending", "unit tests: failed"]),
+        ("head-1", conflict, ["lint: pending", "unit tests: failed"]),
+        ("head-1", failed, ["lint: failed", "unit tests: failed"]),
+        ("head-2", conflict, ["lint: passed", "unit tests: failed"]),
+        ("head-2", failed, ["lint: passed", "unit tests: failed"]),
+    ] {
+        show_merge_card(&fixture, merge_card(head, need, &checks)).await;
+    }
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        told.push(service.next().await.json()["data"]["check"].clone());
+    }
+    assert_eq!(told, ["unit tests", "lint", "unit tests"]);
+    fixture.all_events_read().await;
+    assert_eq!(fixture.runs().len(), 3);
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crewmate_that_gets_a_fresh_agent_session_did_not_start_again() {
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    fixture
+        .webhook(
+            HookKind::Webhook,
+            &[HookEvent::TaskStarted],
+            &service.address,
+        )
+        .await;
+    let driver = fixture.driver();
+    let session = fixture.start_session(SessionRole::Builder).await;
+    service.next().await;
+    let writer = fixture.store.writer();
+    writer
+        .replace_acp_session(session.id, "fresh", None)
+        .await
+        .unwrap();
+    fixture.all_events_read().await;
+    assert_eq!(fixture.runs().len(), 1);
+    writer
+        .set_session_state(session.id, SessionState::Closed, None)
+        .await
+        .unwrap();
+    fixture.start_session(SessionRole::Builder).await;
+    service.next().await;
+    assert_eq!(fixture.runs().len(), 2);
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_cannot_be_saved_is_saved_a_second_later_and_sent_once() {
+    for column in ["tries", "result"] {
+        let (fixture, mut waits) = Fixture::with_waits().await;
+        let mut service = Service::answering(&[]).await;
+        fixture
+            .webhook(
+                HookKind::Webhook,
+                &[HookEvent::TaskStarted],
+                &service.address,
+            )
+            .await;
+        fixture.change_database(&format!(
+            "CREATE TRIGGER no_room BEFORE UPDATE OF {column} ON hook_runs
+             BEGIN SELECT RAISE(ABORT, 'no space left'); END"
+        ));
+        let driver = fixture.driver();
+        fixture.start_session(SessionRole::Builder).await;
+        let again_at_ms = tokio::time::timeout(Duration::from_secs(20), waits.recv())
+            .await
+            .expect("a pause after the failed write")
+            .unwrap();
+        assert_eq!(again_at_ms, START_MS + 1_000);
+        assert_eq!(fixture.runs()[0].succeeded, None);
+        fixture.change_database("DROP TRIGGER no_room");
+        fixture.clock.advance_to(again_at_ms);
+        service.next().await;
+        let run = fixture.run_that(|run| run.succeeded.is_some()).await;
+        assert_eq!((run.succeeded, run.tries), (Some(true), 1));
+        service.nothing_more();
+        driver.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_finished_task_says_how_it_ended() {
-    for ending in [
-        "landed",
-        "discarded",
-        "closed",
-        "moved",
-        "done",
-        "cancelled",
-        "failed",
+    for (ending, told) in [
+        ("landed", true),
+        ("discarded", true),
+        ("closed", true),
+        ("cancelled", true),
+        ("moved", false),
+        ("done", false),
+        ("failed", false),
     ] {
         let fixture = Fixture::new().await;
         let mut service = Service::answering(&[]).await;
@@ -396,6 +507,12 @@ async fn a_finished_task_says_how_it_ended() {
                 .unwrap();
         } else {
             settle(&fixture, to, reason).await;
+        }
+        if !told {
+            fixture.all_events_read().await;
+            assert!(fixture.runs().is_empty(), "{ending}");
+            driver.shutdown().await;
+            continue;
         }
         let message = service.next().await.json();
         assert_eq!(message["data"]["result"], ending);

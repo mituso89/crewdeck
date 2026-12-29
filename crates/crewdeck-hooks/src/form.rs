@@ -47,7 +47,7 @@ impl<'a> Summary<'a> {
             }
             HookMessage::CheckFailed { data, .. } => Self::new(
                 &data.task,
-                "failed a required check",
+                "reports that a check failed",
                 Some(format!("Check: {}", data.check)),
                 data.url.as_deref(),
             ),
@@ -90,9 +90,6 @@ const fn result_words(result: HookResult) -> &'static str {
         HookResult::Discarded => "was discarded",
         HookResult::Closed => "ended: its pull request was closed",
         HookResult::Cancelled => "was cancelled",
-        HookResult::Done => "is done, with nothing to merge",
-        HookResult::Failed => "failed",
-        HookResult::Moved => "moved to another computer",
     }
 }
 

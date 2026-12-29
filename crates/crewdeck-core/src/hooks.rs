@@ -10,7 +10,7 @@ use crewdeck_types::{
     SecretText, ServiceKey, SetHookEnabled,
 };
 
-use crate::service_keys::has_label;
+use crate::service_keys::{has_label, is_same_label};
 use crate::{ServiceKeyError, ServiceKeys, command_error, read, remove_project};
 
 const RUNS_SHOWN: i64 = 3;
@@ -235,11 +235,17 @@ impl Hooks {
         address: SecretText,
     ) -> Result<SavedKeys, HookServiceError> {
         let known = self.keys.list().await?;
+        let hooks = read(&self.store, |reader| reader.hooks(0)).await?;
+        let used = hooks.iter().flat_map(links).collect::<Vec<_>>();
         let signed = kind == HookKind::Webhook;
-        let is_free = |link: &KeyLink| {
-            find(&known, link).is_none()
-                && (!signed || find(&known, &signing_key_link(link)).is_none())
+        let is_taken = |link: &KeyLink| {
+            find(&known, link).is_some()
+                || used.iter().any(|used| {
+                    is_same_label((&used.service, &used.name), (&link.service, &link.name))
+                })
         };
+        let is_free =
+            |link: &KeyLink| !is_taken(link) && (!signed || !is_taken(&signing_key_link(link)));
         let link = std::iter::once(name.to_owned())
             .chain((2_u64..).map(|number| format!("{name} {number}")))
             .map(|name| KeyLink {

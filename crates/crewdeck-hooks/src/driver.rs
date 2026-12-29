@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crewdeck_store::{DueHookRun, HOOK_TRIES, HookOutcome, NewHookRun, Reader, Store};
-use crewdeck_types::{HookId, HookKind, HookMessage, KeySource, TaskId};
+use crewdeck_types::{HookId, HookKind, HookMessage, HookMessageId, KeySource, TaskId};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -167,13 +167,11 @@ impl Hooks {
     async fn carry_out(&self, run: DueHookRun) {
         let writer = self.store.writer();
         let run_id = run.id;
-        let tries = match writer.start_hook_run(run_id).await {
-            Ok(Some(tries)) => tries,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(%error, %run_id, "a hook could not start");
-                return;
-            }
+        let started = self
+            .until_saved(run_id, || writer.start_hook_run(run_id))
+            .await;
+        let Some(Some(tries)) = started else {
+            return;
         };
         let repeats = !run.hook.kind.runs_a_program();
         let outcome = match self.deliver(run).await {
@@ -183,8 +181,25 @@ impl Hooks {
                 None => HookOutcome::Failed { detail },
             },
         };
-        if let Err(error) = writer.finish_hook_run(run_id, outcome).await {
-            tracing::warn!(%error, %run_id, "the end of a hook could not be recorded");
+        self.until_saved(run_id, || writer.finish_hook_run(run_id, outcome.clone()))
+            .await;
+    }
+
+    async fn until_saved<T, W>(&self, run_id: HookMessageId, write: impl Fn() -> W) -> Option<T>
+    where
+        W: Future<Output = crewdeck_store::Result<T>>,
+    {
+        let clock = self.store.clock();
+        loop {
+            match write().await {
+                Ok(saved) => return Some(saved),
+                Err(_) if self.store.is_closed() => return None,
+                Err(error) => {
+                    tracing::warn!(%error, %run_id, "a hook run could not be saved, trying again");
+                }
+            }
+            let again_at_ms = clock.now_ms().saturating_add(DRIVER_RETRY_MS);
+            clock.sleep_until(again_at_ms).await;
         }
     }
 

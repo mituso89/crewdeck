@@ -387,7 +387,7 @@ fn slack_gets_one_text_with_the_same_facts() {
         "FQ-12 started\nAdd dark mode\nProject: free qr",
         "FQ-12 needs a merge decision\nAdd dark mode\nProject: free qr\nCard: Merge \"Add dark mode\"?\nhttps://github.com/acme/free-qr/pull/8",
         "FQ-12 opened a pull request\nAdd dark mode\nProject: free qr\nhttps://github.com/acme/free-qr/pull/8",
-        "FQ-12 failed a required check\nAdd dark mode\nProject: free qr\nCheck: cargo test --locked",
+        "FQ-12 reports that a check failed\nAdd dark mode\nProject: free qr\nCheck: cargo test --locked",
         "FQ-12 was merged\nAdd dark mode\nProject: free qr\nhttps://github.com/acme/free-qr/pull/8",
         "FQ-12 has a crewmate that stopped\nAdd dark mode\nProject: free qr",
     ]

@@ -106,6 +106,38 @@ async fn a_key_the_user_already_has_is_left_alone() {
 }
 
 #[tokio::test]
+async fn a_new_hook_never_takes_the_key_name_of_a_hook_whose_key_is_gone() {
+    for kind in [HookKind::Slack, HookKind::Teams, HookKind::Webhook] {
+        let fixture = Fixture::new();
+        let writer = fixture.store.writer();
+        let project = writer.create_project("harbor", "/harbor").await.unwrap();
+        let in_project = || AddHook {
+            project_id: Some(project.id),
+            name: "my service".to_owned(),
+            ..webhook(kind)
+        };
+        let old = fixture.hooks.add(webhook(kind)).await.unwrap().hook_id;
+        let replaced = fixture.hooks.add(in_project()).await.unwrap().hook_id;
+        for key in fixture.keys.list().await.unwrap() {
+            fixture.keys.delete(key.id).await.unwrap();
+        }
+        fixture.hooks.delete(replaced).await.unwrap();
+
+        let added = fixture.hooks.add(in_project()).await.unwrap();
+        let problem = |id| {
+            let hook = added.hooks.iter().find(|hook| hook.id == id).unwrap();
+            hook.key_problem.clone()
+        };
+        assert!(problem(old).unwrap().contains("no longer saved"));
+        assert_eq!(problem(added.hook_id), None);
+
+        let left = fixture.hooks.delete(old).await.unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].key_problem, None);
+    }
+}
+
+#[tokio::test]
 async fn a_refused_hook_leaves_no_key_behind() {
     let fixture = Fixture::new();
     fixture.hooks.add(webhook(HookKind::Teams)).await.unwrap();

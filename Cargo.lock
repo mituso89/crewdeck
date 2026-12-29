@@ -1087,6 +1087,7 @@ dependencies = [
  "hmac",
  "jiff 1.1.0",
  "reqwest",
+ "rusqlite",
  "serde_json",
  "sha2",
  "tempfile",

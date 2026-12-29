@@ -270,7 +270,7 @@ export interface HookPullRequest {
   url: string;
 }
 
-export type HookResult = "landed" | "merged" | "discarded" | "closed" | "cancelled" | "done" | "failed" | "moved";
+export type HookResult = "landed" | "merged" | "discarded" | "closed" | "cancelled";
 
 export interface HookRun {
   id: HookMessageId;

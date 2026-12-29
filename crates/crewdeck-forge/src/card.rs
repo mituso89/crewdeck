@@ -68,7 +68,10 @@ impl CardDraft {
                     .as_ref()
                     .and_then(|card| card.base.clone())
                     .unwrap_or_else(|| UNKNOWN_BASE.to_owned()),
-                shown.and_then(|card| card.checks).unwrap_or_default(),
+                shown
+                    .filter(|card| card.head == record.head)
+                    .and_then(|card| card.checks)
+                    .unwrap_or_default(),
             ),
         };
         let problem = match status {

@@ -93,14 +93,15 @@ Turn the hook on again after you fixed the cause; it then starts with what happe
 
 There are six events.
 `card.waiting` follows the same rule as desktop notifications, so a pull request card that is only refreshed sends nothing new.
+`check.failed` is sent once for each check that failed on a commit, not again each time the card is refreshed.
 
 | Event | When |
 |---|---|
 | `task.started` | A crewmate starts on a task; review crewmates do not count |
 | `card.waiting` | A card starts to need you |
 | `pull_request.opened` | A pull request is opened |
-| `check.failed` | A check on the task's pull request failed |
-| `task.finished` | A task is over; `result` says how |
+| `check.failed` | A check failed on the task's pull request, also while the pull request is a draft or has a conflict |
+| `task.finished` | A task landed, was merged, discarded or cancelled, or its pull request was closed; `result` says which |
 | `crewmate.stopped` | A crewmate stopped and will not go on by itself |
 
 ## The JSON message
@@ -127,7 +128,7 @@ Some events add more:
 |---|---|
 | `card.waiting` | `card.kind` (`decision`, `permission` or `merge`), `card.title`, and `url` if there is one |
 | `pull_request.opened` | `url` |
-| `check.failed` | `check`, the names of the failed checks, and `url` if there is one |
+| `check.failed` | `check`, the names of the checks that failed since the last message for this commit, and `url` if there is one |
 | `task.finished` | `result` (see below), and `url` if there is one |
 
 | `result` | Meaning |
@@ -137,9 +138,8 @@ Some events add more:
 | `discarded` | You discarded the work |
 | `closed` | The pull request was closed without merging |
 | `cancelled` | The task was cancelled |
-| `done` | The task is done, and there was nothing to merge |
-| `failed` | The task failed |
-| `moved` | The task moved to another computer |
+
+Three endings send no `task.finished`: the task failed, the task is done with nothing to merge, and the task moved to another computer.
 
 A fact that does not exist is left out.
 The exact shape is `HookMessage` in [the JSON Schema](../contract/crewdeck.schema.json).
@@ -216,5 +216,5 @@ https://github.com/me/free-qr/pull/8
 
 - The Slack and Teams forms are covered by automated tests only.
   They have not been sent to a real Slack or Teams channel yet.
-- `check.failed` knows only the checks on a pull request.
+- `check.failed` knows only the checks on a pull request, and it does not know which of them the repository needs before a merge.
 - Scripts have been tested on Linux only.

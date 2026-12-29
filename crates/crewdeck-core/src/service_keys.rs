@@ -87,9 +87,12 @@ fn one_spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+pub(crate) fn is_same_label(one: (&str, &str), other: (&str, &str)) -> bool {
+    one.0.to_lowercase() == other.0.to_lowercase() && one.1.to_lowercase() == other.1.to_lowercase()
+}
+
 pub(crate) fn has_label(key: &ServiceKey, service: &str, name: &str) -> bool {
-    key.service.to_lowercase() == service.to_lowercase()
-        && key.name.to_lowercase() == name.to_lowercase()
+    is_same_label((&key.service, &key.name), (service, name))
 }
 
 fn checked_label(what: &'static str, text: &str) -> Result<String, ServiceKeyError> {

@@ -1,12 +1,13 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crewdeck_hooks::{HookDriver, SigningKey, signing_key_link, start_hooks};
 use crewdeck_store::{NewAgentSession, NewHook, Store};
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, Hook, HookEvent, HookKind, HookRun, KeyAnswer,
+    AgentKind, AgentSession, AgentSessionId, Clock, Hook, HookEvent, HookKind, HookRun, KeyAnswer,
     KeyLink, KeyRefusal, KeySource, ManualClock, Project, SecretText, SessionRole, Task,
     WorkerLocation,
 };
@@ -122,15 +123,46 @@ pub struct Fixture {
     pub task: Task,
 }
 
+#[derive(Debug)]
+struct WatchedClock {
+    clock: ManualClock,
+    waits: mpsc::UnboundedSender<i64>,
+}
+
+impl Clock for WatchedClock {
+    fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    fn sleep_until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let _ = self.waits.send(at_ms);
+        self.clock.sleep_until(at_ms)
+    }
+}
+
 impl Fixture {
     pub async fn new() -> Self {
+        let clock = ManualClock::new(START_MS);
+        Self::on_clock(clock.clone(), Arc::new(clock)).await
+    }
+
+    pub async fn with_waits() -> (Self, mpsc::UnboundedReceiver<i64>) {
+        let clock = ManualClock::new(START_MS);
+        let (waits, asked) = mpsc::unbounded_channel();
+        let watched = WatchedClock {
+            clock: clock.clone(),
+            waits,
+        };
+        (Self::on_clock(clock, Arc::new(watched)).await, asked)
+    }
+
+    async fn on_clock(clock: ManualClock, store_clock: Arc<dyn Clock>) -> Self {
         let dir = tempfile::tempdir().expect("folder");
         let repo = dir.path().join("free-qr");
         std::fs::create_dir_all(&repo).expect("repo");
-        let clock = ManualClock::new(START_MS);
         let path = dir.path().join("data").join("crewdeck.db");
         std::fs::create_dir_all(path.parent().expect("data")).expect("data");
-        let store = Arc::new(Store::open_with_clock(path, Arc::new(clock.clone())).expect("store"));
+        let store = Arc::new(Store::open_with_clock(path, store_clock).expect("store"));
         let project = store
             .writer()
             .create_project("free qr", repo.to_string_lossy().into_owned())
@@ -153,6 +185,29 @@ impl Fixture {
 
     pub fn data_dir(&self) -> PathBuf {
         self.dir.path().join("data")
+    }
+
+    pub fn change_database(&self, sql: &str) {
+        rusqlite::Connection::open(self.data_dir().join("crewdeck.db"))
+            .and_then(|database| database.execute_batch(sql))
+            .expect("database change");
+    }
+
+    pub async fn all_events_read(&self) {
+        let mut changes = self.store.subscribe_changes();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !self
+                .store
+                .reader()
+                .and_then(|reader| reader.hooks_behind())
+                .expect("hooks")
+                .is_empty()
+            {
+                changes.changed().await.expect("the store is open");
+            }
+        })
+        .await
+        .expect("the events in time");
     }
 
     pub fn driver(&self) -> HookDriver {

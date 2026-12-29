@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crewdeck_store::Reader;
 use crewdeck_types::{
     AgentSessionId, Card, CardId, CardShape, HookEvent, HookMessage, HookResult,
@@ -144,7 +146,10 @@ impl Story {
         let (before, rest) = self.events.split_at(index);
         let happening = match &self.events[index].kind {
             TaskEventKind::SessionRecorded { session_id } if self.builders.contains(session_id) => {
-                Some(Happening::Started)
+                let known = before.iter().any(|event| {
+                    matches!(&event.kind, TaskEventKind::SessionRecorded { session_id: old } if old == session_id)
+                });
+                (!known).then_some(Happening::Started)
             }
             TaskEventKind::CardEmitted { card_id } => self.waiting(*card_id, before, rest),
             TaskEventKind::PullRequestMergeCardPosted { .. } => {
@@ -210,17 +215,24 @@ fn is_new_need(shown: &MergeCard<'_>, before: &[TaskEvent]) -> bool {
         .is_none_or(|last| last.need != shown.need || last.head != shown.head)
 }
 
-fn failed_check<'a>(event: &'a TaskEvent, before: &[TaskEvent]) -> Option<Happening<'a>> {
-    let (_, shown) = merge_card(event)?;
-    if shown.need != Some(PullRequestNeed::FailedCheck) || !is_new_need(&shown, before) {
-        return None;
-    }
-    let failed = shown
-        .checks
+fn failed_checks(checks: &[String]) -> impl Iterator<Item = &str> {
+    checks
         .iter()
         .filter_map(|line| line.strip_suffix(FAILED_CHECK_END))
+}
+
+fn failed_check<'a>(event: &'a TaskEvent, before: &[TaskEvent]) -> Option<Happening<'a>> {
+    let (_, shown) = merge_card(event)?;
+    let told = before
+        .iter()
+        .filter_map(merge_card)
+        .filter(|(_, old)| old.head == shown.head)
+        .flat_map(|(_, old)| failed_checks(old.checks))
+        .collect::<HashSet<_>>();
+    let failed = failed_checks(shown.checks)
+        .filter(|check| !told.contains(check))
         .collect::<Vec<_>>();
-    Some(Happening::CheckFailed {
+    (!failed.is_empty()).then(|| Happening::CheckFailed {
         check: failed.join(", "),
         url: shown.url,
     })
@@ -235,8 +247,9 @@ fn opened_url(before: &[TaskEvent]) -> Option<&str> {
 
 fn result(to: TaskState, reason: Option<&str>, before: &[TaskEvent]) -> Option<HookResult> {
     match to {
-        TaskState::Queued | TaskState::Running | TaskState::Waiting => return None,
-        TaskState::Failed => return Some(HookResult::Failed),
+        TaskState::Queued | TaskState::Running | TaskState::Waiting | TaskState::Failed => {
+            return None;
+        }
         TaskState::Cancelled => return Some(HookResult::Cancelled),
         TaskState::Done => {}
     }
@@ -247,11 +260,14 @@ fn result(to: TaskState, reason: Option<&str>, before: &[TaskEvent]) -> Option<H
             _ => {}
         }
     }
-    let ending = before.iter().rev().find_map(|event| match event.kind {
-        TaskEventKind::LocalMerged { .. } => Some(HookResult::Landed),
-        TaskEventKind::LocalDiscarded { .. } => Some(HookResult::Discarded),
-        TaskEventKind::MovedAway { .. } => Some(HookResult::Moved),
-        _ => None,
-    });
-    Some(ending.unwrap_or(HookResult::Done))
+    before
+        .iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalMerged { .. } => Some(Some(HookResult::Landed)),
+            TaskEventKind::LocalDiscarded { .. } => Some(Some(HookResult::Discarded)),
+            TaskEventKind::MovedAway { .. } => Some(None),
+            _ => None,
+        })
+        .flatten()
 }
