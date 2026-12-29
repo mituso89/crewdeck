@@ -29,8 +29,10 @@ pub use profile::{
     AgentProfile, CLAUDE_ADAPTER, CODEX_ADAPTER, Launch, ModelSelection, PermissionOptionIds,
     SteerMode,
 };
-pub use programs::{LaunchResolution, command_search_path, resolve_launch};
-pub use runtime::{AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents};
+pub use programs::{LaunchResolution, command_search_path, resolve_command, resolve_launch};
+pub use runtime::{
+    AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents, GITHUB_TOKEN_ENV,
+};
 pub use sandbox::SandboxPaths;
 pub use types::{
     AgentInfo, AuthMethodInfo, BuiltInTools, CheckReport, CheckRequest, CostSnapshot, GitHubTokens,
