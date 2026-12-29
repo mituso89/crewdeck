@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crewdeck_store::{DueHookRun, HOOK_TRIES, HookOutcome, NewHookRun, Reader, Store};
-use crewdeck_types::{HookId, HookKind, HookMessage, HookMessageId, KeySource, TaskId};
+use crewdeck_types::{Hook, HookId, HookKind, HookMessage, HookMessageId, KeySource, TaskId};
 use tokio::sync::Notify;
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -129,7 +129,9 @@ impl Hooks {
 
     async fn queue_new_events(&self) -> crewdeck_store::Result<()> {
         loop {
-            let found = self.read(new_runs).await?;
+            let found = self
+                .read(|reader| new_runs(reader)?.collect::<crewdeck_store::Result<Vec<_>>>())
+                .await?;
             if found.is_empty() {
                 return Ok(());
             }
@@ -296,47 +298,143 @@ struct NewRuns {
     runs: Vec<NewHookRun>,
 }
 
-fn new_runs(reader: &Reader) -> crewdeck_store::Result<Vec<NewRuns>> {
+fn new_runs(
+    reader: &Reader,
+) -> crewdeck_store::Result<impl Iterator<Item = crewdeck_store::Result<NewRuns>>> {
+    let behind = reader.hooks_behind()?;
+    Ok(behind
+        .into_iter()
+        .filter_map(|(hook, after)| new_runs_of(reader, &hook, after).transpose()))
+}
+
+fn new_runs_of(
+    reader: &Reader,
+    hook: &Hook,
+    after: i64,
+) -> crewdeck_store::Result<Option<NewRuns>> {
+    let events = reader.events_after(after, EVENTS_AT_ONCE)?;
+    let Some(through) = events.last().map(|event| event.seq) else {
+        return Ok(None);
+    };
     let mut stories: HashMap<TaskId, Option<Story>> = HashMap::new();
-    let mut found = Vec::new();
-    for (hook, after) in reader.hooks_behind()? {
-        let events = reader.events_after(after, EVENTS_AT_ONCE)?;
-        let Some(through) = events.last().map(|event| event.seq) else {
+    let mut runs = Vec::new();
+    for event in events {
+        let Some(task_id) = event.task_id else {
             continue;
         };
-        let mut runs = Vec::new();
-        for event in events {
-            let Some(task_id) = event.task_id else {
-                continue;
-            };
-            let story = match stories.entry(task_id) {
-                Entry::Occupied(known) => known.into_mut(),
-                Entry::Vacant(place) => place.insert(Story::read(reader, task_id)?),
-            };
-            let Some(story) = story else {
-                continue;
-            };
-            if hook.project_id.is_some_and(|id| id != story.project.id) {
-                continue;
-            }
-            runs.extend(
-                story
-                    .hook_events(event.seq)
-                    .into_iter()
-                    .filter(|happened| hook.events.contains(happened))
-                    .map(|happened| NewHookRun {
-                        task_id,
-                        event: happened,
-                        event_seq: event.seq,
-                    }),
-            );
+        let story = match stories.entry(task_id) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(place) => place.insert(Story::read(reader, task_id)?),
+        };
+        let Some(story) = story else {
+            continue;
+        };
+        if hook.project_id.is_some_and(|id| id != story.project.id) {
+            continue;
         }
-        found.push(NewRuns {
-            hook_id: hook.id,
-            after,
-            through,
-            runs,
-        });
+        runs.extend(
+            story
+                .hook_events(event.seq)
+                .into_iter()
+                .filter(|happened| hook.events.contains(happened))
+                .map(|happened| NewHookRun {
+                    task_id,
+                    event: happened,
+                    event_seq: event.seq,
+                }),
+        );
     }
-    Ok(found)
+    Ok(Some(NewRuns {
+        hook_id: hook.id,
+        after,
+        through,
+        runs,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use crewdeck_store::{NewHook, Store};
+    use crewdeck_types::{
+        CardShape, DecisionOption, HookEvent, HookKind, KeyAnswer, KeyLink, KeyRefusal, KeySource,
+        TaskId,
+    };
+
+    use super::{Hooks, new_runs};
+
+    struct NoKeys;
+
+    impl KeySource for NoKeys {
+        fn key<'a>(&'a self, link: &'a KeyLink) -> KeyAnswer<'a> {
+            Box::pin(async move { Err(KeyRefusal::Missing(link.clone())) })
+        }
+    }
+
+    async fn ask(store: &Store, task_id: TaskId) {
+        let shape = CardShape::Decision {
+            options: vec![DecisionOption {
+                id: "yes".to_owned(),
+                label: "Yes".to_owned(),
+                recommended: false,
+            }],
+            answer: None,
+            expired_at_ms: None,
+        };
+        let writer = store.writer();
+        writer
+            .emit_card(task_id, "Keep it?", "body", shape)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_event_saved_between_the_reads_of_two_hooks_is_queued_once_for_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let writer = store.writer();
+        let project = writer.create_project("harbor", "/harbor").await.unwrap();
+        let task = writer.create_task(project.id, "work", "").await.unwrap();
+        for name in ["first", "second"] {
+            let new = NewHook {
+                name: name.to_owned(),
+                project_id: None,
+                kind: HookKind::Script,
+                events: vec![HookEvent::CardWaiting],
+                command: Some(vec!["/no/such".to_owned()]),
+                key: None,
+            };
+            writer.add_hook(new).await.unwrap();
+        }
+
+        ask(&store, task.id).await;
+        let reader = store.reader().unwrap();
+        let mut reads = new_runs(&reader).unwrap();
+        let first = reads.next().unwrap().unwrap();
+        ask(&store, task.id).await;
+        let second = reads.next().unwrap().unwrap();
+        assert!(first.through < second.through);
+        for new in [first, second] {
+            writer
+                .queue_hook_runs(new.hook_id, new.after, new.through, new.runs)
+                .await
+                .unwrap();
+        }
+        let hooks = Hooks {
+            store: Arc::clone(&store),
+            keys: Arc::new(NoKeys),
+            data_dir: PathBuf::new(),
+        };
+        hooks.queue_new_events().await.unwrap();
+
+        assert!(reader.hooks_behind().unwrap().is_empty());
+        let queued = reader.hooks(100).unwrap();
+        let queued = queued
+            .iter()
+            .map(|hook| (hook.name.as_str(), hook.runs.len()))
+            .collect::<Vec<_>>();
+        assert_eq!(queued, [("first", 2), ("second", 2)]);
+    }
 }
