@@ -9,8 +9,9 @@ This page says which hosts crewdeck knows, what crewdeck promises on each of the
 | --- | --- | --- |
 | github.com | Yes | The [GitHub CLI](https://cli.github.com) `gh`, with your own sign-in |
 | gitlab.com and your own GitLab server | Yes, there called merge requests | The web API of GitLab, with an access token that you give crewdeck |
+| Azure DevOps on `dev.azure.com`, also with an old `visualstudio.com` address | Yes | The web API of Azure DevOps, with an access token that you give crewdeck |
 
-No other host works yet, and GitHub Enterprise servers do not work.
+No other host works yet, and GitHub Enterprise servers and an Azure DevOps Server that you run yourself do not work.
 A project on another host can still use `Land here`.
 How a finished task becomes a pull request is described in [Pull request](guide.md#pull-request).
 
@@ -92,6 +93,61 @@ The two other methods want every branch to be up to date, so there each merge re
   The tasks ran in `crewdeck-cli`; in the desktop app only Settings > Code hosts was tried by hand.
   Not tested: gitlab.com itself, SSH, merge trains, required approvals, pipelines for merged results, and the app on macOS or Windows.
 
+## Azure DevOps
+
+### What you need
+
+- An `origin` remote on Azure DevOps, over HTTPS or SSH, as Azure DevOps shows it under `Clone`.
+- Git that can already push to it. crewdeck pushes with your own Git sign-in, not with the access token.
+- A personal access token for this one organization with the scope `Code: Read & write`, for an account that may complete pull requests in the project.
+  In Azure DevOps, make it under `User settings` > `Personal access tokens`, give it an end date, and replace it here before that day.
+
+### Connect an organization
+
+In the desktop app, open Settings > Code hosts.
+Under `Add an Azure DevOps organization`, type its address, such as `dev.azure.com/example`, paste the token and press `Save`.
+crewdeck asks Azure DevOps once whether the token works, and saves nothing when it does not.
+You can also paste the address of a repository; crewdeck keeps only the organization, and one token serves all its projects.
+
+Without a desktop, use a second terminal while `crewdeck-cli run` is running:
+
+```sh
+crewdeck-cli code-host add --kind azure-devops --address dev.azure.com/example < token.txt
+```
+
+Then set the project's `Finish` choice to `Pull request`.
+
+Changing and removing the token works as for [GitLab](#connect-a-server), and the token is [kept in the same place](#where-the-token-is-kept), with the service `Azure DevOps`.
+Without a connected organization, crewdeck pushes nothing and says what is missing.
+
+### What the card shows
+
+- **Checks:** every branch policy that applies, with the name you gave it, such as a build or comments that must be resolved, and every status that another tool set on the pull request or its commit.
+  An optional policy counts too: while it runs or when it failed, `Merge` is not offered.
+  A status for an older push is left out.
+- **Reviews:** a policy that asks for reviewers must be met first.
+  A vote `Wait for author` or `Reject` also blocks `Merge`, whoever gave it.
+- A pull request that is set to auto-complete is not merged by crewdeck, because Azure DevOps does that by itself.
+
+### What Merge does
+
+crewdeck completes the pull request with a squash and sends the exact commit on the card.
+It never asks to bypass a policy, to delete the branch or to change linked work items.
+
+- Just before that, crewdeck reads the branch again and stops when it moved.
+- Azure DevOps merges in the background.
+  crewdeck reads the pull request until it is completed; when that takes long, the card says so, and crewdeck finishes the task when it sees the merge.
+- Azure DevOps does not say beforehand whether your account may complete the pull request, so that refusal comes after the press.
+- crewdeck does not merge when a policy forbids squashing; the card then says to merge on Azure DevOps.
+
+### Limits
+
+- [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
+- If you rename the organization, the project or the repository while a pull request is open, crewdeck cannot follow it.
+- Tested only with a scripted server that answers like Azure DevOps, not with a real Azure DevOps project.
+  So one thing is not proven by crewdeck itself: that Azure DevOps refuses the merge when the branch moves in the moment between crewdeck's last read and the merge.
+  Other projects report that it does, with the message `TF401192`.
+
 ## What is the same on every host
 
 These rules belong to crewdeck, not to the host:
@@ -153,7 +209,7 @@ Rules for a new host:
   Use `Unknown` when the host gives no answer, or one that you do not know.
   After `Hidden` or `Unknown`, crewdeck needs an open pull request that is behind its target and still `Ready` as proof.
 
-The GitHub part is `src/gh.rs`, and the GitLab part is `src/gitlab.rs`.
+The GitHub part is `src/gh.rs`, the GitLab part is `src/gitlab.rs`, and the Azure DevOps part is `src/azure.rs` with its folder.
 
 A host that is reached through its web API uses two shared parts:
 
@@ -163,7 +219,8 @@ A host that is reached through its web API uses two shared parts:
 The saved servers are in the `code_hosts` table, and `CodeHosts` in `crewdeck-core` adds, lists and removes them for the app and the CLI.
 A new kind needs a `CodeHostKind`, its `HostWords` with a rule in `HostWords::of_request`, and an entry with its Settings texts and the same rule in `ui/src/codeHosts.ts`.
 
-`tests/gitlab.rs` runs the GitLab part against a scripted server.
+`tests/gitlab.rs` and `tests/azure.rs` run the GitLab and the Azure DevOps part against a scripted server on this computer.
+For that, the address of an Azure DevOps organization may also be a plain `http://` address on this computer, such as `http://127.0.0.1:8080/example`.
 `src/host/tests.rs` runs the shared rules with a second, scripted host.
 
 These parts are still written for GitHub only:

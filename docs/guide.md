@@ -229,7 +229,7 @@ A task keeps the agent of its first builder for every later builder, even if the
 
 The `Finish` choice on the row is `Land here` or `Pull request`.
 `Land here` is the default and pushes nothing.
-With `Pull request`, crewdeck pushes each finished task branch to GitHub or GitLab and opens a pull request; read [Pull request](#pull-request) before you choose it.
+With `Pull request`, crewdeck pushes each finished task branch to GitHub, GitLab or Azure DevOps and opens a pull request; read [Pull request](#pull-request) before you choose it.
 
 `Share cards` is off for every project until you turn it on; see [Sharing a card as a link](#sharing-a-card-as-a-link).
 
@@ -444,7 +444,7 @@ They stay in crewdeck's data folder and come back if you add the same repository
 
 Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for GitLab or Azure DevOps.
 crewdeck uses a saved key itself and never gives one to the assistant or a crewmate.
-The access tokens of your [code hosts](code-hosts.md#gitlab) are kept here too.
+The access tokens of your [code hosts](code-hosts.md) are kept here too.
 The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
@@ -1176,12 +1176,12 @@ Choose this per project: open Settings, open the Projects section, and set `Fini
 
 It needs three things:
 
-- an `origin` remote on github.com, on gitlab.com or on your own GitLab server; GitHub Enterprise servers are not supported
+- an `origin` remote on github.com, on gitlab.com, on your own GitLab server or on dev.azure.com; GitHub Enterprise servers and Azure DevOps Server are not supported
 - the target branch, with every commit your task started from, already on `origin`
-- for GitHub, the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`; for GitLab, an access token in Settings > Code hosts
+- for GitHub, the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`; for GitLab and Azure DevOps, an access token in Settings > Code hosts
 
 On GitLab a pull request is called a merge request, and the cards say so.
-The rest of this section says GitHub, but it holds for GitLab as well; [Code hosts](code-hosts.md#gitlab) explains the setup and what is different there.
+The rest of this section says GitHub, but it holds for GitLab and Azure DevOps as well; [Code hosts](code-hosts.md) explains the setup and what is different there.
 
 **What is sent to GitHub, and when.**
 When a task is finished, has passed the project's [required checks](checks.md), and is reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
@@ -1427,13 +1427,13 @@ Use a branch name you like; the example above is only a suggestion.
 
 ### Pull requests and sign-in
 
-A project can finish its tasks with a pull request on GitHub or GitLab instead of Land; see [Pull request](#pull-request).
+A project can finish its tasks with a pull request on GitHub, GitLab or Azure DevOps instead of Land; see [Pull request](#pull-request).
 
 A crewmate can also use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
 A pull request made that way is managed outside crewdeck's own merge cards.
 
-In a project set to `Pull request`, crewdeck does not pass GitHub or GitLab tokens from its environment, such as `GH_TOKEN` or `GITLAB_TOKEN`, to the crewmates and reviewers it starts.
-It also refuses a builder command that plainly prints the sign-in of `gh` or `glab`, such as `gh auth token`, and tells the crewmate why.
+In a project set to `Pull request`, crewdeck does not pass GitHub, GitLab or Azure DevOps tokens from its environment, such as `GH_TOKEN`, `GITLAB_TOKEN` or `AZURE_DEVOPS_EXT_PAT`, to the crewmates and reviewers it starts.
+It also refuses a builder command that plainly prints the sign-in of `gh` or `glab`, or a token for Azure DevOps, such as `gh auth token`, and tells the crewmate why.
 This is best effort: it recognizes a few common commands, and a crewmate can still use the stored sign-in in a command you approve.
 A project set to `Land here` has neither limit; such a command shows the ordinary permission card.
 A crewmate that is already running when you change the setting keeps what it started with until it is started again.
@@ -1701,7 +1701,7 @@ Then keep the copy, and make a new clone of the project.
 ## Task branches
 
 In the project on your computer, the branch of a task is `crewdeck/work/<task id>/task`, so every task branch has its own ref folder.
-On GitHub or GitLab, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
+On GitHub, GitLab or Azure DevOps, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
 Use the first name for Git commands in the project folder or a task folder, and the second name for the branch on `origin`.
 
 Version 0.5.0 and older used `crewdeck/task/<task id>` in both places.
@@ -1845,8 +1845,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - The model of the assistant and of Devin and Codex builders cannot be chosen.
 - If crewdeck does not know the model of an earlier builder of a task, for example a Devin cloud builder that never reported one, it cannot compare a reviewer with that builder and does not say so.
-- Pull request cards work with github.com and GitLab only, merge only by squash, and do not add pull requests to a merge queue.
-- What was tested with GitLab is listed under [Limits](code-hosts.md#limits) of Code hosts.
+- Pull request cards work with github.com, GitLab and Azure DevOps only, merge only by squash, and do not add pull requests to a merge queue.
+- What was tested with GitLab and Azure DevOps is listed under Limits of [GitLab](code-hosts.md#limits) and [Azure DevOps](code-hosts.md#limits-1) in Code hosts.
 - Pull request cards have been tested on github.com by hand once, on Linux, with HTTPS and Claude for the assistant, the crew and the reviewer: merge, a moved commit, a conflict, a failed check, a signed-out `gh`, squash merging switched off, a lost answer, Discard, and starting again.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
 - If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
