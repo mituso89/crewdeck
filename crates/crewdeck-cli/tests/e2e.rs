@@ -17,7 +17,8 @@ use crewdeck_acp::{
 use crewdeck_crew::{CrewRuntime, CrewRuntimes, ResumeOutcome};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentKind, Card, InboxMessage, InboxRecipient, SessionRole, SessionState, SteerTask, SubmitText,
+    AgentKind, Card, InboxMessage, InboxRecipient, Keys, SessionRole, SessionState, SteerTask,
+    SubmitText,
 };
 use serde_json::{Value, json};
 use support::{
@@ -856,9 +857,16 @@ async fn quitting_while_the_assistant_is_starting_never_uses_up_a_crewmate() {
         let data = crewmate.data();
         let crew = crew_runtimes(crewmate.dir.path());
         let startup = tokio::spawn(async move {
-            crewdeck_core::start_assistant_unless_quit(store, &data, assistant, crew, async {
-                let _ = quit_rx.await;
-            })
+            crewdeck_core::start_assistant_unless_quit(
+                store,
+                &data,
+                assistant,
+                crew,
+                Keys::default(),
+                async {
+                    let _ = quit_rx.await;
+                },
+            )
             .await
             .is_none()
         });
