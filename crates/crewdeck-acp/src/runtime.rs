@@ -371,7 +371,7 @@ fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
     ]);
 }
 
-pub const CODE_HOST_TOKEN_ENV: [&str; 7] = [
+pub const CODE_HOST_TOKEN_ENV: [&str; 9] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -379,6 +379,8 @@ pub const CODE_HOST_TOKEN_ENV: [&str; 7] = [
     "GITLAB_TOKEN",
     "GITLAB_ACCESS_TOKEN",
     "OAUTH_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
+    "SYSTEM_ACCESSTOKEN",
 ];
 
 fn prepare_environment(

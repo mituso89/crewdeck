@@ -187,6 +187,8 @@ async fn main() -> FakeResult<()> {
                 "GITLAB_TOKEN":std::env::var("GITLAB_TOKEN").ok(),
                 "GITLAB_ACCESS_TOKEN":std::env::var("GITLAB_ACCESS_TOKEN").ok(),
                 "OAUTH_TOKEN":std::env::var("OAUTH_TOKEN").ok(),
+                "AZURE_DEVOPS_EXT_PAT":std::env::var("AZURE_DEVOPS_EXT_PAT").ok(),
+                "SYSTEM_ACCESSTOKEN":std::env::var("SYSTEM_ACCESSTOKEN").ok(),
                 "PATH":std::env::var("PATH").ok(),
                 "CREWDECK_AGENT_SESSION":std::env::var("CREWDECK_AGENT_SESSION").ok(),
                 "CODEX_CONFIG":std::env::var("CODEX_CONFIG").ok(),

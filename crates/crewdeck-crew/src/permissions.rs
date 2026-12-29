@@ -21,8 +21,10 @@ pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
+const AZURE_DEVOPS_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's Azure DevOps sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 const GITLAB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitLab sign-in. This project finishes with a merge request: crewdeck pushes the task branch and opens the merge request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 const GITHUB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitHub sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
+const AZURE_DEVOPS_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const KEY_STORE_REFUSED: &str = "crewdeck refused your command because it would read this computer's key store. crewdeck keeps the user's service keys there and never gives them to a crewmate, so do not try to read them another way. Go on with the task without them, and say so in your report if the task cannot be finished without a key.";
 
 pub(crate) struct ReviewerPermissions {
@@ -1072,6 +1074,13 @@ fn code_host_sign_in_refusal(command: &str) -> Option<&'static str> {
     {
         return Some(GITLAB_SIGN_IN_REFUSED);
     }
+    let lower = plain.to_lowercase();
+    let asks_for_token = ["get-access-token", "get-azaccesstoken", "azd auth token"]
+        .iter()
+        .any(|mark| lower.contains(mark));
+    if asks_for_token && lower.contains(AZURE_DEVOPS_RESOURCE) {
+        return Some(AZURE_DEVOPS_SIGN_IN_REFUSED);
+    }
     [
         "gh auth token",
         "auth status --show-token",
@@ -1664,6 +1673,26 @@ mod builder_credential_tests {
         }
 
         assert_eq!(explained(&fixture, "GitLab sign-in"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_prints_the_azure_devops_sign_in_is_rejected_and_explained_once() {
+        let mut fixture = Fixture::new(None).await;
+        fixture.permissions.github_tokens = GitHubTokens::Withheld;
+        for command in [
+            "az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798",
+            "echo hi && az  account 'get-access-token' --scope 499B84AC-1321-427f-aa17-267ca6975798/.default",
+            "azd auth token --scope 499b84ac-1321-427f-aa17-267ca6975798/.default",
+            "pwsh -c 'Get-AzAccessToken -ResourceUrl 499b84ac-1321-427f-aa17-267ca6975798'",
+        ] {
+            assert_rejected_without_card(&fixture, command_request(command)).await;
+        }
+
+        assert_eq!(explained(&fixture, "Azure DevOps sign-in"), 1);
+        assert_eq!(
+            super::code_host_sign_in_refusal("az account get-access-token --resource-type arm"),
+            None
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
