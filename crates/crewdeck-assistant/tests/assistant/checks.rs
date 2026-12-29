@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewdeck_acp::AcpRuntime;
@@ -6,7 +6,8 @@ use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_git::Git;
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardShape, FinishMode, Task, TaskEventKind, TaskId, TaskState,
+    CHECK_AGAIN_OPTION, Card, CardShape, CareLevel, FinishMode, Task, TaskEventKind, TaskId,
+    TaskState,
 };
 use serde_json::{Value, json};
 
@@ -14,6 +15,7 @@ use crate::finish::{
     answer, cards, create_spawn_turn, crew_commit_turn, events, quick_fixture, ref_exists, run_git,
     settle_turn, task, wait_until,
 };
+use crate::review::{install_crew_script, reviewer_turn};
 use crate::support::{
     FakeGh, Fixture, fake_program_path, git_output, immediate_turn, mcp_results, read_log_lines,
     received_prompts,
@@ -353,23 +355,51 @@ async fn deleting_the_failed_check_lets_the_work_land() {
     let running = Running::start(fixture).await;
     running.card(FAILED).await;
     running.fixture.wait_for_assistant_empty().await;
-    let check = running
-        .fixture
-        .read(crewdeck_store::Reader::project_checks)
-        .remove(0);
-    running
-        .fixture
-        .store
-        .writer()
-        .delete_project_check(check.id)
-        .await
-        .expect("delete check");
+    delete_only_check(&running.fixture).await;
     let card = running.card(MERGE).await;
     assert!(!card.body_html.contains("Required checks"));
     let open = running
         .fixture
         .read(|reader| reader.open_decisions(running.task.id));
     assert_eq!(open.len(), 1, "{open:?}");
+    running.stop().await;
+}
+
+async fn delete_only_check(fixture: &Fixture) {
+    let check = fixture
+        .read(crewdeck_store::Reader::project_checks)
+        .remove(0);
+    fixture
+        .store
+        .writer()
+        .delete_project_check(check.id)
+        .await
+        .expect("delete check");
+}
+
+#[tokio::test]
+async fn deleting_a_running_check_lets_the_work_go_on() {
+    let hang = format!("\"{}\" hang", fake_program_path().display());
+    let fixture = fixture_with(
+        &[&hang],
+        &[create_spawn_turn(), settle_turn(), settle_turn()],
+        &[crew_commit_turn()],
+    )
+    .await;
+    let running = Running::start(fixture).await;
+    let folder = running
+        .fixture
+        .dir
+        .path()
+        .join("worktrees")
+        .join("checks")
+        .join(running.fixture.project.id.to_string());
+    wait_until(|| folder.join("hello.txt").exists(), "the check folder").await;
+    running.fixture.wait_for_assistant_empty().await;
+    assert!(cards(&running.fixture, running.task.id).is_empty());
+
+    delete_only_check(&running.fixture).await;
+    running.card(MERGE).await;
     running.stop().await;
 }
 
@@ -458,6 +488,18 @@ async fn a_check_that_runs_when_crewdeck_stops_starts_again() {
     );
 }
 
+async fn use_pull_requests(fixture: &mut Fixture) -> FakeGh {
+    let gh = FakeGh::install(fixture.dir.path(), &fixture.dir.path().join("repo"));
+    fixture.gh_search_path = Some(gh.search_path.clone());
+    fixture
+        .store
+        .writer()
+        .set_project_finish_mode(fixture.project.id, FinishMode::PullRequest)
+        .await
+        .expect("finish mode");
+    gh
+}
+
 #[tokio::test]
 async fn a_failed_check_keeps_the_branch_off_the_code_host() {
     let mut fixture = fixture_with(
@@ -482,14 +524,7 @@ async fn a_failed_check_keeps_the_branch_off_the_code_host() {
         "crew-session",
         &json!([crew_commit_turn(), fix, immediate_turn()]),
     ));
-    let gh = FakeGh::install(fixture.dir.path(), &fixture.dir.path().join("repo"));
-    fixture.gh_search_path = Some(gh.search_path.clone());
-    fixture
-        .store
-        .writer()
-        .set_project_finish_mode(fixture.project.id, FinishMode::PullRequest)
-        .await
-        .expect("finish mode");
+    let gh = use_pull_requests(&mut fixture).await;
     let running = Running::start(fixture).await;
     running.card(FAILED).await;
     let origin = running.fixture.dir.path().join("origin.git");
@@ -529,9 +564,6 @@ async fn a_failed_check_keeps_the_branch_off_the_code_host() {
     )
     .await;
     assert_eq!(gh.commands("merge"), 0);
-    let held = running.card("Not ready to merge: Add hello.txt").await;
-    assert!(held.offers(CHECK_AGAIN_OPTION));
-    answer(&running.fixture, &held, CHECK_AGAIN_OPTION).await;
     wait_until(
         || {
             running
@@ -554,4 +586,213 @@ async fn a_failed_check_keeps_the_branch_off_the_code_host() {
     )
     .await;
     running.stop().await;
+}
+
+fn commit(dir: &Path, args: &[&str]) -> String {
+    let mut commit = vec![
+        "-c",
+        "user.name=crewdeck-test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+    ];
+    commit.extend_from_slice(args);
+    run_git(dir, &commit);
+    git_output(dir, &["rev-parse", "HEAD"])
+}
+
+fn move_target_on_origin(fixture: &Fixture) -> String {
+    let dir = fixture.dir.path();
+    let other = dir.join("other-computer");
+    run_git(
+        dir,
+        &["clone", "-q", "-b", "main", "origin.git", "other-computer"],
+    );
+    let moved = commit(&other, &["--allow-empty", "-m", "other work"]);
+    run_git(&other, &["push", "-q", "origin", "main"]);
+    moved
+}
+
+struct OpenPullRequest {
+    running: Running,
+    gh: FakeGh,
+    card: Card,
+}
+
+impl OpenPullRequest {
+    async fn start(check: &str, later_turns: &[Value], poll: Option<Duration>) -> Self {
+        let mut turns = vec![create_spawn_turn(), settle_turn(), settle_turn()];
+        turns.extend_from_slice(later_turns);
+        let mut fixture = fixture_with(&[check], &turns, &[crew_commit_turn()]).await;
+        let gh = use_pull_requests(&mut fixture).await;
+        if let Some(poll) = poll {
+            fixture.pull_request_poll = poll;
+        }
+        let running = Running::start(fixture).await;
+        let card = running.card(MERGE).await;
+        running.fixture.wait_for_assistant_empty().await;
+        Self { running, gh, card }
+    }
+
+    fn origin(&self) -> PathBuf {
+        self.running.fixture.dir.path().join("origin.git")
+    }
+
+    fn pushed_head(&self) -> String {
+        let branch = format!("refs/heads/{}", Git::branch_name(self.running.task.id));
+        git_output(&self.origin(), &["rev-parse", &branch])
+    }
+
+    fn worktree(&self) -> PathBuf {
+        let worktrees = self.running.fixture.dir.path().join("worktrees");
+        worktrees.join(self.running.task.id.to_string())
+    }
+
+    fn checked_targets(&self) -> Vec<String> {
+        events(&self.running.fixture, self.running.task.id)
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                TaskEventKind::ChecksEnded { base_head, .. } => Some(base_head),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn wait_for_newer_merge_card(&self) -> Card {
+        let found = || {
+            self.running
+                .fixture
+                .read(|reader| reader.open_decisions(self.running.task.id))
+                .into_iter()
+                .find(|card| card.title == MERGE && card.id != self.card.id)
+        };
+        wait_until(|| found().is_some(), "a newer merge card").await;
+        found().expect("card")
+    }
+}
+
+#[tokio::test]
+async fn a_moved_target_refuses_the_merge_and_runs_the_checks_again() {
+    let open = OpenPullRequest::start("git --version", &[], None).await;
+    let first = open.checked_targets();
+    let moved = move_target_on_origin(&open.running.fixture);
+    answer(&open.running.fixture, &open.card, "merge").await;
+
+    let card = open.wait_for_newer_merge_card().await;
+    assert_eq!(open.gh.commands("merge"), 0);
+    assert_eq!(open.checked_targets(), [first[0].clone(), moved]);
+    let refusal = cards(&open.running.fixture, open.running.task.id)
+        .into_iter()
+        .find(|card| card.title.starts_with("Not merged"))
+        .expect("the refusal");
+    assert!(
+        refusal.body_html.contains("git --version") && refusal.body_html.contains("has not run"),
+        "{}",
+        refusal.body_html
+    );
+
+    answer(&open.running.fixture, &card, "merge").await;
+    wait_until(
+        || task(&open.running.fixture, open.running.task.id).state == TaskState::Done,
+        "the merge",
+    )
+    .await;
+    assert_eq!(open.gh.commands("merge"), 1);
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn the_reviewer_of_a_pull_request_is_told_which_checks_passed() {
+    let mut fixture = fixture_with(
+        &["git --version"],
+        &[
+            create_spawn_turn(),
+            settle_turn(),
+            settle_turn(),
+            settle_turn(),
+        ],
+        &[],
+    )
+    .await;
+    use_pull_requests(&mut fixture).await;
+    move_target_on_origin(&fixture);
+    install_crew_script(
+        &fixture,
+        &json!([crew_commit_turn(), immediate_turn()]),
+        "opus",
+        &json!([reviewer_turn("looksGood", "no problems", &json!([]))]),
+        &["swe-2-1-medium", "opus"],
+    );
+    let writer = fixture.store.writer();
+    writer
+        .set_project_care(fixture.project.id, CareLevel::Default)
+        .await
+        .expect("default care");
+    let running = Running::start(fixture).await;
+    running.card(MERGE).await;
+    let told = received_prompts(&read_log_lines(&running.fixture.crew_log));
+    assert!(
+        told.iter()
+            .any(|prompt| prompt.contains("- `git --version` passed in")),
+        "{told:?}"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_moved_target_is_checked_again_without_a_press() {
+    let poll = Some(Duration::from_millis(100));
+    let open = OpenPullRequest::start("git --version", &[], poll).await;
+    let moved = move_target_on_origin(&open.running.fixture);
+    open.wait_for_newer_merge_card().await;
+    assert_eq!(open.checked_targets().last(), Some(&moved));
+    assert_eq!(open.gh.commands("merge"), 0);
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn deleting_the_failed_check_pushes_the_newer_commit_of_a_pull_request() {
+    let needs_hello = "git cat-file -e HEAD:hello.txt";
+    let open = OpenPullRequest::start(
+        needs_hello,
+        &[settle_turn(), immediate_turn(), settle_turn()],
+        None,
+    )
+    .await;
+    let worktree = open.worktree();
+    run_git(&worktree, &["rm", "-q", "hello.txt"]);
+    let newer = commit(&worktree, &["-m", "Remove hello.txt"]);
+    open.running.fixture.post_user("settle it again").await;
+    wait_until(
+        || open.running.history().last() == Some(&format!("ended [{needs_hello}]")),
+        "the failed check",
+    )
+    .await;
+    open.running.fixture.wait_for_assistant_empty().await;
+    assert_ne!(open.pushed_head(), newer);
+
+    delete_only_check(&open.running.fixture).await;
+    wait_until(|| open.pushed_head() == newer, "the newer commit on origin").await;
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn check_again_goes_on_with_a_passed_commit_that_is_not_pushed() {
+    let open = OpenPullRequest::start(
+        "git --version",
+        &[settle_turn(), immediate_turn(), settle_turn()],
+        None,
+    )
+    .await;
+    let newer = commit(&open.worktree(), &["--allow-empty", "-m", "More work"]);
+    open.running.fixture.post_user("settle it again").await;
+    let held = open.running.card("Not ready to merge: Add hello.txt").await;
+    open.running.fixture.wait_for_assistant_empty().await;
+    assert!(held.body_html.contains("passed in"), "{}", held.body_html);
+    assert_ne!(open.pushed_head(), newer);
+
+    answer(&open.running.fixture, &held, CHECK_AGAIN_OPTION).await;
+    wait_until(|| open.pushed_head() == newer, "the newer commit on origin").await;
+    open.running.stop().await;
 }

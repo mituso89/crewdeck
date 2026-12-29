@@ -76,6 +76,7 @@ impl Git {
                 "worktree",
                 "add",
                 "--force",
+                "--force",
                 "--no-checkout",
                 "--detach",
                 path,
@@ -123,8 +124,11 @@ impl Git {
         if std::fs::symlink_metadata(path).is_ok() {
             remove_folder(path).await?;
         }
-        self.execute(&self.repo, argv!["worktree", "remove", "--force", path])
-            .await?;
+        self.execute(
+            &self.repo,
+            argv!["worktree", "remove", "--force", "--force", path],
+        )
+        .await?;
         Ok(())
     }
 }

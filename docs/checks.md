@@ -37,13 +37,17 @@ A slow check therefore holds up the checks of other tasks, but not the crewmates
 
 What is checked is always one commit on its way into one target:
 
-- For `Land here` projects, a result counts only for the same command, the same commit and the same commit of the target branch.
-  If the target branch moved so that the task needs a rebase, the checks do not run; they run on the rebased work.
+- A result counts only for the same command, the same commit and the same commit of the target branch.
+- For `Land here` projects, that is the target branch on this computer.
+  If it moved so that the task needs a rebase, the checks do not run; they run on the rebased work.
 - For [tasks that land together](guide.md#landing-several-tasks-together), crewdeck also checks the combined commit, before it offers the shared card.
-- For `Pull request` projects, the checks run before the branch is pushed, and a result counts for that commit also when the target branch on the code host moves.
+- For `Pull request` projects, that is the target branch on the code host, and the checks run before the branch is pushed.
+  When the target branch there moves, the results no longer count: `Merge` is not offered, and the checks run again for the new target commit.
+  They run on the task's own commit, which crewdeck does not merge with the target first.
+  crewdeck notices a move about once a minute while the card is open, and when you press `Merge`.
 
 crewdeck looks at the results again when you press `Land` or `Merge`.
-If you added a check after the card was made, that press is refused and a note names the check that has not run.
+If the target branch moved, or you added a check after the card was made, that press is refused and a note names the check that has not run.
 
 If crewdeck quits or crashes while a check runs, that check counts as not run and starts again at the next start.
 
@@ -61,7 +65,8 @@ The card has two buttons:
 - `Discard` drops the work, as on every [merge card](guide.md#discard).
 
 When a pull request is already open, its card shows the required checks, and `Check again` there runs them again.
-When tasks pass alone but not together, the shared card says so and offers only `Check again`; each task keeps its own card.
+When tasks pass alone but not together, the shared card says so and offers only `Check again`.
+It has no `Discard`, because each task keeps its own card with `Discard`, so you choose for each task what to drop.
 
 There is no button to land work past a failed check.
 If a check is wrong for the project, delete it in Settings; crewdeck then looks at the held work again.

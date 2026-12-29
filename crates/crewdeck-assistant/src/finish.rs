@@ -10,8 +10,8 @@ use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Reader, Store};
 use crewdeck_types::{
     AgentSession, CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding,
-    CheckedFor, DecisionOption, LocalMergeAction, Project, ProjectId, SessionModels, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState, verified_review_at,
+    DecisionOption, LocalMergeAction, Project, ProjectId, SessionModels, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState, verified_review_at,
 };
 
 use crate::backend::{
@@ -21,7 +21,7 @@ use crate::keyed_task::KeyedTask;
 use crate::on_heap;
 use crate::prompt::overtaken_guidance;
 
-pub(crate) use checks::{ChecksOutcome, FailedChecks, pushed};
+pub(crate) use checks::{ChecksOutcome, FailedChecks, PassedChecks, pushed};
 
 pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
 pub(crate) const DISCARD_OPTION: &str = LocalMergeAction::Discard.option_id();
@@ -229,16 +229,10 @@ where
         let change = inspection.change(state.project.id);
         let mut checks_html = String::new();
         if inspection.can_fast_forward {
-            if let Some(reason) = self
-                .held_back_by_checks(&change, CheckedFor::ThisTarget)
-                .await?
-            {
+            if let Some(reason) = self.held_back_by_checks(&change).await? {
                 return Err(AssistantToolError::Refused(reason));
             }
-            checks_html = self
-                .required_checks(&change, CheckedFor::ThisTarget)
-                .await?
-                .html();
+            checks_html = self.required_checks(&change).await?.html();
         }
         let current = open
             .iter()
@@ -524,10 +518,7 @@ where
                 }
                 if !inspection.landed
                     && let Some(reason) = self
-                        .held_back_by_checks(
-                            &inspection.change(state.project.id),
-                            CheckedFor::ThisTarget,
-                        )
+                        .held_back_by_checks(&inspection.change(state.project.id))
                         .await?
                 {
                     return self
@@ -699,9 +690,7 @@ where
         let change = inspection.change(state.project.id);
         let mut checks_html = String::new();
         if !rebase_needed {
-            let checks = self
-                .required_checks(&change, CheckedFor::ThisTarget)
-                .await?;
+            let checks = self.required_checks(&change).await?;
             if checks.standing() != CheckStanding::Passed {
                 return Ok(false);
             }

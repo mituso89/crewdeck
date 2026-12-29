@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crewdeck_types::{
-    CheckCommand, CheckId, CheckResult, CheckRun, CheckedFor, CommitIntoTarget, ProjectCheck,
-    ProjectId, RequiredCheck, RequiredChecks, TaskEventKind, TaskId,
+    CheckCommand, CheckId, CheckResult, CheckRun, CommitIntoTarget, ProjectCheck, ProjectId,
+    RequiredCheck, RequiredChecks, TaskEventKind, TaskId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
@@ -99,15 +99,11 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<CheckRun> {
     }))
 }
 
-pub(crate) fn required(
-    conn: &Connection,
-    change: &CommitIntoTarget,
-    checked_for: CheckedFor,
-) -> Result<RequiredChecks> {
+pub(crate) fn required(conn: &Connection, change: &CommitIntoTarget) -> Result<RequiredChecks> {
     let mut statement = conn.prepare_cached(
         "SELECT result, last_output, started_at_ms, ended_at_ms FROM check_runs
          WHERE project_id = ?1 AND head = ?2 AND command = ?3
-           AND (?4 OR (base = ?5 AND base_head = ?6))
+           AND base = ?4 AND base_head = ?5
          ORDER BY rowid DESC LIMIT 1",
     )?;
     let mut checks = Vec::new();
@@ -118,7 +114,6 @@ pub(crate) fn required(
                     change.project_id.to_string(),
                     change.head,
                     command_json(&command)?,
-                    checked_for == CheckedFor::AnyTarget,
                     change.base,
                     change.base_head,
                 ],
@@ -219,12 +214,16 @@ impl Reader {
             .collect())
     }
 
-    pub fn required_checks(
-        &self,
-        change: &CommitIntoTarget,
-        checked_for: CheckedFor,
-    ) -> Result<RequiredChecks> {
-        required(&self.conn, change, checked_for)
+    pub fn has_required_checks(&self, project_id: ProjectId) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM project_checks WHERE project_id = ?1)",
+            [project_id.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn required_checks(&self, change: &CommitIntoTarget) -> Result<RequiredChecks> {
+        required(&self.conn, change)
     }
 
     pub fn next_waiting_check(&self) -> Result<Option<WaitingCheck>> {

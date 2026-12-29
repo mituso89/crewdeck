@@ -290,12 +290,6 @@ pub enum CheckStanding {
     Failed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckedFor {
-    ThisTarget,
-    AnyTarget,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequiredChecks(pub Vec<RequiredCheck>);
 

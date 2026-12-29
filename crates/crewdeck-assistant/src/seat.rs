@@ -660,7 +660,11 @@ where
             match on_heap(|| backend.answer_pull_request(*card_id)).await {
                 Ok(PullRequestAnswer::NotPullRequest) => {}
                 Ok(
-                    answer @ (PullRequestAnswer::Refused { .. } | PullRequestAnswer::Held { .. }),
+                    answer @ (PullRequestAnswer::Refused { .. }
+                    | PullRequestAnswer::Held { .. }
+                    | PullRequestAnswer::CheckedAgain {
+                        ready_to_push: true,
+                    }),
                 ) => pull_request_answer = Some(answer),
                 Ok(answer) if has_note => pull_request_answer = Some(answer),
                 Ok(_) => {

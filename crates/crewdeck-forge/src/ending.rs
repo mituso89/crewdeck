@@ -77,7 +77,7 @@ impl Ended {
         let base = shown
             .as_ref()
             .and_then(|shown| shown.base.clone())
-            .unwrap_or_else(|| "unknown".to_owned());
+            .unwrap_or_else(|| card::UNKNOWN_BASE.to_owned());
         if let Some(head) = card::recorded_merge(&state.events) {
             return Some(Self {
                 end: PullRequestEnd::Merged,

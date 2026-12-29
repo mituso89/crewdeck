@@ -1,7 +1,7 @@
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, CHECK_MINUTES_MAX, CHECKS_PER_PROJECT, CheckCommand, CheckId, CheckResult,
-    CheckRun, CheckedFor, CommitIntoTarget, InboxMessageBody, InboxRecipient, ProjectCheck,
-    ProjectId, RequiredChecks, Task, TaskEventKind, TaskId, TaskState,
+    CHECK_AGAIN_OPTION, CHECK_MINUTES_MAX, CHECKS_PER_PROJECT, CardId, CheckCommand, CheckId,
+    CheckResult, CheckRun, CommitIntoTarget, InboxMessageBody, InboxRecipient, ProjectCheck,
+    ProjectId, RequiredChecks, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
@@ -103,7 +103,6 @@ impl Writer {
         &self,
         task_id: TaskId,
         change: CommitIntoTarget,
-        checked_for: CheckedFor,
         again: bool,
     ) -> Result<(RequiredChecks, bool)> {
         self.write_checks(move |tx, now| {
@@ -121,7 +120,7 @@ impl Writer {
                     Ok(*round != change && !of_batch)
                 })?;
             }
-            let checks = required(tx, &change, checked_for)?;
+            let checks = required(tx, &change)?;
             let mut asked = Vec::new();
             for check in &checks.0 {
                 match check.run {
@@ -154,7 +153,7 @@ impl Writer {
                     commands,
                 },
             )?;
-            Ok((required(tx, &change, checked_for)?, true))
+            Ok((required(tx, &change)?, true))
         })
         .await
     }
@@ -307,7 +306,7 @@ fn end_rounds(tx: &Transaction<'_>, project_id: ProjectId, now: i64) -> Result<(
             if has_waiting_run(tx, &round)? {
                 continue;
             }
-            let failed = required(tx, &round, CheckedFor::ThisTarget)?.failed();
+            let failed = required(tx, &round)?.failed();
             queries::append_event(
                 tx,
                 task.id,
@@ -331,26 +330,37 @@ fn look_again_at_held_work(tx: &Transaction<'_>, project_id: ProjectId, now: i64
             if !card.offers(CHECK_AGAIN_OPTION) {
                 continue;
             }
-            let held =
-                match batches::batch_on_card(tx, card.id)? {
-                    Some(batch) => Some(batch.change.head),
-                    None => queries::events(tx, task.id)?
-                        .into_iter()
-                        .find_map(|event| match event.kind {
-                            TaskEventKind::LocalMergeCardPosted { card_id, head, .. }
-                                if card_id == card.id =>
-                            {
-                                Some(head)
-                            }
-                            _ => None,
-                        }),
-                };
+            let held = match batches::batch_on_card(tx, card.id)? {
+                Some(batch) => Some(batch.change.head),
+                None => held_on_card(&queries::events(tx, task.id)?, card.id),
+            };
             if let Some(head) = held {
                 tell_assistant(tx, task.id, head, now)?;
             }
         }
     }
     Ok(())
+}
+
+fn held_on_card(events: &[TaskEvent], id: CardId) -> Option<String> {
+    let did_not_pass = |commit: &str| {
+        events.iter().any(|event| {
+            matches!(
+                &event.kind,
+                TaskEventKind::ChecksEnded { head, failed, .. }
+                    if head == commit && !failed.is_empty()
+            )
+        })
+    };
+    events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::LocalMergeCardPosted { card_id, head, .. } if *card_id == id => {
+            Some(head.clone())
+        }
+        TaskEventKind::PullRequestMergeCardPosted {
+            card_id, task_head, ..
+        } if *card_id == id => task_head.clone().filter(|head| did_not_pass(head)),
+        _ => None,
+    })
 }
 
 fn tell_assistant(tx: &Transaction<'_>, task_id: TaskId, head: String, now: i64) -> Result<()> {

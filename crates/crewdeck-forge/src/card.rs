@@ -14,6 +14,7 @@ use crate::{
 };
 
 const SHORT_HEAD_CHARS: usize = 12;
+pub(crate) const UNKNOWN_BASE: &str = "unknown";
 const CHECKS_GRACE_MS: i64 = 60_000;
 const IGNORED_FILES_NOTICE: &str =
     "Ignored files are never copied to the kept ref; any in the task worktree are removed with it.";
@@ -66,7 +67,7 @@ impl CardDraft {
                 shown
                     .as_ref()
                     .and_then(|card| card.base.clone())
-                    .unwrap_or_else(|| "unknown".to_owned()),
+                    .unwrap_or_else(|| UNKNOWN_BASE.to_owned()),
                 shown.and_then(|card| card.checks).unwrap_or_default(),
             ),
         };
@@ -470,6 +471,13 @@ fn merge_card_records(
 
 pub(crate) fn latest_merge_card(events: &[TaskEvent]) -> Option<(CardId, MergeCardRecord)> {
     merge_card_records(events).next()
+}
+
+#[must_use]
+pub fn shown_target(events: &[TaskEvent]) -> Option<String> {
+    latest_merge_card(events)
+        .and_then(|(_, shown)| shown.base)
+        .filter(|base| base != UNKNOWN_BASE)
 }
 
 pub(crate) fn shown_change_start(events: &[TaskEvent], base: &str, head: &str) -> Option<String> {

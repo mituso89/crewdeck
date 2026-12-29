@@ -904,7 +904,15 @@ fn pull_request_text(
         PullRequestAnswer::Discarded { url } => format!(
             "the task's worktree and branch on this computer were removed, and the task is done. The pull request {url} and its branch were left on GitHub"
         ),
-        PullRequestAnswer::CheckedAgain | PullRequestAnswer::NotPullRequest => {
+        PullRequestAnswer::CheckedAgain {
+            ready_to_push: true,
+        } => {
+            return format!(
+                "The user pressed {label} on the pull request card of this task.\n{}\nCard: {title}\nNo required check holds back the task's newest commit any more, but it is not in the pull request yet. Call settle_task with outcome done now; it goes on with the review or pushes the commit.",
+                task_context(context)
+            );
+        }
+        PullRequestAnswer::CheckedAgain { .. } | PullRequestAnswer::NotPullRequest => {
             "crewdeck read the pull request again and updated the card".to_owned()
         }
         PullRequestAnswer::Refused { reason } => {

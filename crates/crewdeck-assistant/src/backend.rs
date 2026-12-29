@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 
 use crate::directions;
 use crate::finish::{
-    ChecksOutcome, FailedChecks, LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge,
-    dirty_file_list, pushed,
+    ChecksOutcome, FailedChecks, LocalFinish, LocalMergeAnswer, OvertakenTask, PassedChecks,
+    PrepareLocalMerge, dirty_file_list, pushed,
 };
 use crate::keyed_task::task_json;
 use crate::on_heap;
@@ -846,13 +846,15 @@ where
             &events,
             &model_identities,
         );
-        if settling_done
-            && let Some(result) = on_heap(|| self.wait_for_checks(&task, &project)).await?
-        {
-            return Ok(result);
+        let mut passed = PassedChecks::default();
+        if settling_done {
+            match on_heap(|| self.wait_for_checks(&task, &project)).await? {
+                Ok(checks) => passed = checks,
+                Err(waiting) => return Ok(waiting),
+            }
         }
         if verify_reviewed_head {
-            match on_heap(|| gate.before_done(&task)).await? {
+            match on_heap(|| gate.before_done(&task, &passed)).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
@@ -945,7 +947,7 @@ where
             self.fetch_cloud_work(task_id).await?;
         }
         if verify_reviewed_head {
-            match on_heap(|| gate.before_done(&task)).await? {
+            match on_heap(|| gate.before_done(&task, &passed)).await? {
                 GateOutcome::Pass => {}
                 GateOutcome::Waiting(value) => return Ok(value),
             }
@@ -992,12 +994,12 @@ where
         &self,
         task: &Task,
         project: &Project,
-    ) -> Result<Option<Value>, AssistantToolError> {
+    ) -> Result<Result<PassedChecks, Value>, AssistantToolError> {
         let action = self.journal_action(task.id, &ActionKind::ShowedFailedChecks);
         let outcome = self.local().checks_before_done(task.id, action).await?;
         Ok(match outcome {
-            ChecksOutcome::Pass => None,
-            ChecksOutcome::Waiting { started, commands } => Some(json!({
+            ChecksOutcome::Pass(passed) => Ok(passed),
+            ChecksOutcome::Waiting { started, commands } => Err(json!({
                 "task": task_json(task, Some(project)),
                 "waitingFor": CHECKS_WAIT,
                 "started": started,
@@ -1008,7 +1010,7 @@ where
                     self.journal_standalone(task.id, &ActionKind::ShowedFailedChecks)
                         .await?;
                 }
-                Some(json!({
+                Err(json!({
                     "task": task_json(task, Some(project)),
                     "waitingFor": CHECKS_WAIT,
                     "checksFailed": failed_checks_guidance(&failed),
@@ -1034,16 +1036,15 @@ where
             let local = self.local();
             let outcome = on_heap(|| local.checks_ended(task_id, &head)).await?;
             let state = local.state(task_id).await?;
-            let in_pull_request = has_pull_request(&state.events);
-            if in_pull_request && !is_finished(state.task.state) {
-                on_heap(|| self.pull_requests.show_checks(task_id)).await?;
-            }
+            let on_card = has_pull_request(&state.events)
+                && !is_finished(state.task.state)
+                && on_heap(|| self.pull_requests.show_checks(task_id)).await?;
             Ok::<_, AssistantToolError>(match outcome {
                 None | Some(ChecksOutcome::Waiting { .. }) => ChecksNews::Handled,
-                Some(ChecksOutcome::Pass) if in_pull_request && pushed(&state.events, &head) => {
+                Some(ChecksOutcome::Pass(_)) if on_card && pushed(&state.events, &head) => {
                     ChecksNews::Handled
                 }
-                Some(ChecksOutcome::Pass) => ChecksNews::Passed,
+                Some(ChecksOutcome::Pass(_)) => ChecksNews::Passed,
                 Some(ChecksOutcome::Failed(failed)) => ChecksNews::Failed(failed),
             })
         };

@@ -3,13 +3,15 @@ use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, error_chain};
-use crewdeck_forge::{Ending, EndingKind, Forge, MergeCardOutcome, MergeOutcome, address_html};
+use crewdeck_forge::{
+    Ending, EndingKind, FINISH_OPTION_ID, Forge, MergeCardOutcome, MergeOutcome, address_html,
+};
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckedFor, FinishMode, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 
@@ -51,7 +53,7 @@ pub(crate) enum PullRequestAnswer {
     Finished(Ending),
     Held { reason: String },
     Discarded { url: String },
-    CheckedAgain,
+    CheckedAgain { ready_to_push: bool },
     Refused { reason: String },
 }
 
@@ -179,10 +181,7 @@ where
                 inspection.head
             )));
         }
-        if let Some(reason) = local
-            .held_back_by_checks(&inspection.change(state.project.id), CheckedFor::AnyTarget)
-            .await?
-        {
+        if let Some(reason) = local.held_back_from_push(&state, &inspection).await? {
             return Err(AssistantToolError::Refused(reason));
         }
         forge
@@ -236,7 +235,7 @@ where
             PullRequestAnswer::Refused { reason } => Err(AssistantToolError::Refused(format!(
                 "the user already answered pull request card {card_id}, but crewdeck could not do it: {reason}"
             ))),
-            PullRequestAnswer::CheckedAgain | PullRequestAnswer::NotPullRequest => {
+            PullRequestAnswer::CheckedAgain { .. } | PullRequestAnswer::NotPullRequest => {
                 Err(AssistantToolError::Refused(format!(
                     "pull request card {card_id} was answered and a new card is shown"
                 )))
@@ -312,25 +311,33 @@ where
         }
     }
 
-    pub(crate) async fn show_checks(&self, task_id: TaskId) -> Result<(), AssistantToolError> {
+    pub(crate) async fn show_checks(&self, task_id: TaskId) -> Result<bool, AssistantToolError> {
         let forge = self.forge().await;
         on_heap(|| self.refresh(&forge, task_id)).await
     }
 
-    async fn refresh(&self, forge: &Forge, task_id: TaskId) -> Result<(), AssistantToolError> {
+    async fn refresh(&self, forge: &Forge, task_id: TaskId) -> Result<bool, AssistantToolError> {
         let _turn = self.turn().await;
-        let local = self.local();
-        if let Err(error) = on_heap(|| local.check_pushed_commit(task_id)).await {
-            tracing::warn!(?error, %task_id, "starting the required checks of a pull request failed");
-        }
-        if let Some(MergeCardOutcome::Finish(_)) = forge
-            .refresh(task_id)
-            .await
-            .map_err(|error| map_forge_error(&error))?
+        let mut shown = refresh_card(forge, task_id).await?;
+        if matches!(shown, Some(MergeCardOutcome::Waiting { ended: false, .. }))
+            && self.start_missing_checks(task_id).await
         {
+            shown = refresh_card(forge, task_id).await?;
+        }
+        if let Some(MergeCardOutcome::Finish(_)) = shown {
             self.finish_ended(forge, task_id, None).await?;
         }
-        Ok(())
+        Ok(shown.is_some())
+    }
+
+    async fn start_missing_checks(&self, task_id: TaskId) -> bool {
+        let local = self.local();
+        on_heap(|| local.check_pushed_commit(task_id))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(?error, %task_id, "starting the required checks of a pull request failed");
+                false
+            })
     }
 
     async fn carry_out(
@@ -341,10 +348,14 @@ where
         let card = self.card(card_id).await?;
         let task_id = card.task_id;
         let local = self.local();
-        if decision_answer(&card) == Some(CHECK_AGAIN_OPTION)
-            && let Err(error) = on_heap(|| local.check_again(task_id)).await
-        {
-            tracing::warn!(?error, %task_id, "running the required checks of a pull request again failed");
+        let mut ready_to_push = false;
+        if decision_answer(&card) == Some(CHECK_AGAIN_OPTION) {
+            match on_heap(|| local.check_pull_request_again(task_id)).await {
+                Ok(ready) => ready_to_push = ready && !card.offers(FINISH_OPTION_ID),
+                Err(error) => {
+                    tracing::warn!(?error, %task_id, "running the required checks of a pull request again failed");
+                }
+            }
         }
         let outcome = forge
             .merge_answered(card_id)
@@ -355,9 +366,15 @@ where
                 self.answer_ended(forge, task_id).await
             }
             MergeOutcome::Discard { url } => on_heap(|| self.discard(forge, &card, &url)).await,
-            MergeOutcome::CheckedAgain => Ok(PullRequestAnswer::CheckedAgain),
+            MergeOutcome::CheckedAgain => Ok(PullRequestAnswer::CheckedAgain { ready_to_push }),
             MergeOutcome::Refused { reason } => {
-                self.note_unfinished(task_id, "Not merged", reason).await
+                let answer = self.note_unfinished(task_id, "Not merged", reason).await?;
+                if self.start_missing_checks(task_id).await
+                    && let Err(error) = refresh_card(forge, task_id).await
+                {
+                    tracing::warn!(?error, %task_id, "showing the started checks of a pull request failed");
+                }
+                Ok(answer)
             }
             MergeOutcome::MergedElsewhere { reason } => {
                 let label = EndingKind::MergedAtAnotherCommit.label();
@@ -600,6 +617,16 @@ where
             .with_found_gh(crewdeck_acp::command_search_path("gh"))
             .await
     }
+}
+
+async fn refresh_card(
+    forge: &Forge,
+    task_id: TaskId,
+) -> Result<Option<MergeCardOutcome>, AssistantToolError> {
+    forge
+        .refresh(task_id)
+        .await
+        .map_err(|error| map_forge_error(&error))
 }
 
 pub(crate) fn uses_pull_request(state: &LocalState) -> bool {

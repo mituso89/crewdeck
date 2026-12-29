@@ -6,15 +6,15 @@ use crewdeck_git::{Git, ReviewDiffGuard, ReviewMaterial};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, CheckStanding, CheckedFor,
-    CommitIntoTarget, Project, RequiredChecks, ReviewRequest, SessionModels, SessionRole,
-    SessionState, Task, TaskEventKind, builder_model_identity, builder_models, built_with_model,
-    is_claude_family_name, latest_review_request, names_claude_model, reviewer_agent, same_model,
-    verified_review_at,
+    AgentKind, AgentSession, AgentSessionId, CardShape, CareLevel, CommitIntoTarget, Project,
+    ReviewRequest, SessionModels, SessionRole, SessionState, Task, TaskEventKind,
+    builder_model_identity, builder_models, built_with_model, is_claude_family_name,
+    latest_review_request, names_claude_model, reviewer_agent, same_model, verified_review_at,
 };
 use serde_json::{Value, json};
 
 use crate::backend::{escape_html, map_crew_error, map_store_error};
+use crate::finish::PassedChecks;
 use crate::keyed_task::task_json;
 use crate::prompt::reviewer_brief;
 
@@ -75,24 +75,6 @@ where
         ))
     }
 
-    async fn passed_checks(
-        &self,
-        change: CommitIntoTarget,
-    ) -> Result<RequiredChecks, AssistantToolError> {
-        let reader = self.store.reader().map_err(map_store_error)?;
-        let checks = tokio::task::spawn_blocking(move || {
-            reader.required_checks(&change, CheckedFor::AnyTarget)
-        })
-        .await
-        .map_err(|error| AssistantToolError::Internal(error.to_string()))?
-        .map_err(map_store_error)?;
-        Ok(if checks.standing() == CheckStanding::Passed {
-            checks
-        } else {
-            RequiredChecks::default()
-        })
-    }
-
     async fn advertised_models(
         &self,
         agent: AgentKind,
@@ -105,7 +87,11 @@ where
         })
     }
 
-    pub(crate) async fn before_done(&self, task: &Task) -> Result<GateOutcome, AssistantToolError> {
+    pub(crate) async fn before_done(
+        &self,
+        task: &Task,
+        passed: &PassedChecks,
+    ) -> Result<GateOutcome, AssistantToolError> {
         if self.project.care == CareLevel::Quick {
             return Ok(GateOutcome::Pass);
         }
@@ -137,7 +123,7 @@ where
             return Ok(GateOutcome::Pass);
         }
         let change = inspection.change(self.project.id);
-        let passed_checks = self.passed_checks(change.clone()).await?;
+        let passed_checks = passed.on(&change.head);
         self.review_of(
             ReviewSubject {
                 task,

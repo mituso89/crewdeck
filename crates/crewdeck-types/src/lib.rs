@@ -38,8 +38,8 @@ pub use change::{
 };
 pub use check::{
     AddProjectCheck, CHECK_AGAIN_OPTION, CHECK_MINUTES, CHECK_MINUTES_MAX, CHECKS_PER_PROJECT,
-    CheckCommand, CheckCommandError, CheckResult, CheckRun, CheckStanding, CheckedFor,
-    ProjectCheck, RequiredCheck, RequiredChecks, SetCheckMinutes,
+    CheckCommand, CheckCommandError, CheckResult, CheckRun, CheckStanding, ProjectCheck,
+    RequiredCheck, RequiredChecks, SetCheckMinutes,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use commit::CommitIntoTarget;

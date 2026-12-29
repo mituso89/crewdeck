@@ -3,8 +3,8 @@ use crewdeck_git::{Git, Inspection};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails};
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardShape, CheckStanding, CheckedFor, CommitIntoTarget,
-    DecisionOption, RequiredChecks, TaskEvent, TaskEventKind, TaskId,
+    CHECK_AGAIN_OPTION, Card, CardShape, CheckStanding, CommitIntoTarget, DecisionOption,
+    RequiredChecks, TaskEvent, TaskEventKind, TaskId,
 };
 
 use super::{
@@ -15,12 +15,28 @@ use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::pull_request::{has_pull_request, uses_pull_request};
 
 pub(crate) enum ChecksOutcome {
-    Pass,
+    Pass(PassedChecks),
     Waiting {
         started: bool,
         commands: Vec<String>,
     },
     Failed(Box<FailedChecks>),
+}
+
+#[derive(Default)]
+pub(crate) struct PassedChecks {
+    head: String,
+    checks: RequiredChecks,
+}
+
+impl PassedChecks {
+    pub(crate) fn on(&self, head: &str) -> RequiredChecks {
+        if self.head == head {
+            self.checks.clone()
+        } else {
+            RequiredChecks::default()
+        }
+    }
 }
 
 pub(crate) struct FailedChecks {
@@ -34,13 +50,8 @@ struct Checked {
     state: LocalState,
     git: Git,
     inspection: Inspection,
-    checked_for: CheckedFor,
-}
-
-impl Checked {
-    fn change(&self) -> CommitIntoTarget {
-        self.inspection.change(self.state.project.id)
-    }
+    change: CommitIntoTarget,
+    needs_rebase: bool,
 }
 
 impl<C> LocalFinish<C>
@@ -50,14 +61,21 @@ where
 {
     async fn checked(&self, task_id: TaskId) -> Result<Option<Checked>, AssistantToolError> {
         let state = self.state(task_id).await?;
-        if is_finished(state.task.state)
-            || answered_without_outcome(&state).is_some()
-            || !(self.has_required_checks(&state).await? || shows_failed_checks(&state))
-        {
+        if !self.has_required_checks(&state).await? && !shows_failed_checks(&state) {
+            return Ok(None);
+        }
+        self.work_to_check(state).await
+    }
+
+    async fn work_to_check(
+        &self,
+        state: LocalState,
+    ) -> Result<Option<Checked>, AssistantToolError> {
+        if is_finished(state.task.state) || answered_without_outcome(&state).is_some() {
             return Ok(None);
         }
         let git = self.git(&state.project);
-        let worktree = match git.open_worktree(task_id).await {
+        let worktree = match git.open_worktree(state.task.id).await {
             Ok(worktree) => worktree,
             Err(crewdeck_git::Error::NotFound(_)) => return Ok(None),
             Err(error) => return Err(map_git_error(&error)),
@@ -70,24 +88,38 @@ where
         if inspection.landed || inspection.ahead_of_base == 0 {
             return Ok(None);
         }
-        let checked_for = if uses_pull_request(&state) {
-            CheckedFor::AnyTarget
-        } else {
-            CheckedFor::ThisTarget
-        };
         Ok(Some(Checked {
+            change: self.change_to_check(&state, &inspection).await?,
+            needs_rebase: !uses_pull_request(&state) && !inspection.can_fast_forward,
             state,
             git,
             inspection,
-            checked_for,
         }))
+    }
+
+    async fn change_to_check(
+        &self,
+        state: &LocalState,
+        inspection: &Inspection,
+    ) -> Result<CommitIntoTarget, AssistantToolError> {
+        let mut change = inspection.change(state.project.id);
+        if uses_pull_request(state) {
+            if let Some(base) = crewdeck_forge::shown_target(&state.events) {
+                change.base = base;
+            }
+            change.base_head = self
+                .git(&state.project)
+                .target_on_origin(&change.base)
+                .await
+                .map_err(|error| map_git_error(&error))?;
+        }
+        Ok(change)
     }
 
     async fn has_required_checks(&self, state: &LocalState) -> Result<bool, AssistantToolError> {
         let project_id = state.project.id;
         read_store(&self.store, move |reader| {
-            let checks = reader.project_checks()?;
-            Ok(checks.iter().any(|check| check.project_id == project_id))
+            reader.has_required_checks(project_id)
         })
         .await
     }
@@ -98,7 +130,7 @@ where
         action: Option<AssistantAction>,
     ) -> Result<ChecksOutcome, AssistantToolError> {
         let Some(checked) = self.checked(task_id).await? else {
-            return Ok(ChecksOutcome::Pass);
+            return Ok(ChecksOutcome::Pass(PassedChecks::default()));
         };
         if !checked.inspection.dirty_files.is_empty() {
             return Err(AssistantToolError::Refused(format!(
@@ -114,7 +146,8 @@ where
         task_id: TaskId,
         head: &str,
     ) -> Result<Option<ChecksOutcome>, AssistantToolError> {
-        match self.checked(task_id).await? {
+        let state = self.state(task_id).await?;
+        match self.work_to_check(state).await? {
             Some(checked) if checked.inspection.head == head => {
                 self.look_at_checks(&checked, false, None).await.map(Some)
             }
@@ -128,26 +161,38 @@ where
     ) -> Result<ChecksOutcome, AssistantToolError> {
         match self.checked(task_id).await? {
             Some(checked) => self.look_at_checks(&checked, true, None).await,
-            None => Ok(ChecksOutcome::Pass),
+            None => Ok(ChecksOutcome::Pass(PassedChecks::default())),
         }
+    }
+
+    pub(crate) async fn check_pull_request_again(
+        &self,
+        task_id: TaskId,
+    ) -> Result<bool, AssistantToolError> {
+        let Some(checked) = self.checked(task_id).await? else {
+            return Ok(false);
+        };
+        let outcome = self.look_at_checks(&checked, true, None).await?;
+        Ok(matches!(outcome, ChecksOutcome::Pass(_))
+            && !pushed(&checked.state.events, &checked.inspection.head))
     }
 
     pub(crate) async fn check_pushed_commit(
         &self,
         task_id: TaskId,
-    ) -> Result<(), AssistantToolError> {
+    ) -> Result<bool, AssistantToolError> {
         let Some(checked) = self.checked(task_id).await? else {
-            return Ok(());
+            return Ok(false);
         };
         if !pushed(&checked.state.events, &checked.inspection.head) {
-            return Ok(());
+            return Ok(false);
         }
-        let change = checked.change();
-        let checks = self.required_checks(&change, checked.checked_for).await?;
-        if checks.standing() == CheckStanding::Missing {
-            self.look_at_checks(&checked, false, None).await?;
+        let checks = self.required_checks(&checked.change).await?;
+        if checks.standing() != CheckStanding::Missing {
+            return Ok(false);
         }
-        Ok(())
+        self.look_at_checks(&checked, false, None).await?;
+        Ok(true)
     }
 
     async fn look_at_checks(
@@ -157,20 +202,20 @@ where
         action: Option<AssistantAction>,
     ) -> Result<ChecksOutcome, AssistantToolError> {
         let inspection = &checked.inspection;
-        if checked.checked_for == CheckedFor::ThisTarget && !inspection.can_fast_forward {
+        if checked.needs_rebase {
             self.withdraw_failed_cards(
                 checked,
                 |_, _| false,
                 "the task branch needs a rebase before it can land",
             )
             .await?;
-            return Ok(ChecksOutcome::Pass);
+            return Ok(ChecksOutcome::Pass(PassedChecks::default()));
         }
         let task_id = checked.state.task.id;
         let (checks, started) = self
             .store
             .writer()
-            .start_checks(task_id, checked.change(), checked.checked_for, again)
+            .start_checks(task_id, checked.change.clone(), again)
             .await
             .map_err(map_store_error)?;
         match checks.standing() {
@@ -181,7 +226,10 @@ where
                     "the required checks do not hold this work back any more",
                 )
                 .await?;
-                Ok(ChecksOutcome::Pass)
+                Ok(ChecksOutcome::Pass(PassedChecks {
+                    head: inspection.head.clone(),
+                    checks,
+                }))
             }
             CheckStanding::Missing | CheckStanding::Waiting => {
                 self.withdraw_failed_cards(
@@ -220,7 +268,7 @@ where
         let Checked {
             state, inspection, ..
         } = checked;
-        let body = failed_card_body(inspection, &failed.checks);
+        let body = failed_card_body(&checked.change, &failed.checks);
         let shown = self
             .withdraw_failed_cards(
                 checked,
@@ -239,7 +287,10 @@ where
                         format!("A required check failed: {}", state.task.title),
                         body,
                         failed_card_shape(true),
-                        LocalMergeCardDetails::new(inspection.branch.clone(), checked.change()),
+                        LocalMergeCardDetails::new(
+                            inspection.branch.clone(),
+                            inspection.change(state.project.id),
+                        ),
                         action,
                     )
                     .await
@@ -285,21 +336,28 @@ where
     pub(crate) async fn required_checks(
         &self,
         change: &CommitIntoTarget,
-        checked_for: CheckedFor,
     ) -> Result<RequiredChecks, AssistantToolError> {
         let change = change.clone();
-        read_store(&self.store, move |reader| {
-            reader.required_checks(&change, checked_for)
-        })
-        .await
+        read_store(&self.store, move |reader| reader.required_checks(&change)).await
+    }
+
+    pub(crate) async fn held_back_from_push(
+        &self,
+        state: &LocalState,
+        inspection: &Inspection,
+    ) -> Result<Option<String>, AssistantToolError> {
+        if !self.has_required_checks(state).await? {
+            return Ok(None);
+        }
+        let change = self.change_to_check(state, inspection).await?;
+        self.held_back_by_checks(&change).await
     }
 
     pub(crate) async fn held_back_by_checks(
         &self,
         change: &CommitIntoTarget,
-        checked_for: CheckedFor,
     ) -> Result<Option<String>, AssistantToolError> {
-        let checks = self.required_checks(change, checked_for).await?;
+        let checks = self.required_checks(change).await?;
         Ok(checks.hold_back_reason(&change.head).map(|reason| {
             format!(
                 "{reason}; call settle_task with outcome done again so crewdeck can run the checks"
@@ -354,14 +412,14 @@ pub(super) fn failed_card_shape(can_discard: bool) -> CardShape {
     }
 }
 
-fn failed_card_body(inspection: &Inspection, checks: &RequiredChecks) -> String {
-    let base = escape_html(&inspection.base);
+fn failed_card_body(change: &CommitIntoTarget, checks: &RequiredChecks) -> String {
+    let base = escape_html(&change.base);
     let short =
         |commit: &str| escape_html(&commit.chars().take(SHORT_HEAD_CHARS).collect::<String>());
     format!(
         "<p>This work cannot go into <code>{base}</code> until every required check passes.</p>{}<p class=\"faint\">commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>The assistant has the output and gets this fixed, so you can wait. Check again runs the checks that did not pass once more. Discard removes the task's worktree and branch without merging them; the work is kept and can be started again. If a check is wrong for this project, change it in Settings &gt; Projects.</p>",
         checks.html(),
-        short(&inspection.head),
-        short(&inspection.base_head),
+        short(&change.head),
+        short(&change.base_head),
     )
 }

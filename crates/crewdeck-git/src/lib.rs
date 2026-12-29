@@ -2186,6 +2186,21 @@ impl Git {
         Ok(Some(stdout_line(output.require_success()?)?))
     }
 
+    pub async fn target_on_origin(&self, base: &str) -> Result<String> {
+        let reference = branch_ref(base);
+        let output = self
+            .run_network(argv!["ls-remote", "--quiet", "origin", reference.clone()])
+            .await?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == reference)
+            .map(|(commit, _)| commit.to_owned())
+            .ok_or_else(|| Error::BaseNotOnOrigin {
+                base: base.to_owned(),
+            })
+    }
+
     async fn starts_on(&self, base: &str, head: &str, remote_base: &str) -> Result<bool> {
         let base_ref = self.base_ref(base).await?;
         let output = self

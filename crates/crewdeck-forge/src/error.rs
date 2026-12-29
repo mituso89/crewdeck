@@ -157,14 +157,18 @@ impl Error {
         }
     }
 
-    pub(crate) fn from_push(error: crewdeck_git::Error) -> Self {
-        match error {
+    pub(crate) fn from_origin(error: crewdeck_git::Error) -> Self {
+        match &error {
             crewdeck_git::Error::NetworkTimeout { .. } => Self::TimedOut,
             crewdeck_git::Error::Git {
                 command, stderr, ..
-            } if command.starts_with("git push") || command.starts_with("git fetch") => {
+            } if ["git push", "git fetch", "git ls-remote"]
+                .iter()
+                .any(|named| command.starts_with(named)) =>
+            {
                 let lower = stderr.to_ascii_lowercase();
-                let stderr = command_message(&stderr);
+                let reads_only = command.starts_with("git ls-remote");
+                let stderr = command_message(stderr);
                 if is_offline(&lower) {
                     Self::Offline { stderr }
                 } else if [
@@ -177,11 +181,13 @@ impl Error {
                 .any(|mark| lower.contains(mark))
                 {
                     Self::NotPermitted { stderr }
+                } else if reads_only {
+                    Self::Worktree(error)
                 } else {
                     Self::PushRejected { stderr }
                 }
             }
-            error => Self::Worktree(error),
+            _ => Self::Worktree(error),
         }
     }
 

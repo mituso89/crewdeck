@@ -6,10 +6,9 @@ use crewdeck_git::{Combined, Git, JoinOutcome, Joining, TaskWorktree};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding, CheckedFor,
-    CommitIntoTarget, DecisionOption, FinishMode, Project, ProjectId, RequiredChecks,
-    ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
-    verified_review_at,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding, CommitIntoTarget,
+    DecisionOption, FinishMode, Project, ProjectId, RequiredChecks, ReviewVerdict, SessionRole,
+    SessionState, Task, TaskEvent, TaskEventKind, TaskId, verified_review_at,
 };
 
 use super::checks::failed_card_shape;
@@ -244,12 +243,7 @@ where
             let (checks, _) = self
                 .store
                 .writer()
-                .start_checks(
-                    lead.state.task.id,
-                    batch.change.clone(),
-                    CheckedFor::ThisTarget,
-                    false,
-                )
+                .start_checks(lead.state.task.id, batch.change.clone(), false)
                 .await
                 .map_err(map_store_error)?;
             match checks.standing() {
@@ -291,9 +285,7 @@ where
                 .iter()
                 .map(|candidate| (candidate.key(), &candidate.state.task))
                 .collect::<Vec<_>>();
-            let passed_checks = self
-                .required_checks(&batch.change, CheckedFor::ThisTarget)
-                .await?;
+            let passed_checks = self.required_checks(&batch.change).await?;
             let gate = ReviewGate::new(
                 &self.crew,
                 &self.store,
@@ -490,7 +482,7 @@ where
             {
                 self.store
                     .writer()
-                    .start_checks(lead, batch.change, CheckedFor::ThisTarget, true)
+                    .start_checks(lead, batch.change, true)
                     .await
                     .map_err(map_store_error)?;
             }
@@ -617,10 +609,7 @@ where
                 )));
             }
         }
-        if let Some(reason) = self
-            .held_back_by_checks(&batch.change, CheckedFor::ThisTarget)
-            .await?
-        {
+        if let Some(reason) = self.held_back_by_checks(&batch.change).await? {
             return Ok(Some((reason, None)));
         }
         match git

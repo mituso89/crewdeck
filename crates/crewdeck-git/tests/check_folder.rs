@@ -123,6 +123,33 @@ async fn a_broken_folder_is_made_again() {
 }
 
 #[tokio::test]
+async fn a_folder_whose_making_was_killed_is_made_again_or_removed() {
+    for folder_is_there in [true, false] {
+        let fixture = Fixture::new();
+        let head = fixture.commit("first");
+        let path = fixture.open(&head).await;
+        let git_dir = PathBuf::from(git(&path, &["rev-parse", "--absolute-git-dir"]));
+        let stop_midway = || {
+            fs::write(git_dir.join("locked"), "initializing\n").unwrap();
+            if folder_is_there {
+                fs::write(path.join(".git"), "").unwrap();
+            } else {
+                fs::remove_dir_all(&path).unwrap();
+            }
+        };
+        stop_midway();
+        assert_eq!(fixture.open(&head).await, path);
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&path, &["status", "--porcelain"]), "");
+
+        stop_midway();
+        let removed = fixture.git.remove_check_folder(fixture.project).await;
+        assert_eq!(removed.unwrap(), folder_is_there);
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
 async fn an_unknown_commit_is_refused_without_touching_the_folder() {
     let fixture = Fixture::new();
     let head = fixture.commit("first");
