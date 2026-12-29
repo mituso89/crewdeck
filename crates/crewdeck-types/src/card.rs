@@ -70,6 +70,16 @@ pub enum CardShape {
     Note,
 }
 
+impl Card {
+    #[must_use]
+    pub fn offers(&self, option_id: &str) -> bool {
+        matches!(
+            &self.shape,
+            CardShape::Decision { options, .. } if options.iter().any(|option| option.id == option_id)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionOption {

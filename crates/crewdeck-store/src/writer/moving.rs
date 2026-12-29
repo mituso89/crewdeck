@@ -1,6 +1,6 @@
 use crewdeck_types::{
-    CardId, CardShape, InboxMessageBody, InboxRecipient, MoveStart, MovedHere, ProjectId, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState, moved_here, unsettled_move,
+    CHECK_AGAIN_OPTION, CardId, CardShape, InboxMessageBody, InboxRecipient, MoveStart, MovedHere,
+    ProjectId, Task, TaskEvent, TaskEventKind, TaskId, TaskState, moved_here, unsettled_move,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction};
 
@@ -82,9 +82,9 @@ fn merge_answer_is_pending(tx: &Transaction<'_>, events: &[TaskEvent]) -> Result
             matches!(
                 card.shape,
                 CardShape::Decision {
-                    answer: Some(_),
+                    answer: Some(answer),
                     ..
-                }
+                } if answer != CHECK_AGAIN_OPTION
             )
         });
         if answered && !refused(*card_id) && !(replaced && carried_out(*card_id)) {

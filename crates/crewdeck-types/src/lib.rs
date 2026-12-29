@@ -1,6 +1,7 @@
 mod attachment;
 mod card;
 mod change;
+mod check;
 mod clock;
 mod commit;
 mod direction;
@@ -35,6 +36,11 @@ pub use change::{
     DiffLine, DiffLineKind, FileChange, FileNote, MergeFile, MergeFileDiff, MergeFileRequest,
     MergeFiles, MergeReview,
 };
+pub use check::{
+    AddProjectCheck, CHECK_AGAIN_OPTION, CHECK_MINUTES, CHECK_MINUTES_MAX, CHECKS_PER_PROJECT,
+    CheckCommand, CheckCommandError, CheckResult, CheckRun, CheckStanding, CheckedFor,
+    ProjectCheck, RequiredCheck, RequiredChecks, SetCheckMinutes,
+};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use commit::CommitIntoTarget;
 pub use direction::{AddDirection, Direction, UpdateDirection};
@@ -47,8 +53,8 @@ pub use hook::{
     HookTask, HookWaitingCard,
 };
 pub use ids::{
-    AgentSessionId, AttachmentId, CardId, DirectionId, HookMessageId, InboxMessageId, ProjectId,
-    ScheduleId, ServiceKeyId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, CheckId, DirectionId, HookMessageId, InboxMessageId,
+    ProjectId, ScheduleId, ServiceKeyId, TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{

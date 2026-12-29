@@ -1,5 +1,6 @@
 mod attachments;
 mod batches;
+mod checks;
 mod directions;
 mod error;
 mod migrations;
@@ -24,6 +25,7 @@ pub use attachments::{
     AttachmentError, AttachmentFile, CONTENT_KEPT_MS, MessageContent, check_attachment,
 };
 pub use batches::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
+pub use checks::WaitingCheck;
 pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use migrations::SCHEMA_VERSION;

@@ -248,6 +248,23 @@ pub enum TaskEventKind {
         session_id: AgentSessionId,
         review: Review,
     },
+    ChecksStarted {
+        base: String,
+        base_head: String,
+        head: String,
+        commands: Vec<String>,
+    },
+    ChecksEnded {
+        base: String,
+        base_head: String,
+        head: String,
+        failed: Vec<String>,
+    },
+    ChecksStopped {
+        base: String,
+        base_head: String,
+        head: String,
+    },
 }
 
 #[must_use]
