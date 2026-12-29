@@ -204,8 +204,15 @@ impl Reader {
         collect(
             &self.conn,
             "SELECT task_id, branch, head, left_out FROM merge_batch_tasks
-             WHERE batch_id IN (SELECT id FROM merge_batches WHERE project_id = ?1 AND base = ?2)",
-            params![project_id.to_string(), base],
+             WHERE batch_id IN (
+                 SELECT id FROM merge_batches
+                 WHERE project_id = ?1 AND base = ?2 AND finish_mode = ?3
+             )",
+            params![
+                project_id.to_string(),
+                base,
+                FinishMode::PullRequest.as_str()
+            ],
             batch_task_row,
         )
     }

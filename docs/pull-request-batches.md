@@ -84,7 +84,7 @@ Their end is news, so there a new combined review can follow without a press.
 - **Something changed and there is no news yet.**
   Under `Default` care, see [When crewdeck makes a new card](#when-crewdeck-makes-a-new-card).
   This also holds when a pull request stops being ready and becomes ready again later with the same commit, for example after crewdeck stopped at it.
-  crewdeck already tried to join that commit with others for this target branch, so it waits for the next news.
+  crewdeck already tried to join that commit with other pull requests for this target branch, so it waits for the next news.
 - **The repository wants up-to-date branches.**
   Some repositories merge a branch only when it is up to date with the target branch.
   There each merge would block the next one, so crewdeck offers no shared card and says why once for each target branch.

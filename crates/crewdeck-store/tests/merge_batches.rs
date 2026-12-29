@@ -351,15 +351,18 @@ async fn closing_a_batch_leaves_its_tasks_waiting() {
 }
 
 #[tokio::test]
-async fn every_batch_of_a_target_is_remembered_with_the_tasks_it_left_out() {
+async fn every_pull_request_batch_of_a_target_is_remembered_with_the_tasks_it_left_out() {
     let fixture = Fixture::new().await;
+    fixture.open(fixture.joined(2, "landing")).await;
     let mut first = fixture.joined(3, "combined");
+    first.finish_mode = FinishMode::PullRequest;
     first.tasks[2].left_out = Some("conflict".to_owned());
     let expected = first.tasks.clone();
     let batch = fixture.open(first).await;
     let writer = fixture.store.writer();
     assert!(writer.close_merge_batch(batch.id, "not now").await.unwrap());
     let mut other = fixture.joined(2, "other");
+    other.finish_mode = FinishMode::PullRequest;
     other.change.base = "release".to_owned();
     let on_release = other.tasks.clone();
     fixture.open(other).await;
