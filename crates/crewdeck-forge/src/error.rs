@@ -62,6 +62,10 @@ pub enum Error {
         status: u16,
         stderr: String,
     },
+    #[error(
+        "{host} took the push but does not show the new branch `{branch}` yet; wait a moment, then try again"
+    )]
+    BranchNotShown { host: &'static str, branch: String },
     #[error("the answer of {host} was malformed: {detail}")]
     MalformedAnswer { host: &'static str, detail: String },
     #[error("{host} could not be reached; check the network. The error was: {stderr}")]

@@ -257,8 +257,10 @@ fn collect_texts(value: Option<&Value>, words: &mut Vec<String>) {
             }
         }
         Some(Value::Object(fields)) => {
-            for value in fields.values() {
-                collect_texts(Some(value), words);
+            for (field, value) in fields {
+                let mut texts = Vec::new();
+                collect_texts(Some(value), &mut texts);
+                words.extend(texts.into_iter().map(|text| format!("{field}: {text}")));
             }
         }
         _ => {}
@@ -282,7 +284,7 @@ mod tests {
             ),
             (
                 r#"{"message":{"base":["is wrong"],"title":["is too long"]}}"#,
-                Some("is wrong; is too long"),
+                Some("base: is wrong; title: is too long"),
             ),
             (
                 r#"{"error":"insufficient_scope","error_description":"The request requires higher privileges."}"#,

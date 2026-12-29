@@ -50,6 +50,7 @@ pub const DISCARD_OPTION_ID: &str = "discard";
 pub const FINISH_OPTION_ID: &str = "finish";
 
 const READ_ATTEMPTS: u32 = 4;
+const CREATE_ATTEMPTS: u32 = 10;
 const READ_DELAY: Duration = Duration::from_secs(1);
 
 type TaskLocks = LazyLock<std::sync::Mutex<HashMap<TaskId, Arc<Mutex<()>>>>>;
@@ -755,29 +756,35 @@ impl Forge {
         }
         let base_head = git.require_base_head(&worktree.base).await?;
         let summary = git.change_summary(worktree, &base_head, head).await?;
-        let created = host
-            .create(
-                dir,
-                repo,
-                NewPullRequest {
-                    base: &worktree.base,
-                    branch: &worktree.branch,
-                    title: &text::pull_request_title(&state.task.title),
-                    body: &text::pull_request_body(
-                        host.words().request,
-                        &state.project.task_key(state.task.number),
-                        summary.subjects.len(),
-                        summary.files.len(),
-                    ),
-                },
-            )
-            .await;
-        match created {
-            Ok(url) => Ok(url),
-            Err(error) => match host.find(dir, repo, &worktree.branch).await {
-                Ok(Some(url)) => Ok(url),
-                _ => Err(error),
-            },
+        let new = NewPullRequest {
+            base: &worktree.base,
+            branch: &worktree.branch,
+            title: &text::pull_request_title(&state.task.title),
+            body: &text::pull_request_body(
+                host.words().request,
+                &state.project.task_key(state.task.number),
+                summary.subjects.len(),
+                summary.files.len(),
+            ),
+        };
+        let mut attempt = 1;
+        loop {
+            let error = match host.create(dir, repo, new).await {
+                Ok(url) => return Ok(url),
+                Err(error) => error,
+            };
+            let try_again =
+                attempt < CREATE_ATTEMPTS && matches!(error, Error::BranchNotShown { .. });
+            if try_again {
+                tokio::time::sleep(self.read_delay).await;
+            }
+            if let Ok(Some(url)) = host.find(dir, repo, &worktree.branch).await {
+                return Ok(url);
+            }
+            if !try_again {
+                return Err(error);
+            }
+            attempt += 1;
         }
     }
 

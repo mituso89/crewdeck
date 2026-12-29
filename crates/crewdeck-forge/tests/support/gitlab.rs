@@ -42,6 +42,7 @@ pub struct Script {
     pub parents: Vec<String>,
     pub on_merge: OnMerge,
     pub lose_create_answer: bool,
+    pub refuse_create: Vec<Value>,
     pub refuse_all: Option<(u16, Value)>,
     pub calls: Vec<Call>,
 }
@@ -70,6 +71,7 @@ impl FakeGitLab {
                 parents: Vec::new(),
                 on_merge: OnMerge::Merge,
                 lose_create_answer: false,
+                refuse_create: Vec::new(),
                 refuse_all: None,
                 calls: Vec::new(),
             })),
@@ -212,6 +214,9 @@ impl Script {
     }
 
     fn create(&mut self, call: &Call) -> (Response, bool) {
+        if let Some(message) = self.refuse_create.pop() {
+            return (said(400, &json!({"message": message})), false);
+        }
         if self.request.is_some() {
             let answer = json!({"message": ["Another open merge request already exists for this source branch: !7"]});
             return (said(409, &answer), false);

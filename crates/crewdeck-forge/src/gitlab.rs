@@ -21,6 +21,7 @@ const API_FOLDER: &str = "api/v4";
 const TOKEN_HEADER: HeaderName = HeaderName::from_static("private-token");
 const REQUEST_PATH: &str = "/-/merge_requests/";
 const PIPELINE: &str = "pipeline";
+const BRANCH_NOT_SHOWN: &str = "source_branch: does not exist";
 const REFUSED_MERGE: [u16; 8] = [400, 401, 403, 404, 405, 409, 422, 429];
 
 impl HostWords {
@@ -97,7 +98,8 @@ impl CodeHost for GitLab {
                         "description": new.body,
                     })),
                 )
-                .await?;
+                .await
+                .map_err(|failure| create_refusal(failure, new.branch))?;
             Ok(request_url(repo, created.iid))
         })
     }
@@ -315,6 +317,20 @@ fn encoded(path: &str) -> String {
         }
     }
     text
+}
+
+fn create_refusal(failure: Failure, branch: &str) -> Error {
+    match failure.error {
+        Error::HostRefused {
+            host,
+            status: 400,
+            stderr,
+        } if stderr.contains(BRANCH_NOT_SHOWN) => Error::BranchNotShown {
+            host,
+            branch: branch.to_owned(),
+        },
+        error => error,
+    }
 }
 
 fn merge_reply(failure: Failure) -> MergeReply {

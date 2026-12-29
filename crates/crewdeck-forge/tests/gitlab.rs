@@ -272,6 +272,46 @@ async fn an_existing_request_is_used_again_but_never_one_from_a_fork() {
 }
 
 #[tokio::test]
+async fn a_branch_that_gitlab_does_not_show_yet_is_waited_for() {
+    let unseen = json!({"source_branch": ["does not exist"]});
+    let creates = |fixture: &Fixture| {
+        let calls = fixture.gitlab.calls(&Method::POST, "/merge_requests");
+        calls.len()
+    };
+
+    let slow = Fixture::new().await;
+    let (task, _, head) = slow.finished_task().await;
+    slow.gitlab.script().refuse_create = vec![unseen.clone(); 2];
+    let request = slow.forge.open_pr(task, &head).await.unwrap();
+    assert_eq!(request.url, slow.gitlab.request_url());
+    assert_eq!(request.head, head);
+    assert_eq!(creates(&slow), 3);
+    assert_eq!(slow.gitlab.calls(&Method::GET, "/merge_requests").len(), 3);
+
+    let stuck = Fixture::new().await;
+    let (task, _, head) = stuck.finished_task().await;
+    stuck.gitlab.script().refuse_create = vec![unseen; 100];
+    let error = stuck.forge.open_pr(task, &head).await.unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains(&Git::branch_name(task)), "{error}");
+    assert!(error.contains("try again"), "{error}");
+    assert!(creates(&stuck) < 100);
+    stuck.gitlab.script().refuse_create.clear();
+    let request = stuck.forge.open_pr(task, &head).await.unwrap();
+    assert_eq!(request.url, stuck.gitlab.request_url());
+
+    let refused = Fixture::new().await;
+    let (task, _, head) = refused.finished_task().await;
+    refused.gitlab.script().refuse_create = vec![json!({"target_branch": ["does not exist"]})];
+    let error = refused.forge.open_pr(task, &head).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "GitLab answered with HTTP 400: target_branch: does not exist"
+    );
+    assert_eq!(creates(&refused), 1);
+}
+
+#[tokio::test]
 async fn only_the_pipeline_of_the_shown_commit_counts() {
     let fixture = Fixture::new().await;
     let (task, head, _) = fixture.opened().await;
