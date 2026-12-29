@@ -22,6 +22,8 @@ A pull request that is already open stays with the host it was opened on.
 ### What you need
 
 - An `origin` remote on gitlab.com or on your own GitLab server, over HTTPS or SSH.
+  crewdeck refuses an `origin` with a plain `http://` address, because your Git sign-in and your code could be read on the way, except for a server on this computer.
+  `git remote set-url origin <address>` changes it.
 - Git that can already push to it. crewdeck pushes with your own Git sign-in, not with the access token.
 - An access token with the `api` scope, for an account with at least the Developer role in the project.
   If your target branch is protected, the account must be allowed to merge into it.

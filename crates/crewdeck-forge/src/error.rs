@@ -33,7 +33,7 @@ pub enum Error {
     )]
     NotConnected { address: String },
     #[error(
-        "the project's origin remote is on {address}, which crewdeck does not know; if it is a GitLab server, add it in Settings > Code hosts or with crewdeck-cli code-host add; an SSH origin must use the same host name as the server's web address"
+        "the project's origin remote is on {address}, which crewdeck does not know; if it is a GitLab server, add it in Settings > Code hosts or with crewdeck-cli code-host add; the origin must use https or SSH, and an SSH origin must use the same host name as the server's web address; `git remote set-url origin` changes it"
     )]
     UnknownHost { address: String },
     #[error("{0}")]

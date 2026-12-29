@@ -21,8 +21,8 @@ use crewdeck_forge::{
 use crewdeck_git::Git;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    Card, CardShape, CareLevel, KeyAnswer, KeyLink, KeyRefusal, KeySource, Keys, ManualClock,
-    PullRequestNeed, TaskEventKind, TaskId,
+    Card, CardShape, CareLevel, CodeHostKind, KeyAnswer, KeyLink, KeyRefusal, KeySource, Keys,
+    ManualClock, PullRequestNeed, TaskEventKind, TaskId,
 };
 use fake::{FakeGitLab, OnMerge, TOKEN, pipeline};
 use serde_json::{Value, json};
@@ -505,7 +505,30 @@ async fn a_missing_connection_is_told_with_the_way_to_fix_it() {
             "git@ssh.gitlab.example.test:acme/demo.git",
             "an SSH origin must use the same host name as the server's web address",
         ),
+        (
+            "http://gitlab.example.test/acme/demo.git",
+            "is on http://gitlab.example.test, which crewdeck does not know",
+        ),
+        (
+            "http://gitlab.example.test:9000/acme/demo.git",
+            "the origin must use https or SSH",
+        ),
+        (
+            "http://gitlab.com/acme/demo.git",
+            "`git remote set-url origin` changes it",
+        ),
     ];
+    let saved = "gitlab.example.test".to_owned();
+    let saved_key = KeyLink {
+        service: "GitLab".to_owned(),
+        name: saved.clone(),
+    };
+    fixture
+        .store
+        .writer()
+        .save_code_host(CodeHostKind::GitLab, saved, saved_key)
+        .await
+        .unwrap();
     for (origin, expected) in origins {
         git(&fixture.repo, &["remote", "set-url", "origin", origin]);
         let error = open(&fixture.forge).await.to_string();

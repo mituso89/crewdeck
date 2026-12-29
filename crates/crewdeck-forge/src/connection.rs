@@ -159,13 +159,13 @@ fn project_path(address: &str, origin: &OriginAddress) -> Option<String> {
     if server.host_str() != Some(origin.host.as_str()) {
         return None;
     }
-    let default_port = match origin.scheme {
+    let (scheme, default_port) = match origin.scheme {
         OriginScheme::Ssh => return Some(origin.path.clone()),
-        OriginScheme::Https => 443,
-        OriginScheme::Http => 80,
+        OriginScheme::Https => ("https", 443),
+        OriginScheme::Http => ("http", 80),
     };
-    let same_scheme = (origin.scheme == OriginScheme::Https) == (server.scheme() == "https");
-    if same_scheme && server.port_or_known_default() != Some(origin.port.unwrap_or(default_port)) {
+    let port = origin.port.unwrap_or(default_port);
+    if server.scheme() != scheme || server.port_or_known_default() != Some(port) {
         return None;
     }
     let folder = server.path().trim_matches('/');
@@ -180,11 +180,15 @@ fn project_path(address: &str, origin: &OriginAddress) -> Option<String> {
 }
 
 fn shown_origin(origin: &OriginAddress) -> String {
-    match (origin.scheme, origin.port) {
-        (OriginScheme::Https | OriginScheme::Http, Some(port)) => {
-            format!("{}:{port}", origin.host)
-        }
-        _ => origin.host.clone(),
+    let host = &origin.host;
+    let port = origin
+        .port
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    match origin.scheme {
+        OriginScheme::Ssh => host.clone(),
+        OriginScheme::Https => format!("{host}{port}"),
+        OriginScheme::Http => format!("http://{host}{port}"),
     }
 }
 
@@ -249,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_is_found_on_its_server_by_any_form_of_origin() {
+    fn a_project_is_found_only_by_an_origin_on_its_own_server() {
         use OriginScheme::{Http, Https, Ssh};
         for (address, origin, expected) in [
             (
@@ -280,7 +284,37 @@ mod tests {
             (
                 "example.test",
                 origin(Http, "example.test", None, "acme/demo"),
+                None,
+            ),
+            (
+                "example.test:8443",
+                origin(Http, "example.test", Some(9000), "acme/demo"),
+                None,
+            ),
+            (
+                "example.test:8443",
+                origin(Http, "example.test", Some(8443), "acme/demo"),
+                None,
+            ),
+            (
+                "http://localhost:8080",
+                origin(Http, "localhost", Some(8080), "acme/demo"),
                 Some("acme/demo"),
+            ),
+            (
+                "http://localhost",
+                origin(Http, "localhost", None, "acme/demo"),
+                Some("acme/demo"),
+            ),
+            (
+                "http://localhost:8080",
+                origin(Http, "localhost", None, "acme/demo"),
+                None,
+            ),
+            (
+                "http://localhost:8080",
+                origin(Https, "localhost", Some(8080), "acme/demo"),
+                None,
             ),
             (
                 "example.test/gitlab",
