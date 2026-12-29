@@ -5,6 +5,7 @@ mod directions;
 mod merge_change;
 mod moving;
 mod notices;
+mod project_checks;
 mod service_keys;
 mod sharing;
 mod updates;
@@ -47,6 +48,9 @@ pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WslNotices, notices_for,
     system_notices,
+};
+pub use project_checks::{
+    add_project_check, clean_check_folder, delete_project_check, set_check_minutes,
 };
 pub use service_keys::{add_service_key, delete_service_key, replace_service_key, service_keys};
 pub use sharing::{card_sharing, remove_card_link, set_share_cards, share_card};
@@ -219,15 +223,17 @@ pub async fn delete_schedule(
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     let creating_link = state.forge.creating_link();
-    let (stored, projects, remembered_commands, shared_cards) = read(&state.store, |reader| {
-        Ok((
-            reader.settings()?,
-            reader.projects()?,
-            reader.remembered_commands()?,
-            reader.shared_cards()?,
-        ))
-    })
-    .await?;
+    let (stored, projects, remembered_commands, project_checks, shared_cards) =
+        read(&state.store, |reader| {
+            Ok((
+                reader.settings()?,
+                reader.projects()?,
+                reader.remembered_commands()?,
+                reader.project_checks()?,
+                reader.shared_cards()?,
+            ))
+        })
+        .await?;
     let secrets = Arc::clone(&state.secrets);
     let key_state = tokio::task::spawn_blocking(move || secrets.read(LEGACY_ANTHROPIC_KEY))
         .await
@@ -245,6 +251,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         anthropic_key,
         projects,
         remembered_commands,
+        project_checks,
         shared_cards,
         creating_link,
         crew_models: crewdeck_core::crew_models(),
@@ -377,12 +384,7 @@ pub async fn remove_project(
     state: &AppState,
     input: RemoveProject,
 ) -> Result<SettingsView, CommandError> {
-    state
-        .store
-        .writer()
-        .remove_project(input.project_id)
-        .await
-        .map_err(|error| command_error(&error))?;
+    crewdeck_core::remove_project(&state.store, &state.check_root, input.project_id).await?;
     settings(state).await
 }
 
@@ -1481,6 +1483,10 @@ pub fn run() -> Result<(), StartupError> {
             directions::add_direction_command,
             directions::update_direction_command,
             directions::delete_direction_command,
+            project_checks::add_project_check_command,
+            project_checks::set_check_minutes_command,
+            project_checks::delete_project_check_command,
+            project_checks::clean_check_folder_command,
             service_keys::service_keys_command,
             service_keys::add_service_key_command,
             service_keys::replace_service_key_command,
