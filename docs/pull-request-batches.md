@@ -26,7 +26,7 @@ Use that card to merge or discard one task alone, and press nothing on the share
    A task whose changes conflict is left out.
 3. It runs your [required checks](checks.md) on the combined commit.
    When they fail, the card says that the tasks do not pass together, and it offers only `Check again`.
-4. Under `Default` care, one independent reviewer reads the combined work.
+4. Under `Default` care, one independent reviewer reads the combined work, by the same rules as [the review for `Land`](guide.md#landing-several-tasks-together).
    If no model is free for that review, there is no shared card.
 
 All of this happens in Git's own storage on your computer.
@@ -94,5 +94,3 @@ Their end is news, so there a new combined review can follow without a press.
   Without that proof, it offers no shared card and says why.
 - **Fewer than two tasks fit together.**
 - **Your Git is older than 2.41.**
-
-While a task on the card [moves to another computer](guide.md#moving-a-task-to-another-computer), you cannot merge with the card.

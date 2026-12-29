@@ -775,7 +775,7 @@ git log --stat <target-branch>..<task-branch>
 git diff <target-branch>...<task-branch>
 ```
 
-A card that lands [several tasks together](#landing-several-tasks-together) names no task branch; use the combined commit shown on it instead.
+A card that [lands](#landing-several-tasks-together) or [merges](pull-request-batches.md) several tasks together names no task branch; use the combined commit shown on it instead.
 
 The usual choices are `Land` and `Discard`.
 In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
@@ -962,7 +962,7 @@ Click a task on the board, a task in the expanded Tasks dock, or a worker dot ci
 The record shows the task's status, key, and title above five tabs:
 
 - `Info`: the brief, the task's [attached files](#what-the-crew-gets), the worker's latest report, the worker's agent and model, its worktree, the project, the card count, and when the task was opened and last changed. For a discarded task or one started from its saved work, it also shows the saved work and links the two tasks. For a task that moved here or away, it says so.
-- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. A `Combined review` bar appears when the review of [several tasks together](#landing-several-tasks-together) is recorded on this task. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
+- `Timeline`: one bar per lane (working, waiting on you, in line, in review) with the total time on the right, built from the recorded state changes. A `Combined review` bar appears when the review of several tasks that [land](#landing-several-tasks-together) or [merge](pull-request-batches.md) together is recorded on this task. Time after the last recorded change is shown as not recorded when the stored history does not reach the task's current state.
 - `Cards`: every card the task sent, with its state; a card still waiting for you can be opened in the deck.
 - `Activity`: the activity feed for this task only.
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
@@ -1012,7 +1012,7 @@ On either agent it never chooses `fable` by itself, also when another model was 
 If only `fable` is left, the review does not run and the task stays open.
 When other models were refused, the reason names them.
 A model that built any part of the task cannot review it, also when a later builder used another model.
-When tasks [land together](#landing-several-tasks-together), the combined work gets a review of its own, and a model that built any of those tasks cannot do it.
+When tasks [land](#landing-several-tasks-together) or [merge](pull-request-batches.md) together, the combined work gets a review of its own, and a model that built any of those tasks cannot do it.
 If the reviewer model you picked is the builder's model in any spelling, crewdeck uses automatic selection for that review instead and posts a note to the task.
 It does the same for a picked name that is not a Claude model when Claude runs the review.
 If Claude answers a review with the builder's model instead of the one that was asked, crewdeck stops that review, does not count it, and the next one uses automatic selection.
@@ -1073,7 +1073,7 @@ See [the CLI guide](cli.md) for the full process model.
 The reviewer receives the task brief, commit log, changed file list, and diff for the exact commit range.
 It also gets the [files you attached](#what-the-crew-gets) that the crewmate got.
 crewdeck also creates a detached checkout of the builder's commit.
-When tasks [land together](#landing-several-tasks-together), the reviewer gets the brief of every joined task, and the commit range and the checkout are those of the combined commit.
+When tasks [land](#landing-several-tasks-together) or [merge](pull-request-batches.md) together, the reviewer gets the brief of every joined task, and the commit range and the checkout are those of the combined commit.
 
 The reviewer can read files in that checkout and read the diff file.
 It cannot edit files, commit, push, use shell commands, or use web search or fetch.
@@ -1874,7 +1874,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
 - Landing several tasks and merging several pull requests together need Git 2.41 or newer.
 - crewdeck merges several pull requests together only when the repository does not ask for up-to-date branches; see [When there is no shared card](pull-request-batches.md#when-there-is-no-shared-card).
-- The reviewer of tasks that land together gets the files attached to the first task only.
+- The reviewer of tasks that land or merge together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.
 - If no different reviewer model is available, Default care cannot start the review and the task stays open; see [Review](#review) for the fix.
