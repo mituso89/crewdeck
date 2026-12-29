@@ -54,6 +54,20 @@ struct FixtureState {
     fail: BTreeMap<String, String>,
     #[serde(default)]
     merge_mode: MergeMode,
+    #[serde(default = "default_hang_seconds")]
+    hang_seconds: u64,
+    #[serde(default)]
+    squashes_on_remote: bool,
+    #[serde(default)]
+    foreign_change_after_merge: bool,
+    #[serde(default)]
+    refused_merges: Vec<u64>,
+    #[serde(default)]
+    base_moving_answers: u64,
+    #[serde(default)]
+    undecided_views: u64,
+    #[serde(default)]
+    undecided_views_after_merge: u64,
     #[serde(default)]
     create_answer_lost: bool,
     #[serde(default)]
@@ -102,6 +116,10 @@ enum MergeMode {
 
 fn default_next_number() -> u64 {
     1
+}
+
+fn default_hang_seconds() -> u64 {
+    20
 }
 
 fn default_account() -> String {
@@ -300,7 +318,13 @@ fn view(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRes
         state.views_left = Some(left);
         save(state_path, state)?;
     }
-    println!("{}", serde_json::to_string(&state.prs[index])?);
+    let mut shown = state.prs[index].clone();
+    if state.undecided_views > 0 {
+        state.undecided_views -= 1;
+        save(state_path, state)?;
+        shown["mergeStateStatus"] = Value::from("UNKNOWN");
+    }
+    println!("{}", serde_json::to_string(&shown)?);
     if state.prs[index].get("landing").and_then(Value::as_bool) == Some(true) {
         state.prs[index]["state"] = Value::from("MERGED");
         state.prs[index]["landing"] = Value::from(false);
@@ -341,7 +365,28 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         eprintln!("GraphQL: Pull Request is not mergeable (mergePullRequest)");
         return Ok(1);
     }
+    if state.base_moving_answers > 0 {
+        state.base_moving_answers -= 1;
+        save(state_path, state)?;
+        eprintln!(
+            "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)"
+        );
+        return Ok(1);
+    }
+    let number = state.prs[index]["number"].as_u64().unwrap_or_default();
+    if state.refused_merges.contains(&number) {
+        eprintln!("GraphQL: Pull Request is not mergeable (mergePullRequest)");
+        return Ok(1);
+    }
     let mode = state.merge_mode;
+    let merges = matches!(
+        mode,
+        MergeMode::Merges | MergeMode::MergesButAnswerIsLost | MergeMode::MergesThenHangs
+    );
+    if merges && state.squashes_on_remote && !squash_on_remote(state, index)? {
+        eprintln!("GraphQL: Pull Request is not mergeable (mergePullRequest)");
+        return Ok(1);
+    }
     match mode {
         MergeMode::Merges | MergeMode::MergesButAnswerIsLost | MergeMode::MergesThenHangs => {
             state.prs[index]["state"] = Value::from("MERGED");
@@ -358,12 +403,89 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
             return Ok(lost_answer());
         }
         MergeMode::MergesThenHangs | MergeMode::HangsWithoutMerging => {
-            std::thread::sleep(std::time::Duration::from_secs(20))
+            std::thread::sleep(std::time::Duration::from_secs(state.hang_seconds))
         }
         MergeMode::Merges | MergeMode::AcceptsWithoutMerging | MergeMode::MergedElsewhereFirst => {}
     }
     println!("Merged {key}");
     Ok(0)
+}
+
+fn squash_on_remote(state: &mut FixtureState, index: usize) -> FakeResult<bool> {
+    let pr = &state.prs[index];
+    let text = |name: &str| pr[name].as_str().unwrap_or_default().to_owned();
+    let (base, head, title) = (text("baseRefName"), text("headRefOid"), text("title"));
+    let target = format!("refs/heads/{base}");
+    let Ok(tree) = remote_git(state, &["merge-tree", "--write-tree", &target, &head]) else {
+        return Ok(false);
+    };
+    commit_on_remote(state, &target, &tree, &title)?;
+    if state.foreign_change_after_merge {
+        state.foreign_change_after_merge = false;
+        let old = remote_git(state, &["ls-tree", &target])?;
+        let known = old.lines().next().and_then(|line| line.split_once('\t'));
+        let (entry, _) =
+            known.ok_or_else(|| FakeError::Usage("the target branch is empty".to_owned()))?;
+        let tree = remote_git_with(
+            state,
+            &["mktree"],
+            &format!("{old}\n{entry}\tforeign.txt\n"),
+        )?;
+        commit_on_remote(state, &target, &tree, "foreign work")?;
+    }
+    state.undecided_views = state.undecided_views_after_merge;
+    Ok(true)
+}
+
+fn commit_on_remote(
+    state: &FixtureState,
+    target: &str,
+    tree: &str,
+    message: &str,
+) -> FakeResult<()> {
+    let commit = remote_git(
+        state,
+        &[
+            "-c",
+            "user.name=GitHub",
+            "-c",
+            "user.email=github@example.invalid",
+            "commit-tree",
+            "-p",
+            target,
+            "-m",
+            message,
+            tree,
+        ],
+    )?;
+    remote_git(state, &["update-ref", target, &commit])?;
+    Ok(())
+}
+
+fn remote_git(state: &FixtureState, args: &[&str]) -> FakeResult<String> {
+    remote_git_with(state, args, "")
+}
+
+fn remote_git_with(state: &FixtureState, args: &[&str], input: &str) -> FakeResult<String> {
+    let remote = state
+        .remote
+        .as_ref()
+        .ok_or_else(|| FakeError::Usage("squashing needs a remote".to_owned()))?;
+    let mut child = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(remote)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.as_bytes())?;
+    }
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(FakeError::Usage(format!("git {} failed", args.join(" "))));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 fn lost_answer() -> i32 {
@@ -432,6 +554,11 @@ fn merge_snapshot(args: &[String], state: &FixtureState) -> FakeResult<i32> {
             "isMergeQueueEnabled": rule("isMergeQueueEnabled", Value::from(false)),
             "autoMergeRequest": rule("autoMergeRequest", Value::Null),
             "reviewDecision": rule("reviewDecision", Value::Null),
+            "baseRef": rule("baseRef", json!({
+                "branchProtectionRule": null,
+                "refUpdateRule": null,
+                "rules": { "nodes": [] },
+            })),
             "baseRepository": {
                 "viewerPermission": rule("viewerPermission", Value::from("WRITE")),
                 "squashMergeAllowed": rule("squashMergeAllowed", Value::from(true)),

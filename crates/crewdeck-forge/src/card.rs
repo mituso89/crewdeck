@@ -584,7 +584,7 @@ pub(crate) fn has_merged(events: &[TaskEvent], url: &str, head: &str) -> bool {
     })
 }
 
-fn is_open(card: &Card) -> bool {
+pub(crate) fn is_open(card: &Card) -> bool {
     matches!(
         &card.shape,
         CardShape::Decision {

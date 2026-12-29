@@ -26,6 +26,21 @@ pub(crate) trait CodeHost: Debug + Send + Sync {
     fn read<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<PullRequest>>;
 
     fn merge<'a>(&'a self, dir: &'a Path, url: &'a str, head: &'a str) -> HostCall<'a, MergeReply>;
+
+    fn branch_rule<'a>(
+        &'a self,
+        _dir: &'a Path,
+        _url: &'a str,
+    ) -> HostCall<'a, Result<BranchRule>> {
+        Box::pin(async { Ok(BranchRule::Unknown) })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BranchRule {
+    MayBeBehind,
+    MustBeCurrent,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy)]
