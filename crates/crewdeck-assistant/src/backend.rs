@@ -848,7 +848,13 @@ where
         );
         let mut passed = PassedChecks::default();
         if settling_done {
-            if let Some(ended) = on_heap(|| self.settle_ended(task_id, &project)).await? {
+            let local = self.local();
+            let has_checks = local
+                .has_required_checks(&local.state(task_id).await?)
+                .await?;
+            if has_checks
+                && let Some(ended) = on_heap(|| self.settle_ended(task_id, &project)).await?
+            {
                 return Ok(ended);
             }
             match on_heap(|| self.wait_for_checks(&task, &project)).await? {

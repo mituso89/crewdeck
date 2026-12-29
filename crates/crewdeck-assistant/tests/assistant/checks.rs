@@ -1079,3 +1079,38 @@ async fn a_project_without_checks_settles_a_pull_request_when_origin_cannot_be_r
     );
     running.stop().await;
 }
+
+#[tokio::test]
+async fn a_project_without_checks_reviews_newer_work_when_the_code_host_cannot_be_read() {
+    let turns = [create_spawn_turn(), settle_turn(), settle_turn()];
+    let mut fixture = fixture_with(&[], &turns, &[]).await;
+    let gh = use_pull_requests(&mut fixture).await;
+    install_crew_script(
+        &fixture,
+        &json!([crew_commit_turn(), immediate_turn()]),
+        "opus",
+        &json!([reviewer_turn("looksGood", "no problems", &json!([]))]),
+        &["swe-2-1-medium", "opus"],
+    );
+    let running = Running::start(fixture).await;
+    running.card(MERGE).await;
+    running.fixture.wait_for_assistant_empty().await;
+    let writer = running.fixture.store.writer();
+    writer
+        .set_project_care(running.fixture.project.id, CareLevel::Default)
+        .await
+        .expect("default care");
+    let more_work = ["--allow-empty", "-m", "More work"];
+    let newer = commit(&running.worktree(), &more_work);
+    gh.set(
+        "fail",
+        json!({ "pr view": "error connecting to api.github.com" }),
+    );
+
+    running.fixture.post_user("settle it again").await;
+    wait_until(|| settle_results(&running.fixture).len() == 2, "the settle").await;
+    let settled = settle_results(&running.fixture).remove(1);
+    assert_eq!(settled["waitingFor"], "review", "{settled}");
+    assert_eq!(settled["review"]["head"], json!(newer), "{settled}");
+    running.stop().await;
+}

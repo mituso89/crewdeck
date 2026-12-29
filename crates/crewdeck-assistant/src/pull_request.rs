@@ -165,6 +165,12 @@ where
         }
         let opened = has_pull_request(&state.events);
         let forge = self.forge().await;
+        if opened {
+            match on_heap(|| self.finish_ended(&forge, task_id, action.clone())).await? {
+                EndedFinish::StillOpen => {}
+                ended => return self.settled(task_id, ended).await,
+            }
+        }
         let git = local.git(&state.project);
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
