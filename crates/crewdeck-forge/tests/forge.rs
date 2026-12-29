@@ -668,6 +668,10 @@ async fn setup_problems_are_plain_typed_errors() {
     fixture.set("authError", Value::Null);
 
     git(
+        &fixture.remote,
+        &argv!["symbolic-ref", "HEAD", "refs/heads/other"],
+    );
+    git(
         &fixture.repo,
         &argv!["push", "-q", "origin", "main:other", ":main"],
     );
