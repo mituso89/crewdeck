@@ -447,12 +447,15 @@ impl Forge {
         crash_point("forge.merge.after-intent");
         let host = self.host_of(&record.url);
         let mut sent = host.merge(&dir, &record.url, &record.head).await;
-        if joint.is_some() {
+        if let Some(joint) = joint {
             for _ in 1..READ_ATTEMPTS {
                 if !matches!(&sent, MergeReply::Refused(error) if error.says_target_just_moved()) {
                     break;
                 }
                 tokio::time::sleep(self.read_delay).await;
+                if let Some(reason) = self.joint_problem(&state, joint).await? {
+                    return self.refuse(card, record, None, reason).await;
+                }
                 sent = host.merge(&dir, &record.url, &record.head).await;
             }
         }

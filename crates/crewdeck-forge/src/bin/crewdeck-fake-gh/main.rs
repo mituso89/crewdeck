@@ -65,6 +65,8 @@ struct FixtureState {
     #[serde(default)]
     base_moving_answers: u64,
     #[serde(default)]
+    moved_under_merges: Vec<u64>,
+    #[serde(default)]
     undecided_views: u64,
     #[serde(default)]
     undecided_views_after_merge: u64,
@@ -365,15 +367,23 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         eprintln!("GraphQL: Pull Request is not mergeable (mergePullRequest)");
         return Ok(1);
     }
-    if state.base_moving_answers > 0 {
-        state.base_moving_answers -= 1;
+    let number = state.prs[index]["number"].as_u64().unwrap_or_default();
+    let moved = state.moved_under_merges.contains(&number);
+    if moved {
+        state.moved_under_merges.retain(|other| *other != number);
+        let base = state.prs[index]["baseRefName"].as_str().unwrap_or_default();
+        foreign_change_on_remote(state, &format!("refs/heads/{base}"))?;
+    }
+    if moved || state.base_moving_answers > 0 {
+        if !moved {
+            state.base_moving_answers -= 1;
+        }
         save(state_path, state)?;
         eprintln!(
             "GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)"
         );
         return Ok(1);
     }
-    let number = state.prs[index]["number"].as_u64().unwrap_or_default();
     if state.refused_merges.contains(&number) {
         eprintln!("GraphQL: Pull Request is not mergeable (mergePullRequest)");
         return Ok(1);
@@ -422,19 +432,23 @@ fn squash_on_remote(state: &mut FixtureState, index: usize) -> FakeResult<bool> 
     commit_on_remote(state, &target, &tree, &title)?;
     if state.foreign_change_after_merge {
         state.foreign_change_after_merge = false;
-        let old = remote_git(state, &["ls-tree", &target])?;
-        let known = old.lines().next().and_then(|line| line.split_once('\t'));
-        let (entry, _) =
-            known.ok_or_else(|| FakeError::Usage("the target branch is empty".to_owned()))?;
-        let tree = remote_git_with(
-            state,
-            &["mktree"],
-            &format!("{old}\n{entry}\tforeign.txt\n"),
-        )?;
-        commit_on_remote(state, &target, &tree, "foreign work")?;
+        foreign_change_on_remote(state, &target)?;
     }
     state.undecided_views = state.undecided_views_after_merge;
     Ok(true)
+}
+
+fn foreign_change_on_remote(state: &FixtureState, target: &str) -> FakeResult<()> {
+    let old = remote_git(state, &["ls-tree", target])?;
+    let known = old.lines().next().and_then(|line| line.split_once('\t'));
+    let (entry, _) =
+        known.ok_or_else(|| FakeError::Usage("the target branch is empty".to_owned()))?;
+    let tree = remote_git_with(
+        state,
+        &["mktree"],
+        &format!("{old}\n{entry}\tforeign.txt\n"),
+    )?;
+    commit_on_remote(state, target, &tree, "foreign work")
 }
 
 fn commit_on_remote(

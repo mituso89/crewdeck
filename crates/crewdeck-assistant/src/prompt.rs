@@ -24,8 +24,14 @@ pub(crate) enum LocalMergeOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JointOutcome {
-    Merged { problems: Vec<String> },
-    Stopped { merged: usize, reason: String },
+    Merged {
+        problems: Vec<String>,
+    },
+    Stopped {
+        merged: usize,
+        reason: String,
+        problems: Vec<String>,
+    },
 }
 
 impl JointOutcome {
@@ -918,17 +924,38 @@ fn joint_text(outcome: &JointOutcome, context: &RenderContext, title: &str, labe
             "crewdeck merged all their pull requests, and each of these tasks is done. Nothing else is needed for them. The user's own checkout was not changed, so they need to pull.".to_owned()
         }
         JointOutcome::Merged { problems } => format!(
-            "crewdeck merged all their pull requests, but it could not finish every task:\n{}Fix what blocked it, then call settle_task with outcome done for each of the tasks named here. If only the user can fix it, tell them with post_card.",
-            problems
-                .iter()
-                .map(|problem| format!("- {problem}\n"))
-                .collect::<String>()
+            "crewdeck merged all their pull requests, but it could not finish every task:\n{}",
+            unfinished_text(problems)
         ),
-        JointOutcome::Stopped { merged, reason } => format!(
-            "crewdeck merged {merged} of {total} pull requests and then stopped.\nReason: {reason}\nA note tells the user. Every task that is not merged stays open with its own card, and crewdeck offers them together again by itself when that is possible. Use read_state to see the cards that are open now. Do not press for another merge when the reason says an answer was lost. {PULL_REQUEST_GUIDANCE}"
-        ),
+        JointOutcome::Stopped {
+            merged,
+            reason,
+            problems,
+        } => {
+            let unfinished = if problems.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\ncrewdeck could not finish every merged task:\n{}",
+                    unfinished_text(problems)
+                )
+            };
+            format!(
+                "crewdeck merged {merged} of {total} pull requests and then stopped.\nReason: {reason}\nA note tells the user. Every task that is not merged stays open with its own card, and crewdeck offers them together again by itself when that is possible. Use read_state to see the cards that are open now. Do not press for another merge when the reason says an answer was lost. {PULL_REQUEST_GUIDANCE}{unfinished}"
+            )
+        }
     };
     format!("The user pressed {label} on one card for these tasks:\n{tasks}Card: {title}\n{what}")
+}
+
+fn unfinished_text(problems: &[String]) -> String {
+    let listed = problems
+        .iter()
+        .map(|problem| format!("- {problem}\n"))
+        .collect::<String>();
+    format!(
+        "{listed}Fix what blocked it, then call settle_task with outcome done for each of the tasks named here. If only the user can fix it, tell them with post_card."
+    )
 }
 
 fn pull_request_text(

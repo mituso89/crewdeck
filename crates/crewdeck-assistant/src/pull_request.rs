@@ -345,6 +345,9 @@ where
 
     async fn refresh(&self, forge: &Forge, task_id: TaskId) -> Result<bool, AssistantToolError> {
         let _turn = self.turn().await;
+        if self.pressed_batch_card(task_id).await?.is_some() {
+            return Ok(true);
+        }
         self.refresh_in_turn(forge, task_id).await
     }
 

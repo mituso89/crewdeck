@@ -267,7 +267,7 @@ pub(crate) fn settle(outcome: &str, tasks: &[&Finished]) -> Value {
     json!({"steps":steps,"response":{"stopReason":"end_turn","usage":null}})
 }
 
-fn after_signal(shelf: &Shelf, name: &str, mut turn: Value) -> Value {
+pub(crate) fn after_signal(shelf: &Shelf, name: &str, mut turn: Value) -> Value {
     let steps = turn["steps"].as_array_mut().expect("steps");
     steps.insert(0, json!({"type":"waitForFile","path":shelf.signal(name)}));
     turn

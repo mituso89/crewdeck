@@ -41,9 +41,15 @@ impl Member {
         })
     }
 
-    fn was_sent(&self) -> bool {
+    fn was_tried_since(&self, pressed: i64) -> bool {
         self.state.events.iter().any(|event| {
-            matches!(&event.kind, TaskEventKind::PullRequestMergeSent { head, .. } if *head == self.head)
+            event.seq > pressed
+                && matches!(
+                    &event.kind,
+                    TaskEventKind::PullRequestMergeSent { head, .. }
+                        | TaskEventKind::PullRequestMerged { head, .. }
+                        if *head == self.head
+                )
         })
     }
 
@@ -265,7 +271,19 @@ where
         &self,
         task_id: TaskId,
     ) -> Result<Option<Task>, AssistantToolError> {
-        let pressed = read_store(&self.store, move |reader| {
+        let Some(card_id) = self.pressed_batch_card(task_id).await? else {
+            return Ok(None);
+        };
+        self.answer_batch(card_id, || false).await?;
+        let task = self.local().state(task_id).await?.task;
+        Ok(is_finished(task.state).then_some(task))
+    }
+
+    pub(super) async fn pressed_batch_card(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<CardId>, AssistantToolError> {
+        read_store(&self.store, move |reader| {
             let Some(task) = reader.task(task_id)? else {
                 return Ok(None);
             };
@@ -283,13 +301,7 @@ where
             }
             Ok(None)
         })
-        .await?;
-        let Some(card_id) = pressed else {
-            return Ok(None);
-        };
-        self.answer_batch(card_id, || false).await?;
-        let task = self.local().state(task_id).await?.task;
-        Ok(is_finished(task.state).then_some(task))
+        .await
     }
 
     pub(crate) async fn answer_batch(
@@ -325,7 +337,7 @@ where
         }
         let forge = self.forge().await;
         let mut problems = Vec::new();
-        let mut stop = on_heap(|| self.problem_before(&forge, &batch, &members)).await?;
+        let mut stop = on_heap(|| self.problem_before(&forge, &batch, &members, pressed)).await?;
         if stop.is_none() {
             for (at, task) in batch.joined().enumerate() {
                 if quitting() {
@@ -377,6 +389,7 @@ where
         Ok(BatchPress::Ended(JointOutcome::Stopped {
             merged: stop.merged,
             reason: stop.explained(&members),
+            problems,
         }))
     }
 
@@ -400,11 +413,9 @@ where
         forge: &Forge,
         batch: &MergeBatch,
         members: &[Member],
+        pressed: i64,
     ) -> Result<Option<Stop>, AssistantToolError> {
-        if members
-            .iter()
-            .any(|member| member.is_merged() || member.was_sent())
-        {
+        if members.iter().any(|member| member.was_tried_since(pressed)) {
             return Ok(None);
         }
         if let Some(lead) = members.first()
@@ -587,7 +598,7 @@ fn named(member: &Member, reason: &str) -> String {
 fn recalled(batch: &MergeBatch, members: &[Member], pressed: i64) -> JointOutcome {
     if batch.state == BatchState::Landed {
         return JointOutcome::Merged {
-            problems: Vec::new(),
+            problems: still_open(members),
         };
     }
     let merged = members.iter().take_while(|member| member.is_merged());
@@ -596,7 +607,19 @@ fn recalled(batch: &MergeBatch, members: &[Member], pressed: i64) -> JointOutcom
         .get(merged)
         .and_then(|member| Some(named(member, &member.refused_since(pressed)?)))
         .unwrap_or_else(|| "a note on one of these tasks says why".to_owned());
-    JointOutcome::Stopped { merged, reason }
+    JointOutcome::Stopped {
+        merged,
+        reason,
+        problems: still_open(&members[..merged]),
+    }
+}
+
+fn still_open(merged: &[Member]) -> Vec<String> {
+    merged
+        .iter()
+        .filter(|member| !is_finished(member.state.task.state))
+        .map(|member| named(member, "it is merged, but the task is still open"))
+        .collect()
 }
 
 impl Stop {
