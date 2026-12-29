@@ -81,6 +81,7 @@ crewdeck does not merge when the project forbids squashing or uses merge trains;
 ### Limits
 
 - [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
+- The host name of an SSH `origin` must be the same as the host name of the server's web address.
 - If you rename or move the project on GitLab while a merge request is open, crewdeck cannot follow it.
 - Tested by hand on Linux with a local GitLab 19.7 Community Edition server and scripted agents: opening, a running, failed and passed pipeline, merge, a conflict, a moved commit, a wrong token, a certificate of a private authority, and a crash right after the merge was sent.
   The tasks ran in `crewdeck-cli`; in the desktop app only Settings > Code hosts was tried by hand.

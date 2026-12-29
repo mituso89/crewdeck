@@ -1064,6 +1064,7 @@ fn code_host_sign_in_refusal(command: &str) -> Option<&'static str> {
         "glab auth status --show-token",
         "glab auth status -t",
         "glab auth docker-helper",
+        "glab auth git-credential",
         "glab config get token",
     ]
     .iter()
@@ -1653,6 +1654,7 @@ mod builder_credential_tests {
         let mut fixture = Fixture::new(None).await;
         fixture.permissions.github_tokens = GitHubTokens::Withheld;
         for command in [
+            "glab auth git-credential get",
             "glab auth status --show-token",
             "echo hi && glab  auth status '-t'",
             "glab config get token --host gitlab.com",

@@ -21,13 +21,22 @@ use crewdeck_forge::{
 use crewdeck_git::Git;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    Card, CardShape, CareLevel, Keys, ManualClock, PullRequestNeed, TaskEventKind, TaskId,
+    Card, CardShape, CareLevel, KeyAnswer, KeyLink, KeyRefusal, KeySource, Keys, ManualClock,
+    PullRequestNeed, TaskEventKind, TaskId,
 };
 use fake::{FakeGitLab, OnMerge, TOKEN, pipeline};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const AFTER_GRACE_MS: i64 = 100_000;
+
+struct NoKey(KeyRefusal);
+
+impl KeySource for NoKey {
+    fn key<'a>(&'a self, _link: &'a KeyLink) -> KeyAnswer<'a> {
+        Box::pin(async move { Err(self.0.clone()) })
+    }
+}
 
 struct Fixture {
     _temp: TempDir,
@@ -492,6 +501,10 @@ async fn a_missing_connection_is_told_with_the_way_to_fix_it() {
             "git@code.example.test:acme/demo.git",
             "is on code.example.test, which crewdeck does not know",
         ),
+        (
+            "git@ssh.gitlab.example.test:acme/demo.git",
+            "an SSH origin must use the same host name as the server's web address",
+        ),
     ];
     for (origin, expected) in origins {
         git(&fixture.repo, &["remote", "set-url", "origin", origin]);
@@ -502,9 +515,39 @@ async fn a_missing_connection_is_told_with_the_way_to_fix_it() {
     let origin = fixture.gitlab.origin();
     git(&fixture.repo, &["remote", "set-url", "origin", &origin]);
 
-    let without_key = forge(&fixture.store, &fixture.worktrees, &Keys::default());
-    let error = open(&without_key).await;
-    assert!(matches!(error, Error::Key(_)), "{error}");
+    let address = &fixture.gitlab.address;
+    let link = KeyLink {
+        service: "GitLab".to_owned(),
+        name: address.clone(),
+    };
+    let refusals = [
+        (
+            KeyRefusal::Missing(link.clone()),
+            format!(
+                "the key {address} for GitLab is missing; add it again in Settings > Code hosts > Replace token or with crewdeck-cli code-host add"
+            ),
+        ),
+        (
+            KeyRefusal::ValueMissing(link.clone()),
+            format!(
+                "the key {address} for GitLab is missing from this computer's key store; add it again in Settings > Code hosts > Replace token or with crewdeck-cli code-host add"
+            ),
+        ),
+        (
+            KeyRefusal::Unreadable {
+                link,
+                reason: "the key store is locked".to_owned(),
+            },
+            format!(
+                "the key {address} for GitLab could not be read: the key store is locked; if this does not pass, add it again in Settings > Code hosts > Replace token or with crewdeck-cli code-host add"
+            ),
+        ),
+    ];
+    for (refusal, expected) in refusals {
+        let keys = Keys::new(Arc::new(NoKey(refusal)));
+        let without_key = forge(&fixture.store, &fixture.worktrees, &keys);
+        assert_eq!(open(&without_key).await.to_string(), expected);
+    }
     let pushed = git(
         &fixture.repo,
         &["ls-remote", "--heads", "origin", "crewdeck/*"],

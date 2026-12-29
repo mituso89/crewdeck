@@ -500,35 +500,38 @@ mod tests {
             "unchecked",
         ];
         let refused = [
-            "ci_must_pass",
-            "commits_status",
-            "conflict",
-            "discussions_not_resolved",
-            "draft_status",
-            "jira_association_missing",
-            "locked_lfs_files",
-            "locked_paths",
-            "merge_request_blocked",
-            "merge_time",
-            "not_approved",
-            "not_open",
-            "requested_changes",
-            "security_policy_pipeline_check",
-            "security_policy_violations",
-            "status_checks_must_pass",
-            "title_regex",
-            "a_new_status",
-            "",
+            ("ci_must_pass", "ci must pass"),
+            ("commits_status", "commits status"),
+            ("conflict", "conflict"),
+            ("discussions_not_resolved", "discussions not resolved"),
+            ("draft_status", "draft status"),
+            ("jira_association_missing", "jira association missing"),
+            ("locked_lfs_files", "locked lfs files"),
+            ("locked_paths", "locked paths"),
+            ("merge_request_blocked", "merge request blocked"),
+            ("merge_time", "merge time"),
+            ("not_approved", "not approved"),
+            ("not_open", "not open"),
+            ("requested_changes", "requested changes"),
+            (
+                "security_policy_pipeline_check",
+                "security policy pipeline check",
+            ),
+            ("security_policy_violations", "security policy violations"),
+            ("status_checks_must_pass", "status checks must pass"),
+            ("title_regex", "title regex"),
+            ("a_new_status", "a new status"),
+            ("", ""),
         ];
         assert_eq!(merge_answer("mergeable"), MergeAnswer::Ready);
         assert_eq!(merge_answer("need_rebase"), MergeAnswer::Behind);
         for status in undecided {
             assert_eq!(merge_answer(status), MergeAnswer::Undecided, "{status}");
         }
-        for status in refused {
+        for (status, expected) in refused {
             assert_eq!(
                 merge_answer(status),
-                MergeAnswer::Other(status.replace('_', " ")),
+                MergeAnswer::Other(expected.to_owned()),
                 "{status}"
             );
         }
@@ -583,7 +586,7 @@ mod tests {
                 was_sent,
             })
         };
-        for status in REFUSED_MERGE {
+        for status in [400, 401, 403, 404, 405, 409, 422, 429] {
             assert!(
                 matches!(reply(Some(status), true), MergeReply::Refused(_)),
                 "{status}"

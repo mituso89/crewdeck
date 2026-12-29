@@ -1,5 +1,5 @@
 use crewdeck_git::DirtyFile;
-use crewdeck_types::{CardId, KeyRefusal, TaskId};
+use crewdeck_types::{CardId, KeyLink, KeyRefusal, TaskId};
 
 use crate::host::HostWords;
 use crate::text::command_message;
@@ -33,12 +33,12 @@ pub enum Error {
     )]
     NotConnected { address: String },
     #[error(
-        "the project's origin remote is on {address}, which crewdeck does not know; if it is a GitLab server, add it in Settings > Code hosts or with crewdeck-cli code-host add"
+        "the project's origin remote is on {address}, which crewdeck does not know; if it is a GitLab server, add it in Settings > Code hosts or with crewdeck-cli code-host add; an SSH origin must use the same host name as the server's web address"
     )]
     UnknownHost { address: String },
     #[error("{0}")]
     BadAddress(String),
-    #[error(transparent)]
+    #[error("{}", token_refusal(.0))]
     Key(#[from] KeyRefusal),
     #[error(
         "{host} at {address} does not accept the saved access token, for example because it expired; replace it in Settings > Code hosts or with crewdeck-cli code-host add"
@@ -164,6 +164,20 @@ fn dirty_paths(files: &[DirtyFile]) -> String {
         .map(|file| file.path.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn token_refusal(refusal: &KeyRefusal) -> String {
+    let add_again =
+        "add it again in Settings > Code hosts > Replace token or with crewdeck-cli code-host add";
+    match refusal {
+        KeyRefusal::Missing(KeyLink { service, name }) => {
+            format!("the key {name} for {service} is missing; {add_again}")
+        }
+        KeyRefusal::ValueMissing(KeyLink { service, name }) => format!(
+            "the key {name} for {service} is missing from this computer's key store; {add_again}"
+        ),
+        KeyRefusal::Unreadable { .. } => format!("{refusal}; if this does not pass, {add_again}"),
+    }
 }
 
 const GITHUB: &str = HostWords::GITHUB.host;
