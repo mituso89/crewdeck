@@ -1,0 +1,75 @@
+# Merging several pull requests together
+
+When you merge one pull request, the target branch moves, and nobody has checked the next one against the new state.
+So when two or more finished tasks of a `Pull request` project are ready for the same target branch, crewdeck offers one extra card: `Merge these 3 pull requests?`.
+crewdeck joins them on your computer first, checks the result, and after one press merges them one by one.
+
+You do not ask for this card, and the assistant does not write it; crewdeck makes it.
+For projects that land on this computer, see [Landing several tasks together](guide.md#landing-several-tasks-together).
+
+## What the card shows
+
+- every pull request that will be merged, in order, with its number, its exact commit and its commits
+- the tasks that were left out, with the reason, for example the files where their changes conflict with the tasks above
+- the combined commit, and the commit of the target branch it was made for
+- the result of the [required checks](checks.md) on the combined commit, and the review when the project's care asks for one
+
+`See the change` shows the files and the diff of all the tasks together.
+Each task also keeps its own card.
+Use that card to merge or discard one task alone, and press nothing on the shared card if you do not want it.
+
+## How the combined result is made and checked
+
+1. crewdeck takes the tasks whose own card offers `Merge` now.
+2. It fetches the target branch from the code host and joins the tasks to it, oldest first, one commit for each task.
+   That is what the squash merges on the host will do too.
+   A task whose changes conflict is left out.
+3. It runs your [required checks](checks.md) on the combined commit.
+   When they fail, the card says that the tasks do not pass together, and it offers only `Check again`.
+4. Under `Default` care, one independent reviewer reads the combined work.
+   If no model is free for that review, there is no shared card.
+
+All of this happens in Git's own storage on your computer.
+Nothing is pushed for it, and no folder of yours changes.
+The checks on the code host never run on the combined commit, because it is not sent there.
+
+## What one press does
+
+crewdeck first looks at everything again: the target branch, every pull request, the required checks and the review.
+If the target branch moved or one pull request is not ready, nothing is merged and a note says why.
+
+Then it merges the pull requests in the order on the card.
+Each merge is an ordinary squash merge of exactly the commit on the card, and each task finishes on its own, with its own receipt.
+Unlike `Land`, this is not all or nothing: a merge on the code host cannot be taken back.
+
+crewdeck stops at the first pull request that cannot be merged.
+A note then says, for example, `2 of 3 pull requests merged`, with the reason.
+The tasks that are not merged stay open and keep their own cards.
+If two or more of them still fit together, crewdeck makes a new card for them.
+
+If crewdeck quits or crashes in the middle, it goes on at the next start.
+It never sends a merge again when the answer was lost; it stops there and says so.
+
+## When someone else merges at the same time
+
+- Before the first merge: nothing is merged, and a new card is made for the new state of the target branch.
+- Between two merges, in a project with required checks: crewdeck stops, because the checks do not count for that mix.
+- Between two merges, in a project without required checks: crewdeck goes on.
+
+After the last merge, crewdeck compares the files of the target branch with the combined result.
+If they differ, a note says that the target branch has other changes too, so run your tests on it.
+
+## When there is no shared card
+
+- **The repository wants up-to-date branches.**
+  Some repositories merge a branch only when it is up to date with the target branch.
+  There each merge would block the next one, so crewdeck offers no shared card and says why once for each target branch.
+- **crewdeck cannot see that rule.**
+  GitHub shows a classic branch protection rule only to administrators of the repository.
+  When GitHub shows that such a rule exists but not what it says, crewdeck looks for a pull request that is behind the target branch and may still merge.
+  Without that proof, it offers no shared card and says why.
+- **Fewer than two tasks fit together.**
+- **Your Git is older than 2.41.**
+
+While a task on the card [moves to another computer](guide.md#moving-a-task-to-another-computer), you cannot merge with the card.
+crewdeck looks at the pull requests about once a minute and replaces the card when something on it changed.

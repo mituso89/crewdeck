@@ -787,7 +787,7 @@ The question starts on `Go back`, and number keys do nothing while it is open, s
 The assistant carries out the choice after you answer.
 If the assistant is down, your stored answer waits and is carried out when it is back.
 See [Landing locally and GitHub](#landing-locally-and-github) before choosing.
-When several finished tasks fit together, one more merge card can land them in one press; see [Landing several tasks together](#landing-several-tasks-together).
+When several finished tasks fit together, one more merge card can land them in one press; see [Landing several tasks together](#landing-several-tasks-together) and [Merging several pull requests together](pull-request-batches.md).
 
 ### Sharing a card as a link
 
@@ -1151,7 +1151,7 @@ A task that was left out, or that was not ready, needs a rebase after the others
 
 This needs Git 2.41 or newer.
 With an older Git, there is no shared card and everything else works as before.
-Tasks that finish through a pull request are never on a shared card.
+Tasks that finish through a pull request get a card of their own kind; see [Merging several pull requests together](pull-request-batches.md).
 While a task on the card [moves to another computer](#moving-a-task-to-another-computer), you cannot land the card; once the task has moved, crewdeck takes the card away and offers a new one for the others when another task is ready.
 
 ### Discard
@@ -1219,6 +1219,8 @@ If the commit, the target branch, or a check changes, the card is replaced.
 If someone merges the task's current reviewed commit on GitHub, crewdeck finishes the task.
 Nobody pressed anything in that case, so if the worktree holds ignored files, crewdeck keeps the worktree and its branch, and the receipt says why and how to remove them.
 The same holds when you press `Merge` or `Discard` but the pull request had already been merged on GitHub, and when the answer to a merge was lost and crewdeck sees the merge later.
+
+When two or more pull requests of a project are ready for the same target branch, one more card can merge them with one press; see [Merging several pull requests together](pull-request-batches.md).
 
 **What the card offers in each case.**
 The columns are the pull request on GitHub; the rows compare it with the task's commit on this computer.
@@ -1870,7 +1872,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land only fast-forwards the target branch.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
-- Landing several tasks together works only for `Land here` projects, and needs Git 2.41 or newer.
+- Landing several tasks and merging several pull requests together need Git 2.41 or newer.
+- crewdeck merges several pull requests together only when the repository does not ask for up-to-date branches; see [When there is no shared card](pull-request-batches.md#when-there-is-no-shared-card).
 - The reviewer of tasks that land together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.

@@ -98,6 +98,7 @@ These rules belong to crewdeck, not to the host:
 - A merge is sent again only when the host clearly refused the first one.
   When the answer is lost, crewdeck reads the state and never sends that merge a second time.
 - A state that crewdeck does not know counts as not ready.
+- Several pull requests are merged [together](pull-request-batches.md) only when crewdeck knows that the host accepts a branch that is behind its target.
 - Pushing is plain Git with your own Git sign-in.
 
 Cards use the host's own name and its own word for a pull request.
@@ -106,7 +107,7 @@ Cards use the host's own name and its own word for a pull request.
 
 All code for one host lives in `crates/crewdeck-forge`, behind the `CodeHost` trait in `src/host.rs`.
 `Forge::host_of_origin` picks the host for a new pull request, and `Forge::host_of` picks it by the address of an open one.
-A host answers four calls:
+A host answers five calls:
 
 | Call | Question | Answer |
 | --- | --- | --- |
@@ -114,6 +115,7 @@ A host answers four calls:
 | `create` | Open a pull request for this branch | Its address |
 | `read` | What is its state now? | A `PullRequest` |
 | `merge` | Squash exactly this commit | `Accepted`, `Refused` or `Unclear` |
+| `branch_rule` | Must a branch be up to date with the target before it merges? | `MayBeBehind`, `MustBeCurrent` or `Unknown` |
 
 `words` gives the name of the host and its word for a pull request.
 
@@ -143,6 +145,8 @@ Rules for a new host:
   Use `Unclear` for a timeout, a lost connection or an answer you do not know.
 - Answer `BranchNotShown` to `create` when the host took the push but does not show the new branch yet, because crewdeck then tries again for a few seconds.
 - Send the commit with the merge, so that the host refuses when the branch moved.
+- Answer `MayBeBehind` only when you know it.
+  A host that does not answer `branch_rule` counts as `Unknown`; crewdeck then needs an open pull request that is behind its target and still `Ready` as proof.
 
 The GitHub part is `src/gh.rs`, and the GitLab part is `src/gitlab.rs`.
 

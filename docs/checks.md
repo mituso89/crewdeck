@@ -40,10 +40,11 @@ What is checked is always one commit on its way into one target:
 - A result counts only for the same command, the same commit and the same commit of the target branch.
 - For `Land here` projects, that is the target branch on this computer.
   If it moved so that the task needs a rebase, the checks do not run; they run on the rebased work.
-- For [tasks that land together](guide.md#landing-several-tasks-together), crewdeck also checks the combined commit, before it offers the shared card.
+- For tasks that [land](guide.md#landing-several-tasks-together) or [merge](pull-request-batches.md) together, crewdeck also checks the combined commit, before it offers the shared card.
 - For `Pull request` projects, that is the target branch on the code host, and the checks run before the branch is pushed.
   When the target branch there moves, the results no longer count: `Merge` is not offered, and the checks run again for the new target commit.
   They run on the task's own commit, which crewdeck does not merge with the target first.
+  Only the shared card for [several pull requests](pull-request-batches.md) checks a combined commit.
   crewdeck notices a move about once a minute while the card is open, and when you press `Merge`.
   A check that still runs for the older target commit is stopped, and the checks start again from the beginning.
   So when the target branch moves more often than the checks take, `Merge` is not offered until the branch stays still long enough.
