@@ -44,6 +44,36 @@ pub(crate) async fn read_into(
     }
 }
 
+pub(crate) async fn read_both(
+    output: &mut KeptOutput,
+    mut first: Option<impl AsyncRead + Unpin>,
+    mut second: Option<impl AsyncRead + Unpin>,
+    most: usize,
+) {
+    let (mut one, mut two) = ([0; READ_SIZE], [0; READ_SIZE]);
+    while first.is_some() || second.is_some() {
+        tokio::select! {
+            count = read_some(&mut first, &mut one), if first.is_some() => {
+                output.add(&one[..count], most);
+            }
+            count = read_some(&mut second, &mut two), if second.is_some() => {
+                output.add(&two[..count], most);
+            }
+        }
+    }
+}
+
+async fn read_some(pipe: &mut Option<impl AsyncRead + Unpin>, read: &mut [u8]) -> usize {
+    let count = match pipe {
+        Some(open) => open.read(read).await.unwrap_or(0),
+        None => 0,
+    };
+    if count == 0 {
+        *pipe = None;
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::KeptOutput;
