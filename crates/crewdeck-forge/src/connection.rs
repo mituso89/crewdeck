@@ -6,6 +6,7 @@ use crewdeck_store::Store;
 use crewdeck_types::{CodeHost, CodeHostKind, Keys, SecretText};
 use url::Url;
 
+use crate::azure::{Repository, is_azure_host, organization_address};
 use crate::{Error, Result};
 
 const GITLAB_COM: &str = "gitlab.com";
@@ -36,20 +37,25 @@ impl Connections {
         &self,
         origin: &OriginAddress,
     ) -> Result<(CodeHostKind, String)> {
+        let azure = Repository::from_origin(origin);
         let found = self.saved().await?.into_iter().find_map(|host| {
-            let path = project_path(&host.address, origin)?;
-            Some((host, path))
+            let page = match host.kind {
+                CodeHostKind::GitLab => {
+                    let path = project_path(&host.address, origin)?;
+                    format!("{}/{path}", web_address(&host.address))
+                }
+                CodeHostKind::AzureDevOps => azure
+                    .as_ref()
+                    .filter(|repository| repository.organization == host.address)?
+                    .page(),
+            };
+            Some((host, page))
         });
-        let (host, path) = found.ok_or_else(|| {
-            let address = shown_origin(origin);
-            if address == GITLAB_COM {
-                Error::NotConnected { address }
-            } else {
-                Error::UnknownHost { address }
-            }
-        })?;
+        let Some((host, page)) = found else {
+            return Err(unknown_origin(origin, azure));
+        };
         self.keys.key(&host.key).await?;
-        Ok((host.kind, format!("{}/{path}", web_address(&host.address))))
+        Ok((host.kind, page))
     }
 
     pub(crate) async fn of_page(&self, page: &str) -> Result<Connection> {
@@ -77,7 +83,23 @@ impl Connections {
     }
 }
 
-pub fn code_host_address(text: &str) -> Result<String> {
+fn unknown_origin(origin: &OriginAddress, azure: Option<Repository>) -> Error {
+    if let Some(Repository { organization, .. }) = azure {
+        return Error::NotConnected {
+            address: organization,
+        };
+    }
+    let address = shown_origin(origin);
+    if address == GITLAB_COM {
+        Error::NotConnected { address }
+    } else if is_azure_host(&address) {
+        Error::UnreadableAzureOrigin { address }
+    } else {
+        Error::UnknownHost { address }
+    }
+}
+
+pub fn code_host_address(kind: CodeHostKind, text: &str) -> Result<String> {
     let refused = |reason: String| Error::BadAddress(reason);
     let text = text.trim();
     if text.is_empty() {
@@ -89,17 +111,19 @@ pub fn code_host_address(text: &str) -> Result<String> {
         format!("https://{text}")
     };
     let not_an_address = || {
+        let (what, example) = match kind {
+            CodeHostKind::GitLab => ("a server", "gitlab.example.com"),
+            CodeHostKind::AzureDevOps => ("an organization", "dev.azure.com/my-organization"),
+        };
         refused(format!(
-            "`{}` is not the address of a server; write it like gitlab.example.com",
+            "`{}` is not the address of {what}; write it like {example}",
             crate::text::command_message(text)
         ))
     };
     let url = Url::parse(&full).ok().ok_or_else(not_an_address)?;
     let host = url.host_str().ok_or_else(not_an_address)?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
+    let names_a_user = !url.username().is_empty() && kind == CodeHostKind::GitLab;
+    if names_a_user || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
     {
         return Err(not_an_address());
     }
@@ -123,12 +147,13 @@ pub fn code_host_address(text: &str) -> Result<String> {
             "github.com needs no token here; crewdeck uses the GitHub command line program `gh` with your own sign-in".to_owned(),
         ));
     }
-    let folder = if host == GITLAB_COM {
-        ""
-    } else {
-        url.path().trim_end_matches('/')
+    let address = match kind {
+        CodeHostKind::AzureDevOps => organization_address(&url).ok_or_else(not_an_address)?,
+        CodeHostKind::GitLab if host == GITLAB_COM => server,
+        CodeHostKind::GitLab => {
+            format!("{scheme}{server}{}", url.path().trim_end_matches('/'))
+        }
     };
-    let address = format!("{scheme}{server}{folder}");
     let found = address.chars().count();
     if found > CODE_HOST_ADDRESS_MAX_CHARS {
         return Err(refused(format!(
@@ -155,6 +180,9 @@ pub(crate) fn is_this_computer(host: &str) -> bool {
 }
 
 fn project_path(address: &str, origin: &OriginAddress) -> Option<String> {
+    if origin.path.contains('%') {
+        return None;
+    }
     let server = Url::parse(&web_address(address)).ok()?;
     if server.host_str() != Some(origin.host.as_str()) {
         return None;
@@ -223,7 +251,11 @@ mod tests {
             ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
             ("http://[::1]:8080", "http://[::1]:8080"),
         ] {
-            assert_eq!(code_host_address(text).unwrap(), expected, "{text}");
+            assert_eq!(
+                code_host_address(CodeHostKind::GitLab, text).unwrap(),
+                expected,
+                "{text}"
+            );
         }
     }
 
@@ -246,7 +278,49 @@ mod tests {
             ("github.com", "needs no token here"),
             (long.as_str(), "at most 100 characters"),
         ] {
-            let error = code_host_address(text).unwrap_err().to_string();
+            let error = code_host_address(CodeHostKind::GitLab, text)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(reason), "{text}: {error}");
+            assert!(!error.contains("secret"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_azure_devops_address_is_one_organization_however_it_is_typed() {
+        for (text, expected) in [
+            ("dev.azure.com/Example", "dev.azure.com/example"),
+            (" https://dev.azure.com/example/ ", "dev.azure.com/example"),
+            (
+                "https://example@dev.azure.com/example/My%20Shop/_git/web",
+                "dev.azure.com/example",
+            ),
+            ("example.visualstudio.com", "dev.azure.com/example"),
+            (
+                "https://EXAMPLE.visualstudio.com/Shop",
+                "dev.azure.com/example",
+            ),
+            (
+                "http://127.0.0.1:8080/example",
+                "http://127.0.0.1:8080/example",
+            ),
+        ] {
+            let address = code_host_address(CodeHostKind::AzureDevOps, text);
+            assert_eq!(address.unwrap(), expected, "{text}");
+        }
+        for (text, reason) in [
+            ("", "write the address"),
+            ("example", "write it like dev.azure.com/my-organization"),
+            ("dev.azure.com", "write it like"),
+            ("dev.azure.com/two words", "write it like"),
+            ("gitlab.com/acme", "write it like"),
+            ("https://me:secret@dev.azure.com/example", "write it like"),
+            ("http://dev.azure.com/example", "only over https"),
+            ("https://github.com/acme", "needs no token here"),
+        ] {
+            let error = code_host_address(CodeHostKind::AzureDevOps, text)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(reason), "{text}: {error}");
             assert!(!error.contains("secret"), "{error}");
         }
@@ -329,6 +403,11 @@ mod tests {
             (
                 "gitlab.com",
                 origin(Https, "gitlab.com.example.test", None, "acme/demo"),
+                None,
+            ),
+            (
+                "gitlab.com",
+                origin(Https, "gitlab.com", None, "acme/%2e%2e/demo"),
                 None,
             ),
         ] {

@@ -35,7 +35,7 @@ impl CodeHosts {
     }
 
     pub async fn save(&self, input: SaveCodeHost) -> Result<(), CommandError> {
-        let address = crewdeck_forge::code_host_address(&input.address)
+        let address = crewdeck_forge::code_host_address(input.kind, &input.address)
             .map_err(|error| forge_error(&error))?;
         let token = SecretText::new(input.token.reveal().trim().to_owned());
         if token.reveal().is_empty() {
@@ -99,9 +99,14 @@ fn not_saved(error: &crewdeck_forge::Error, kind: CodeHostKind, address: &str) -
             format!("{host} at {address} does not accept this access token")
         }
         crewdeck_forge::Error::NotFoundOnHost { .. }
-        | crewdeck_forge::Error::MalformedAnswer { .. } => {
-            format!("{address} does not answer like a {host} server")
-        }
+        | crewdeck_forge::Error::MalformedAnswer { .. } => match kind {
+            CodeHostKind::GitLab => format!("{address} does not answer like a GitLab server"),
+            CodeHostKind::AzureDevOps => {
+                format!(
+                    "Azure DevOps has no organization at {address}, or does not show it with this access token"
+                )
+            }
+        },
         crewdeck_forge::Error::Redirected { to, .. } => {
             format!(
                 "{address} sends crewdeck on to {to}; use the address of the {host} server itself"

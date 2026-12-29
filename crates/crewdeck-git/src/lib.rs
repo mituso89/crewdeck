@@ -3097,7 +3097,7 @@ fn github_repo_path(path: &str) -> Option<String> {
     let mut parts = path.split('/');
     let owner = parts.next()?;
     let repo = parts.next()?;
-    if owner.is_empty() || repo.is_empty() || parts.next().is_some() {
+    if owner.is_empty() || repo.is_empty() || parts.next().is_some() || path.contains('%') {
         return None;
     }
     Some(format!("{owner}/{repo}"))

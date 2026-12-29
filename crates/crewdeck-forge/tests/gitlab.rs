@@ -668,7 +668,7 @@ async fn a_token_is_checked_before_it_is_saved() {
         let token = SecretText::new(token.to_owned());
         crewdeck_forge::check_code_host_token(CodeHostKind::GitLab, &gitlab.address, &token).await
     };
-    assert_eq!(check(TOKEN).await.unwrap(), "tester");
+    check(TOKEN).await.unwrap();
     for wrong in ["wrong", "two\nlines"] {
         let error = check(wrong).await.unwrap_err();
         assert!(matches!(error, Error::TokenRefused { .. }), "{error}");

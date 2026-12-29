@@ -1,3 +1,4 @@
+mod azure;
 mod card;
 mod connection;
 mod ending;
@@ -78,6 +79,7 @@ pub struct Forge {
     gh: gh::Gh,
     connections: Connections,
     gitlab: gitlab::GitLab,
+    azure: azure::AzureDevOps,
     #[cfg(test)]
     scripted: Option<Arc<dyn CodeHost>>,
     read_delay: Duration,
@@ -125,6 +127,7 @@ impl Forge {
         let connections = Connections::new(Arc::clone(&store));
         Self {
             gitlab: gitlab::GitLab::new(connections.clone()),
+            azure: azure::AzureDevOps::new(connections.clone()),
             connections,
             #[cfg(test)]
             scripted: None,
@@ -164,12 +167,14 @@ impl Forge {
     pub fn with_keys(mut self, keys: Keys) -> Self {
         self.connections.keys = keys;
         self.gitlab.connections = self.connections.clone();
+        self.azure.connections = self.connections.clone();
         self
     }
 
     #[must_use]
     pub fn with_answer_timeout(mut self, timeout: Duration) -> Self {
         self.gitlab.timeout = timeout;
+        self.azure.timeout = timeout;
         self
     }
 
@@ -180,6 +185,8 @@ impl Forge {
         }
         if gitlab::is_request_url(url) {
             &self.gitlab
+        } else if azure::is_request_url(url) {
+            &self.azure
         } else {
             &self.gh
         }
@@ -192,6 +199,7 @@ impl Forge {
             let (kind, repo) = self.connections.project_at(&origin).await?;
             return Ok(match kind {
                 CodeHostKind::GitLab => (&self.gitlab, repo),
+                CodeHostKind::AzureDevOps => (&self.azure, repo),
             });
         }
         let repo = git.remote_repo_id().await.map_err(no_origin)?;
@@ -1036,9 +1044,12 @@ pub async fn check_code_host_token(
     kind: CodeHostKind,
     address: &str,
     token: &SecretText,
-) -> Result<String> {
+) -> Result<()> {
     match kind {
-        CodeHostKind::GitLab => gitlab::account(address, token, web::ANSWER_TIMEOUT).await,
+        CodeHostKind::GitLab => gitlab::account(address, token, web::ANSWER_TIMEOUT)
+            .await
+            .map(drop),
+        CodeHostKind::AzureDevOps => azure::check_token(address, token, web::ANSWER_TIMEOUT).await,
     }
 }
 

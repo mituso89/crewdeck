@@ -36,6 +36,10 @@ pub enum Error {
         "the project's origin remote is on {address}, which crewdeck does not know; if it is a GitLab server, add it in Settings > Code hosts or with crewdeck-cli code-host add; the origin must use https or SSH, and an SSH origin must use the same host name as the server's web address; `git remote set-url origin` changes it"
     )]
     UnknownHost { address: String },
+    #[error(
+        "crewdeck cannot see which repository the project's origin remote names on {address}; use the address that Azure DevOps shows under Clone; `git remote set-url origin` changes it"
+    )]
+    UnreadableAzureOrigin { address: String },
     #[error("{0}")]
     BadAddress(String),
     #[error("{}", token_refusal(.0))]
@@ -66,6 +70,15 @@ pub enum Error {
         "{host} took the push but does not show the new branch `{branch}` yet; wait a moment, then try again"
     )]
     BranchNotShown { host: &'static str, branch: String },
+    #[error(
+        "{}",
+        if *conflicts {
+            format!("{host} says that the pull request conflicts with its target branch")
+        } else {
+            format!("{host} did not start the merge; try again")
+        }
+    )]
+    MergeNotStarted { host: &'static str, conflicts: bool },
     #[error("the answer of {host} was malformed: {detail}")]
     MalformedAnswer { host: &'static str, detail: String },
     #[error("{host} could not be reached; check the network. The error was: {stderr}")]
@@ -196,6 +209,7 @@ impl Error {
                 | Self::NoGitHubOrigin { .. }
                 | Self::NotConnected { .. }
                 | Self::UnknownHost { .. }
+                | Self::UnreadableAzureOrigin { .. }
                 | Self::Key(_)
                 | Self::TokenRefused { .. }
                 | Self::NotFoundOnHost { .. }

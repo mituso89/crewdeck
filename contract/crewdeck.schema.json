@@ -597,7 +597,8 @@
     "CodeHostKind": {
       "type": "string",
       "enum": [
-        "gitLab"
+        "gitLab",
+        "azureDevOps"
       ]
     },
     "CodeHostToken": {

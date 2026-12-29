@@ -1,0 +1,319 @@
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test helpers fail fast on setup errors"
+)]
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use crewdeck_store::Store;
+use crewdeck_types::{CodeHostKind, KeyAnswer, KeyLink, KeyRefusal, KeySource, Keys, SecretText};
+use serde_json::{Value, json};
+
+pub const TOKEN: &str = "example-token-1";
+const SIGN_IN: &str = "Basic OmV4YW1wbGUtdG9rZW4tMQ==";
+const PROJECT: &str = "My%20Shop";
+const REPOSITORY: &str = "/example/My%20Shop/_apis/git/repositories/web";
+const PROJECT_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnComplete {
+    Merge,
+    MergeLater { reads: u32 },
+    Drop,
+    MergeThenFail,
+    Fail,
+    Forbid,
+    Move,
+}
+
+#[derive(Debug)]
+pub struct Azure {
+    pub remote: PathBuf,
+    pub request: Option<Value>,
+    pub on_complete: OnComplete,
+    pub fail_create: bool,
+    pub evaluations: Vec<Value>,
+    pub request_statuses: Vec<Value>,
+    pub commit_statuses: Vec<Value>,
+    pub iterations: Vec<Value>,
+    pub fork_first: bool,
+    pub accepts_token: bool,
+    pub shows_sign_in_page: bool,
+    pub completions: Vec<Value>,
+    pub calls: Vec<String>,
+    queued_reads: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FakeAzure {
+    pub address: String,
+    state: Arc<Mutex<Azure>>,
+}
+
+impl FakeAzure {
+    pub async fn start(remote: PathBuf) -> Self {
+        let state = Arc::new(Mutex::new(Azure {
+            remote,
+            request: None,
+            on_complete: OnComplete::Merge,
+            fail_create: false,
+            evaluations: Vec::new(),
+            request_statuses: Vec::new(),
+            commit_statuses: Vec::new(),
+            iterations: Vec::new(),
+            fork_first: false,
+            accepts_token: true,
+            shows_sign_in_page: false,
+            completions: Vec::new(),
+            calls: Vec::new(),
+            queued_reads: None,
+        }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = format!("http://{}/example", listener.local_addr().unwrap());
+        let app = Router::new()
+            .fallback(answer)
+            .with_state(Arc::clone(&state));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { address, state }
+    }
+
+    pub fn origin(&self) -> String {
+        format!("{}/{PROJECT}/_git/web", self.address)
+    }
+
+    pub fn request_url(&self) -> String {
+        format!("{}/pullrequest/7", self.origin())
+    }
+
+    pub async fn connect(&self, store: &Store) -> Keys {
+        let link = KeyLink {
+            service: "Azure DevOps".to_owned(),
+            name: self.address.clone(),
+        };
+        store
+            .writer()
+            .save_code_host(
+                CodeHostKind::AzureDevOps,
+                self.address.clone(),
+                link.clone(),
+            )
+            .await
+            .unwrap();
+        Keys::new(Arc::new(OneKey(link)))
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Azure> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn set(&self, field: &str, value: Value) {
+        self.lock().request.as_mut().unwrap()[field] = value;
+    }
+}
+
+struct OneKey(KeyLink);
+
+impl KeySource for OneKey {
+    fn key<'a>(&'a self, link: &'a KeyLink) -> KeyAnswer<'a> {
+        Box::pin(async move {
+            if *link == self.0 {
+                Ok(SecretText::new(TOKEN.to_owned()))
+            } else {
+                Err(KeyRefusal::Missing(link.clone()))
+            }
+        })
+    }
+}
+
+impl Azure {
+    fn head(&self) -> String {
+        let branch = self.request.as_ref().unwrap()["sourceRefName"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.remote)
+            .args(["rev-parse", &branch])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn complete(&mut self) {
+        let request = self.request.as_mut().unwrap();
+        request["status"] = json!("completed");
+        request["mergeStatus"] = json!("succeeded");
+    }
+
+    fn patch(&mut self, body: Value) -> Response {
+        let sent = body["lastMergeSourceCommit"]["commitId"].clone();
+        self.completions.push(body);
+        if self.on_complete == OnComplete::Move || sent != json!(self.head()) {
+            return refusal(
+                StatusCode::CONFLICT,
+                "TF401192: The source branch has been modified since the last merge attempt.",
+                "GitPullRequestStaleException",
+            );
+        }
+        match self.on_complete {
+            OnComplete::Merge | OnComplete::Move => self.complete(),
+            OnComplete::MergeLater { reads } => {
+                self.queued_reads = Some(reads);
+                let mut queued = self.request.clone().unwrap();
+                queued["mergeStatus"] = json!("queued");
+                queued["completionQueueTime"] = json!("2026-12-29T00:00:00Z");
+                return axum::Json(queued).into_response();
+            }
+            OnComplete::Drop => {}
+            OnComplete::MergeThenFail => {
+                self.complete();
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            OnComplete::Fail => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            OnComplete::Forbid => {
+                return refusal(
+                    StatusCode::FORBIDDEN,
+                    "This pull request requires an explicit override to bypass policies that aren't currently passing.",
+                    "GitPullRequestUpdateRejectedByPolicyException",
+                );
+            }
+        }
+        axum::Json(self.request.clone().unwrap()).into_response()
+    }
+
+    fn read(&mut self) -> Value {
+        match self.queued_reads {
+            Some(0) => {
+                self.queued_reads = None;
+                self.complete();
+            }
+            Some(left) => self.queued_reads = Some(left - 1),
+            None => {}
+        }
+        self.request.clone().unwrap()
+    }
+
+    fn create(&mut self, body: &Value) -> Response {
+        self.request = Some(json!({
+            "pullRequestId": 7,
+            "status": "active",
+            "title": body["title"],
+            "description": body["description"],
+            "isDraft": false,
+            "mergeStatus": "succeeded",
+            "sourceRefName": body["sourceRefName"],
+            "targetRefName": body["targetRefName"],
+            "reviewers": [],
+            "repository": { "id": "r", "name": "web", "project": { "id": PROJECT_ID } },
+        }));
+        let head = self.head();
+        self.request.as_mut().unwrap()["lastMergeSourceCommit"] = json!({ "commitId": head });
+        if self.fail_create {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        axum::Json(self.request.clone().unwrap()).into_response()
+    }
+
+    fn listed(&self) -> Vec<Value> {
+        let Some(request) = self
+            .request
+            .as_ref()
+            .filter(|request| request["status"] == "active")
+        else {
+            return Vec::new();
+        };
+        let mut fork = request.clone();
+        fork["pullRequestId"] = json!(6);
+        fork["forkSource"] = json!({ "name": "refs/heads/other" });
+        if self.fork_first {
+            vec![fork, request.clone()]
+        } else {
+            vec![request.clone()]
+        }
+    }
+}
+
+fn refusal(status: StatusCode, message: &str, kind: &str) -> Response {
+    (
+        status,
+        axum::Json(json!({ "$id": "1", "message": message, "typeKey": kind, "errorCode": 0 })),
+    )
+        .into_response()
+}
+
+fn list(values: &[Value]) -> Response {
+    axum::Json(json!({ "count": values.len(), "value": values })).into_response()
+}
+
+async fn answer(
+    State(state): State<Arc<Mutex<Azure>>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let mut azure = state.lock().unwrap();
+    let query = uri.query().unwrap_or_default();
+    azure.calls.push(format!("{method} {}?{query}", uri.path()));
+    assert!(query.contains("api-version=7.1"), "{uri}");
+    if azure.shows_sign_in_page {
+        let page = "<html>Sign in</html>";
+        return (StatusCode::NON_AUTHORITATIVE_INFORMATION, page).into_response();
+    }
+    if !azure.accepts_token || headers.get(header::AUTHORIZATION).unwrap() != SIGN_IN {
+        return if headers.contains_key("x-tfs-fedauthredirect") {
+            StatusCode::UNAUTHORIZED.into_response()
+        } else {
+            (StatusCode::FOUND, [(header::LOCATION, "/_signin")]).into_response()
+        };
+    }
+    if uri.path() == "/example/_apis/git/repositories" {
+        return list(&[]);
+    }
+    if uri.path() == "/example/My%20Shop/_apis/policy/evaluations" {
+        assert!(
+            query.contains("vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2F")
+                && query.contains(PROJECT_ID),
+            "{query}"
+        );
+        return list(&azure.evaluations);
+    }
+    let path = uri
+        .path()
+        .strip_prefix(REPOSITORY)
+        .unwrap_or_else(|| panic!("unexpected address {uri}"));
+    let body = || serde_json::from_slice::<Value>(&body).unwrap();
+    match (method, path) {
+        (Method::GET, "/pullrequests") => list(&azure.listed()),
+        (Method::POST, "/pullrequests") => azure.create(&body()),
+        (Method::GET, "/pullrequests/7") => axum::Json(azure.read()).into_response(),
+        (Method::PATCH, "/pullrequests/7") => azure.patch(body()),
+        (Method::GET, "/pullRequests/7/statuses") => list(&azure.request_statuses),
+        (Method::GET, "/pullRequests/7/iterations") => list(&azure.iterations),
+        (Method::GET, "/refs") => {
+            let name = azure.request.as_ref().unwrap()["sourceRefName"].clone();
+            let longer = format!("{}-more", name.as_str().unwrap());
+            let head = azure.head();
+            list(&[
+                json!({ "name": longer, "objectId": "0".repeat(40) }),
+                json!({ "name": name, "objectId": head }),
+            ])
+        }
+        (Method::GET, path) if path.starts_with("/commits/") => {
+            assert!(path.contains(&azure.head()), "{path}");
+            list(&azure.commit_statuses)
+        }
+        (method, _) => panic!("unexpected call {method} {uri}"),
+    }
+}

@@ -6,10 +6,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 dom_query.workspace = true
+percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
