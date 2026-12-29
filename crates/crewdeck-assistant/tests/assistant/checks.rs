@@ -23,6 +23,7 @@ use crate::support::{
 
 const FAILED: &str = "A required check failed: Add hello.txt";
 const MERGE: &str = "Merge \"Add hello.txt\"?";
+const CLOSED: &str = "Closed without merging: Add hello.txt";
 const NEEDS_FIX: &str = "git cat-file -e HEAD:fixed.txt";
 const NEEDS_REF: &str = "git show-ref --verify refs/heads/ready";
 
@@ -930,5 +931,125 @@ async fn check_again_goes_on_with_a_passed_commit_that_is_not_pushed() {
 
     answer(&open.running.fixture, &held, CHECK_AGAIN_OPTION).await;
     wait_until(|| open.pushed_head() == newer, "the newer commit on origin").await;
+    open.running.stop().await;
+}
+
+fn started_rounds(open: &OpenPullRequest) -> usize {
+    let started = |entry: &&String| entry.starts_with("started");
+    open.running.history().iter().filter(started).count()
+}
+
+#[tokio::test]
+async fn settling_a_merged_pull_request_finishes_without_new_checks() {
+    let turns = [settle_turn(), immediate_turn()];
+    let open = OpenPullRequest::start("git --version", &turns, None).await;
+    let rounds = started_rounds(&open);
+    open.gh.set_pr("state", Value::from("MERGED"));
+    run_git(&open.origin(), &["update-ref", "-d", "refs/heads/main"]);
+
+    open.running.fixture.post_user("settle it again").await;
+    wait_until(
+        || task(&open.running.fixture, open.running.task.id).state == TaskState::Done,
+        "the finished task",
+    )
+    .await;
+    assert_eq!(started_rounds(&open), rounds);
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_is_held_without_new_checks_until_it_is_reopened() {
+    let turns = [settle_turn(), immediate_turn()];
+    let open = OpenPullRequest::start("git --version", &turns, None).await;
+    let rounds = started_rounds(&open);
+    open.gh.set_pr("state", Value::from("CLOSED"));
+    let moved = move_target_on_origin(&open.running.fixture);
+
+    open.running.fixture.post_user("settle it again").await;
+    let closed = open.running.card(CLOSED).await;
+    open.running.fixture.wait_for_assistant_empty().await;
+    let settled = settle_results(&open.running.fixture);
+    let last = settled.last().expect("settle result");
+    assert!(last["pullRequestEnded"].is_string(), "{last}");
+    assert_eq!(started_rounds(&open), rounds);
+
+    answer(&open.running.fixture, &closed, CHECK_AGAIN_OPTION).await;
+    let still_closed = open.running.card(CLOSED).await;
+    open.running.fixture.wait_for_assistant_empty().await;
+    assert_ne!(still_closed.id, closed.id);
+    assert_eq!(started_rounds(&open), rounds);
+
+    open.gh.set_pr("state", Value::from("OPEN"));
+    answer(&open.running.fixture, &still_closed, CHECK_AGAIN_OPTION).await;
+    open.wait_for_newer_merge_card().await;
+    assert_eq!(open.checked_targets().last(), Some(&moved));
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn ended_checks_of_a_closed_pull_request_start_no_new_checks() {
+    let turns = [settle_turn(), immediate_turn()];
+    let needs_hello = "git cat-file -e HEAD:hello.txt";
+    let open = OpenPullRequest::start(needs_hello, &turns, None).await;
+    let worktree = open.running.worktree();
+    run_git(&worktree, &["rm", "-q", "hello.txt"]);
+    commit(&worktree, &["-m", "Remove hello.txt"]);
+    open.running.fixture.post_user("settle it again").await;
+    wait_until(
+        || open.running.history().last() == Some(&format!("ended [{needs_hello}]")),
+        "the failed check",
+    )
+    .await;
+    open.running.fixture.wait_for_assistant_empty().await;
+    let rounds = started_rounds(&open);
+
+    add_check(&open.running.fixture, "git --version").await;
+    open.gh.set_pr("state", Value::from("CLOSED"));
+    move_target_on_origin(&open.running.fixture);
+    delete_first_check(&open.running.fixture).await;
+    open.running.card(CLOSED).await;
+    open.running.fixture.wait_for_assistant_empty().await;
+    assert_eq!(started_rounds(&open), rounds);
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn an_open_pull_request_is_checked_again_when_the_local_target_has_the_work() {
+    let poll = Some(Duration::from_millis(100));
+    let open = OpenPullRequest::start("git --version", &[], poll).await;
+    let branch = Git::local_branch_name(open.running.task.id);
+    run_git(&open.running.repo(), &["merge", "-q", "--ff-only", &branch]);
+    let moved = move_target_on_origin(&open.running.fixture);
+
+    let card = open.wait_for_newer_merge_card().await;
+    assert_eq!(open.checked_targets().last(), Some(&moved));
+    answer(&open.running.fixture, &card, "merge").await;
+    wait_until(
+        || task(&open.running.fixture, open.running.task.id).state == TaskState::Done,
+        "the merge",
+    )
+    .await;
+    assert_eq!(open.gh.commands("merge"), 1);
+    open.running.stop().await;
+}
+
+#[tokio::test]
+async fn a_pull_request_card_names_a_missing_local_target() {
+    let poll = Some(Duration::from_millis(100));
+    let open = OpenPullRequest::start("git --version", &[], poll).await;
+    let repo = open.running.repo();
+    run_git(&repo, &["checkout", "-q", "--detach"]);
+    run_git(&repo, &["branch", "-q", "-D", "main"]);
+    let moved = move_target_on_origin(&open.running.fixture);
+
+    let held = open.running.card("Not ready to merge: Add hello.txt").await;
+    assert!(
+        held.body_html.contains("base branch `main` was not found"),
+        "{}",
+        held.body_html
+    );
+    run_git(&repo, &["branch", "main"]);
+    open.wait_for_newer_merge_card().await;
+    assert_eq!(open.checked_targets().last(), Some(&moved));
     open.running.stop().await;
 }

@@ -848,6 +848,9 @@ where
         );
         let mut passed = PassedChecks::default();
         if settling_done {
+            if let Some(ended) = on_heap(|| self.settle_ended(task_id, &project)).await? {
+                return Ok(ended);
+            }
             match on_heap(|| self.wait_for_checks(&task, &project)).await? {
                 Ok(checks) => passed = checks,
                 Err(waiting) => return Ok(waiting),
@@ -1030,6 +1033,10 @@ where
                 self.offer_batches(task_id).await;
                 return Ok(ChecksNews::Handled);
             }
+            let ended = on_heap(|| self.pull_requests.settle_ended(task_id, None)).await?;
+            if ended.is_some() {
+                return Ok(ChecksNews::Handled);
+            }
             let local = self.local();
             let outcome = on_heap(|| local.checks_ended(task_id)).await?;
             self.offer_batches(task_id).await;
@@ -1070,6 +1077,18 @@ where
         })
         .await?;
         self.pull_request_result(task_id, &project, prepared).await
+    }
+
+    async fn settle_ended(
+        &self,
+        task_id: TaskId,
+        project: &Project,
+    ) -> Result<Option<Value>, AssistantToolError> {
+        let action = self.journal_action(task_id, &ActionKind::WaitingOnPullRequest);
+        let Some(ended) = self.pull_requests.settle_ended(task_id, action).await? else {
+            return Ok(None);
+        };
+        self.pull_request_result(task_id, project, ended).await
     }
 
     async fn offer_pull_request(

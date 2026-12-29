@@ -3,15 +3,13 @@ use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, error_chain};
-use crewdeck_forge::{
-    Ending, EndingKind, FINISH_OPTION_ID, Forge, MergeCardOutcome, MergeOutcome, address_html,
-};
+use crewdeck_forge::{Ending, EndingKind, Forge, MergeCardOutcome, MergeOutcome, address_html};
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState,
+    TaskEventKind, TaskId, TaskState, unsettled_move,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 
@@ -131,6 +129,26 @@ where
         .map(Some)
     }
 
+    pub(crate) async fn settle_ended(
+        &self,
+        task_id: TaskId,
+        action: Option<AssistantAction>,
+    ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
+        let _turn = self.turn().await;
+        let state = self.local().state(task_id).await?;
+        if is_finished(state.task.state)
+            || unsettled_move(&state.events).is_some()
+            || !has_opened_pull_request(&state)
+        {
+            return Ok(None);
+        }
+        let forge = self.forge().await;
+        match on_heap(|| self.finish_ended(&forge, task_id, action)).await? {
+            EndedFinish::StillOpen => Ok(None),
+            ended => self.settled(task_id, ended).await.map(Some),
+        }
+    }
+
     pub(crate) async fn prepare_done(
         &self,
         task_id: TaskId,
@@ -147,12 +165,6 @@ where
         }
         let opened = has_pull_request(&state.events);
         let forge = self.forge().await;
-        if opened {
-            match on_heap(|| self.finish_ended(&forge, task_id, action.clone())).await? {
-                EndedFinish::StillOpen => {}
-                ended => return self.settled(task_id, ended).await,
-            }
-        }
         let git = local.git(&state.project);
         let worktree = match git.open_worktree(task_id).await {
             Ok(worktree) => worktree,
@@ -318,6 +330,14 @@ where
 
     async fn refresh(&self, forge: &Forge, task_id: TaskId) -> Result<bool, AssistantToolError> {
         let _turn = self.turn().await;
+        self.refresh_in_turn(forge, task_id).await
+    }
+
+    async fn refresh_in_turn(
+        &self,
+        forge: &Forge,
+        task_id: TaskId,
+    ) -> Result<bool, AssistantToolError> {
         let mut shown = refresh_card(forge, task_id).await?;
         if matches!(shown, Some(MergeCardOutcome::Waiting { ended: false, .. }))
             && self.start_missing_checks(task_id).await
@@ -350,8 +370,24 @@ where
         let local = self.local();
         let mut ready_to_push = false;
         if decision_answer(&card) == Some(CHECK_AGAIN_OPTION) {
-            match on_heap(|| local.check_pull_request_again(task_id)).await {
-                Ok(ready) => ready_to_push = ready && !card.offers(FINISH_OPTION_ID),
+            let again = async {
+                match self.finish_ended(forge, task_id, None).await? {
+                    EndedFinish::StillOpen => {}
+                    EndedFinish::Finished(ending) => {
+                        return Ok(Some(PullRequestAnswer::Finished(ending)));
+                    }
+                    EndedFinish::Held { .. } => {
+                        return Ok(Some(PullRequestAnswer::CheckedAgain {
+                            ready_to_push: false,
+                        }));
+                    }
+                }
+                ready_to_push = local.check_pull_request_again(task_id).await?;
+                Ok::<_, AssistantToolError>(None)
+            };
+            match on_heap(|| again).await {
+                Ok(Some(ended)) => return Ok(ended),
+                Ok(None) => {}
                 Err(error) => {
                     tracing::warn!(?error, %task_id, "running the required checks of a pull request again failed");
                 }
@@ -369,10 +405,8 @@ where
             MergeOutcome::CheckedAgain => Ok(PullRequestAnswer::CheckedAgain { ready_to_push }),
             MergeOutcome::Refused { reason } => {
                 let answer = self.note_unfinished(task_id, "Not merged", reason).await?;
-                if self.start_missing_checks(task_id).await
-                    && let Err(error) = refresh_card(forge, task_id).await
-                {
-                    tracing::warn!(?error, %task_id, "showing the started checks of a pull request failed");
+                if let Err(error) = on_heap(|| self.refresh_in_turn(forge, task_id)).await {
+                    tracing::warn!(?error, %task_id, "refreshing a pull request card failed");
                 }
                 Ok(answer)
             }
@@ -639,6 +673,10 @@ pub(crate) fn uses_pull_request(state: &LocalState) -> bool {
         return false;
     }
     has_pull_request(&state.events) || state.project.finish_mode == FinishMode::PullRequest
+}
+
+pub(crate) fn has_opened_pull_request(state: &LocalState) -> bool {
+    uses_pull_request(state) && has_pull_request(&state.events)
 }
 
 pub(crate) fn has_pull_request(events: &[TaskEvent]) -> bool {

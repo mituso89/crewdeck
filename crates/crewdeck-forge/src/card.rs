@@ -285,17 +285,12 @@ fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) 
             need,
         });
     }
-    if let Some(reason) = held_back {
-        return Some(Problem {
-            text: format!("crewdeck does not merge this yet: {reason}."),
-            need,
-        });
-    }
-    work.blocked.as_ref().map(|blocked| {
-        Problem::waiting(format!(
-            "The work on this computer is not ready: {blocked}."
-        ))
-    })
+    let text = match (&work.blocked, held_back) {
+        (Some(blocked), _) => format!("The work on this computer is not ready: {blocked}."),
+        (None, Some(reason)) => format!("crewdeck does not merge this yet: {reason}."),
+        (None, None) => return None,
+    };
+    Some(Problem { text, need })
 }
 
 pub(crate) fn unsettled_reason(state: &TaskState, url: &str, head: &str) -> String {

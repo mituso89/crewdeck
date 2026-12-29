@@ -12,7 +12,7 @@ use super::{
     answered_without_outcome, is_open_decision, local_merge_cards, map_git_error, offers_land,
 };
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
-use crate::pull_request::{has_pull_request, uses_pull_request};
+use crate::pull_request::{has_opened_pull_request, has_pull_request, uses_pull_request};
 
 pub(crate) enum ChecksOutcome {
     Pass(PassedChecks),
@@ -83,12 +83,13 @@ where
             Err(crewdeck_git::Error::NotFound(_)) => return Ok(None),
             Err(error) => return Err(map_git_error(&error)),
         };
+        let opened = has_opened_pull_request(&state);
         let inspection = match git.inspect(&worktree).await {
             Ok(inspection) => inspection,
-            Err(crewdeck_git::Error::BaseNotFound(_)) => return Ok(None),
+            Err(crewdeck_git::Error::BaseNotFound(_)) if !opened => return Ok(None),
             Err(error) => return Err(map_git_error(&error)),
         };
-        if inspection.landed || inspection.ahead_of_base == 0 {
+        if !opened && (inspection.landed || inspection.ahead_of_base == 0) {
             return Ok(None);
         }
         Ok(Some(Checked {

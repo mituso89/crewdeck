@@ -70,6 +70,7 @@ The card has two buttons:
 - `Discard` drops the work, as on every [merge card](guide.md#discard).
 
 When a pull request is already open, its card shows the required checks, and `Check again` there runs them again.
+When the pull request was merged or closed on the code host, no new check starts for it.
 When tasks pass alone but not together, the shared card says so and offers only `Check again`.
 It has no `Discard`, because each task keeps its own card with `Discard`, so you choose for each task what to drop.
 
