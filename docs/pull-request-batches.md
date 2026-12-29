@@ -45,22 +45,43 @@ Unlike `Land`, this is not all or nothing: a merge on the code host cannot be ta
 crewdeck stops at the first pull request that cannot be merged.
 A note then says, for example, `2 of 3 pull requests merged`, with the reason.
 The tasks that are not merged stay open and keep their own cards.
-If two or more of them still fit together, crewdeck makes a new card for them.
+If two or more of them still fit together, crewdeck makes a new card for them, under `Default` care after a new review.
 
 If crewdeck quits or crashes in the middle, it goes on at the next start.
 It never sends a merge again when the answer was lost; it stops there and says so.
 
 ## When someone else merges at the same time
 
-- Before the first merge: nothing is merged, and a new card is made for the new state of the target branch.
+- Before you press: the card no longer fits the target branch, so crewdeck withdraws it.
+  [When crewdeck makes a new card](#when-crewdeck-makes-a-new-card) says when the next one comes.
+- After you press, before the first merge: nothing is merged.
+  Your press counts as news, so crewdeck makes a new card for the new state of the target branch, under `Default` care after a new review.
 - Between two merges, in a project with required checks: crewdeck stops, because the checks do not count for that mix.
 - Between two merges, in a project without required checks: crewdeck goes on.
 
 After the last merge, crewdeck compares the files of the target branch with the combined result.
 If they differ, a note says that the target branch has other changes too, so run your tests on it.
 
+## When crewdeck makes a new card
+
+crewdeck looks at the pull requests about once a minute.
+When the target branch moved, or the tasks that fit together changed, the shared card is out of date.
+Each task keeps its own card in the meantime.
+
+- Under `Default` care, crewdeck only withdraws the outdated card and stops a combined review that still runs for it.
+  It does not start a new review by itself, because someone else's merge would then cost you a review each time.
+  The card is rebuilt, with a new review, on the next news from this project: a task is settled, you answer a merge card, or required checks end.
+  The end of a combined review is not such news: if the target branch moved during the review, the card is withdrawn too.
+- Under `Quick` care, there is no combined review, so crewdeck replaces the card at once.
+
+In a project with [required checks](checks.md), the checks of each task run again by themselves when the target branch moved.
+Their end is news, so there a new combined review can follow without a press.
+
 ## When there is no shared card
 
+- **Something changed and there is no news yet.**
+  Under `Default` care, see [When crewdeck makes a new card](#when-crewdeck-makes-a-new-card).
+  This also holds when a pull request becomes ready on the code host after its task was settled.
 - **The repository wants up-to-date branches.**
   Some repositories merge a branch only when it is up to date with the target branch.
   There each merge would block the next one, so crewdeck offers no shared card and says why once for each target branch.
@@ -72,4 +93,3 @@ If they differ, a note says that the target branch has other changes too, so run
 - **Your Git is older than 2.41.**
 
 While a task on the card [moves to another computer](guide.md#moving-a-task-to-another-computer), you cannot merge with the card.
-crewdeck looks at the pull requests about once a minute and replaces the card when something on it changed.

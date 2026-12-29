@@ -12,7 +12,7 @@ use crate::batch::{
     Finished, Shelf, add_check, after_signal, batch_refs, batch_state, commit, is_open, settle,
     settle_results, wait_for_prompt,
 };
-use crate::finish::{answer, answer_with_note, cards, run_git, task, wait_until};
+use crate::finish::{answer, answer_with_note, cards, events, run_git, task, wait_until};
 use crate::review::{install_crew_script, reviewer_turn};
 use crate::support::{
     FakeGh, base_script, git_output, immediate_turn, received_prompts,
@@ -96,6 +96,25 @@ impl Requests {
         cards(&self.shelf.fixture, id)
             .into_iter()
             .find(|card| card.together.is_empty() && is_open(card))
+    }
+
+    fn combined_reviews(&self, lead: &Finished) -> usize {
+        events(&self.shelf.fixture, lead.id)
+            .iter()
+            .filter(|event| {
+                matches!(
+                    &event.kind,
+                    TaskEventKind::ReviewRequested { request, .. } if request.head != lead.head
+                )
+            })
+            .count()
+    }
+
+    fn assert_own_cards_offer_merge(&self, tasks: &[&Finished]) {
+        for done in tasks {
+            let own = self.own_card(done.id).expect("own card");
+            assert!(own.offers("merge"), "{own:?}");
+        }
     }
 
     fn set_pr(&self, index: usize, field: &str, value: Value) {
@@ -989,6 +1008,118 @@ fn looking_again_never_starts_a_second_review_by_itself() {
         .await;
         assert_eq!(asked(), settled);
         assert!(requests.shelf.batch_cards().is_empty());
+        requests.shelf.fixture.stop(assistant, crew).await;
+    });
+}
+
+#[test]
+fn a_foreign_merge_withdraws_the_reviewed_card_and_only_news_starts_a_new_review() {
+    run_with_three_quarters_of_the_stack(async {
+        let mut requests = Requests::new(CareLevel::Default).await;
+        let one = requests.shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = requests.shelf.finished("Add two", "two.txt", "two\n").await;
+        requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+        install_crew_script(
+            &requests.shelf.fixture,
+            &json!([immediate_turn()]),
+            "sonnet",
+            &json!([reviewer_turn("looksGood", "they fit", &json!([]))]),
+            &["swe-2-1-medium", "sonnet"],
+        );
+        requests.shelf.script(&[
+            settle("done", &[&one, &two]),
+            immediate_turn(),
+            settle("done", &[&one]),
+        ]);
+        let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
+        requests.shelf.fixture.post_user("settle them").await;
+        let card = requests.shelf.wait_for_batch_card().await;
+        wait_for_prompt(
+            &requests.shelf.fixture,
+            "joined into one commit, not at the task named above",
+        )
+        .await;
+        requests.shelf.fixture.wait_for_assistant_empty().await;
+        assert_eq!(requests.combined_reviews(&one), 1);
+
+        push_foreign_work(&requests);
+        wait_until(
+            || batch_state(&requests.shelf.fixture, &card) == BatchState::Replaced,
+            "the outdated card to be withdrawn",
+        )
+        .await;
+        let looked = requests.gh.commands("view");
+        wait_until(
+            || requests.gh.commands("view") > looked + 20,
+            "many more looks at the pull requests",
+        )
+        .await;
+        assert_eq!(requests.combined_reviews(&one), 1);
+        assert!(requests.shelf.open_batch_card().is_none());
+        requests.assert_own_cards_offer_merge(&[&one, &two]);
+
+        requests.shelf.fixture.post_user("settle one again").await;
+        let next = requests.shelf.wait_for_batch_card().await;
+        assert_ne!(next.id, card.id);
+        assert_eq!(next.together, [one.id, two.id]);
+        assert!(
+            next.body_html.contains(&requests.target()[..12]),
+            "{}",
+            next.body_html
+        );
+        assert_eq!(requests.combined_reviews(&one), 2);
+        requests.shelf.fixture.stop(assistant, crew).await;
+    });
+}
+
+#[test]
+fn a_review_that_ends_after_a_foreign_merge_starts_no_other_review() {
+    run_with_three_quarters_of_the_stack(async {
+        let requests = Requests::new(CareLevel::Default).await;
+        let one = requests.shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = requests.shelf.finished("Add two", "two.txt", "two\n").await;
+        let review = reviewer_turn("looksGood", "they fit", &json!([]));
+        install_crew_script(
+            &requests.shelf.fixture,
+            &json!([immediate_turn()]),
+            "sonnet",
+            &json!([after_signal(&requests.shelf, "report", review)]),
+            &["swe-2-1-medium", "sonnet"],
+        );
+        requests.shelf.script(&[
+            settle("done", &[&one, &two]),
+            immediate_turn(),
+            settle("done", &[&one]),
+        ]);
+        let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
+        requests.shelf.fixture.post_user("settle them").await;
+        wait_until(
+            || requests.combined_reviews(&one) == 1,
+            "the combined review",
+        )
+        .await;
+
+        push_foreign_work(&requests);
+        requests.shelf.give_signal("report");
+        wait_for_prompt(
+            &requests.shelf.fixture,
+            "joined into one commit, not at the task named above",
+        )
+        .await;
+        requests.shelf.fixture.wait_for_assistant_empty().await;
+        assert_eq!(requests.combined_reviews(&one), 1);
+        assert!(requests.shelf.batch_cards().is_empty());
+        let project_id = requests.shelf.fixture.project.id;
+        let open = requests
+            .shelf
+            .fixture
+            .read(|reader| reader.open_merge_batches(project_id));
+        assert!(open.is_empty(), "{open:?}");
+        requests.assert_own_cards_offer_merge(&[&one, &two]);
+
+        requests.shelf.fixture.post_user("settle one again").await;
+        requests.shelf.wait_for_batch_card().await;
+        assert_eq!(requests.combined_reviews(&one), 2);
         requests.shelf.fixture.stop(assistant, crew).await;
     });
 }

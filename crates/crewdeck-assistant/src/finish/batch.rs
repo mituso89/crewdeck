@@ -23,7 +23,7 @@ use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::prompt::batch_reviewer_brief;
 use crate::review::{GateOutcome, ReviewGate, ReviewSubject};
 
-const CHANGED_REASON: &str =
+pub(crate) const CHANGED_REASON: &str =
     "the tasks that can go together, or their target branch, changed after this card was posted";
 pub(crate) const NOT_TOGETHER_REASON: &str =
     "fewer than two of these tasks can go together now; each task has its own card";

@@ -776,7 +776,7 @@ where
             }
         }
         let mut result = on_heap(|| self.settle_one(task_id, outcome, reason)).await;
-        let news = on_heap(|| self.offer_batches(task_id)).await;
+        let news = on_heap(|| self.offer_batches(task_id, Look::AfterNews)).await;
         if let Ok(Value::Object(fields)) = &mut result
             && !news.is_empty()
         {
@@ -785,9 +785,9 @@ where
         result
     }
 
-    async fn offer_batches(&self, task_id: TaskId) -> Vec<String> {
+    async fn offer_batches(&self, task_id: TaskId, look: Look) -> Vec<String> {
         match read_store(&self.store, move |reader| reader.task(task_id)).await {
-            Ok(Some(task)) => self.offer_batches_of(task.project_id).await,
+            Ok(Some(task)) => self.offer_batches_of(task.project_id, look).await,
             Ok(None) => Vec::new(),
             Err(error) => {
                 tracing::warn!(?error, %task_id, "offering finished tasks together failed");
@@ -796,17 +796,13 @@ where
         }
     }
 
-    async fn offer_batches_of(&self, project_id: ProjectId) -> Vec<String> {
+    async fn offer_batches_of(&self, project_id: ProjectId, look: Look) -> Vec<String> {
         let _turn = self.batches.lock().await;
         let local = self.local();
         let mut news = Vec::new();
         for offered in [
             on_heap(|| local.offer_batches(project_id)).await,
-            on_heap(|| {
-                self.pull_requests
-                    .offer_batches(project_id, Look::AfterNews)
-            })
-            .await,
+            on_heap(|| self.pull_requests.offer_batches(project_id, look)).await,
         ] {
             match offered {
                 Ok(offered) => news.extend(offered),
@@ -829,7 +825,7 @@ where
         .await;
         match lead {
             Ok(Some(lead)) => {
-                self.offer_batches(lead).await;
+                self.offer_batches(lead, Look::AfterReview).await;
             }
             Ok(None) => {}
             Err(error) => {
@@ -1070,7 +1066,7 @@ where
             })
             .await?;
             if of_batch.is_some() {
-                self.offer_batches(task_id).await;
+                self.offer_batches(task_id, Look::AfterNews).await;
                 return Ok(ChecksNews::Handled);
             }
             let ended = on_heap(|| self.pull_requests.settle_ended(task_id, None)).await?;
@@ -1083,7 +1079,7 @@ where
             let on_card = has_pull_request(&state.events)
                 && !is_finished(state.task.state)
                 && on_heap(|| self.pull_requests.show_checks(task_id)).await?;
-            self.offer_batches(task_id).await;
+            self.offer_batches(task_id, Look::AfterNews).await;
             Ok::<_, AssistantToolError>(match outcome {
                 None | Some(ChecksOutcome::Waiting { .. }) => ChecksNews::Handled,
                 Some(ChecksOutcome::Pass(passed))
@@ -1211,7 +1207,7 @@ where
         if answer != PullRequestAnswer::NotPullRequest {
             let card = read_store(&self.store, move |reader| reader.card(card_id)).await?;
             if let Some(card) = card {
-                on_heap(|| self.offer_batches(card.task_id)).await;
+                on_heap(|| self.offer_batches(card.task_id, Look::AfterNews)).await;
             }
         }
         Ok(answer)
@@ -1332,7 +1328,7 @@ where
         if answer != LocalMergeAnswer::NotLocal {
             let card = read_store(&self.store, move |reader| reader.card(card_id)).await?;
             if let Some(card) = card {
-                on_heap(|| self.offer_batches(card.task_id)).await;
+                on_heap(|| self.offer_batches(card.task_id, Look::AfterNews)).await;
             }
         }
         Ok(answer)

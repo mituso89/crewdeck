@@ -23,7 +23,8 @@ use crate::on_heap;
 use crate::prompt::{JointOutcome, overtaken_guidance};
 
 pub(crate) use batch::{
-    Candidate, NOT_TOGETHER_REASON, Together, answered_at, batches_of, key_of, listed, short,
+    CHANGED_REASON, Candidate, NOT_TOGETHER_REASON, Together, answered_at, batches_of, key_of,
+    listed, short,
 };
 pub(crate) use checks::{ChecksOutcome, FailedChecks, PassedChecks, pushed};
 

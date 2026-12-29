@@ -16,8 +16,8 @@ use crewdeck_types::{
 use super::{PullRequestAnswer, PullRequestFinish, map_forge_error, request_words};
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::finish::{
-    Candidate, LocalState, NOT_TOGETHER_REASON, Together, answered_at, batches_of, decision_answer,
-    key_of, listed, map_git_error, short, unfinished_tasks,
+    CHANGED_REASON, Candidate, LocalState, NOT_TOGETHER_REASON, Together, answered_at, batches_of,
+    decision_answer, key_of, listed, map_git_error, short, unfinished_tasks,
 };
 use crate::prompt::JointOutcome;
 use crate::{lock, on_heap};
@@ -76,6 +76,7 @@ impl Member {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Look {
     AfterNews,
+    AfterReview,
     ByTheClock,
 }
 
@@ -223,6 +224,12 @@ where
             return Ok(Some(format!(
                 "crewdeck offers no shared card for these tasks. {reason} Each task keeps its own merge card."
             )));
+        }
+        if look != Look::AfterNews && project.care == CareLevel::Default {
+            if let Some(batch) = current {
+                local.withdraw(git, batch, CHANGED_REASON).await?;
+            }
+            return Ok(None);
         }
         let news = local
             .offer_batch(project, git, together, candidates, Vec::new(), current)
