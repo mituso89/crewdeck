@@ -9,8 +9,8 @@ use crewdeck_git::Git;
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{BatchState, BatchTask, ClosingNote, MergeBatch};
 use crewdeck_types::{
-    CardId, CardShape, CareLevel, FinishMode, Project, ProjectId, Task, TaskEventKind, TaskId,
-    unsettled_move, verified_review_at,
+    CardId, CardShape, CareLevel, CheckStanding, FinishMode, Project, ProjectId, Task,
+    TaskEventKind, TaskId, unsettled_move, verified_review_at,
 };
 
 use super::{PullRequestAnswer, PullRequestFinish, map_forge_error, request_words};
@@ -192,6 +192,9 @@ where
                 }
             }
         }
+        if !current.is_some_and(|batch| Candidate::are_all_of(&candidates, batch)) {
+            candidates = self.with_passed_checks(candidates).await?;
+        }
         if candidates.len() < 2 {
             local.withdraw_any(git, current).await?;
             return Ok(None);
@@ -248,6 +251,21 @@ where
                 .map(|batch| batch.id),
         );
         Ok(news)
+    }
+
+    async fn with_passed_checks(
+        &self,
+        candidates: Vec<Candidate>,
+    ) -> Result<Vec<Candidate>, AssistantToolError> {
+        let local = self.local();
+        let mut passed = Vec::new();
+        for candidate in candidates {
+            let checks = local.required_checks(&candidate.change()).await?;
+            if checks.standing() == CheckStanding::Passed {
+                passed.push(candidate);
+            }
+        }
+        Ok(passed)
     }
 
     async fn any_newly_ready(

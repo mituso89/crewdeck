@@ -107,18 +107,31 @@ impl Candidate {
         }
     }
 
+    pub(crate) fn are_all_of(candidates: &[Self], batch: &MergeBatch) -> bool {
+        candidates.len() == batch.tasks.len()
+            && candidates.iter().all(|one| {
+                one.base_head == batch.change.base_head
+                    && batch.tasks.iter().any(|task| one.is_on(task))
+            })
+    }
+
+    pub(crate) fn change(&self) -> CommitIntoTarget {
+        CommitIntoTarget {
+            project_id: self.state.project.id,
+            base: self.record.base.clone(),
+            base_head: self.base_head.clone(),
+            head: self.record.head.clone(),
+        }
+    }
+
     pub(crate) fn split_as(
         candidates: Vec<Self>,
         batch: &MergeBatch,
     ) -> Result<(Vec<Self>, Vec<LeftOut>), Vec<Self>> {
-        let known = |candidate: &Self| batch.tasks.iter().find(|task| candidate.is_on(task));
-        if candidates.len() != batch.tasks.len()
-            || candidates
-                .iter()
-                .any(|one| known(one).is_none() || one.base_head != batch.change.base_head)
-        {
+        if !Self::are_all_of(&candidates, batch) {
             return Err(candidates);
         }
+        let known = |candidate: &Self| batch.tasks.iter().find(|task| candidate.is_on(task));
         let (mut joined, mut left_out) = (Vec::new(), Vec::new());
         for candidate in candidates {
             match known(&candidate).and_then(|task| task.left_out.clone()) {

@@ -123,6 +123,16 @@ impl Requests {
             .count()
     }
 
+    fn batches_with(&self, done: &Finished) -> usize {
+        let project_id = self.shelf.fixture.project.id;
+        self.shelf
+            .fixture
+            .read(|reader| reader.tasks_ever_batched(project_id, "main"))
+            .iter()
+            .filter(|task| task.task_id == done.id)
+            .count()
+    }
+
     fn assert_own_cards_offer_merge(&self, tasks: &[&Finished]) {
         for done in tasks {
             let own = self.own_card(done.id).expect("own card");
@@ -1148,6 +1158,94 @@ fn pull_requests_that_become_ready_after_the_settle_are_reviewed_once_and_offere
         assert_eq!(requests.combined_reviews(&one), 1);
         assert!(requests.shelf.open_batch_card().is_none());
         requests.assert_own_cards_offer_merge(&[&one, &two]);
+        requests.shelf.fixture.stop(assistant, crew).await;
+    });
+}
+
+#[test]
+fn a_merge_batches_the_others_only_after_their_checks_pass_for_the_new_target() {
+    run_with_three_quarters_of_the_stack(async {
+        let mut requests = Requests::under_timed_review().await;
+        requests.shelf.fixture.pull_request_poll = Duration::from_secs(3600);
+        let one = requests.shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = requests.shelf.finished("Add two", "two.txt", "two\n").await;
+        let three = requests
+            .shelf
+            .finished("Add three", "three.txt", "three\n")
+            .await;
+        let hold = requests.shelf.signal("hold");
+        let script = requests.shelf.signal("check.js");
+        std::fs::write(
+            &script,
+            format!(
+                "const wait = () => {{ if (require('fs').existsSync({})) setTimeout(wait, 20); }}; wait();",
+                json!(hold)
+            ),
+        )
+        .expect("script");
+        add_check(
+            &requests.shelf,
+            &format!("node '{}'", script.display().to_string().replace('\\', "/")),
+        )
+        .await;
+        let turns = vec![settle("done", &[&one, &two, &three]); 4];
+        requests.shelf.script(&turns);
+        let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
+        requests.shelf.fixture.post_user("settle them").await;
+        let all = || {
+            requests
+                .shelf
+                .open_batch_card()
+                .filter(|open| open.together == [one.id, two.id, three.id])
+        };
+        wait_until(|| all().is_some(), "one card for all three").await;
+        let card = all().expect("card for all three");
+        requests.shelf.fixture.wait_for_assistant_empty().await;
+        while settle_results(&requests.shelf.fixture).len() < turns.len() * 3 {
+            requests.shelf.fixture.post_user("settle them again").await;
+            requests.shelf.fixture.wait_for_assistant_empty().await;
+        }
+        let batches = requests.batches_with(&two);
+
+        let own = requests.own_card(one.id).expect("own card");
+        answer(&requests.shelf.fixture, &own, "merge").await;
+        requests.shelf.wait_for_done(&[&one]).await;
+        requests.shelf.fixture.wait_for_assistant_empty().await;
+        assert_eq!(requests.batches_with(&two), batches);
+        assert_eq!(
+            batch_state(&requests.shelf.fixture, &card),
+            BatchState::Replaced
+        );
+
+        let mut requests = Running {
+            requests,
+            assistant,
+            crew,
+        }
+        .quit()
+        .await;
+        let reviews = requests.combined_reviews(&two);
+        requests.shelf.give_signal("hold");
+        requests.shelf.script(&[]);
+        requests.shelf.fixture.pull_request_poll = Duration::from_millis(200);
+        let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
+        requests.two_more_looks().await;
+        for done in [&two, &three] {
+            requests.assert_own_card_waits(done);
+        }
+        assert_eq!(requests.batches_with(&two), batches);
+        assert_eq!(requests.combined_reviews(&two), reviews);
+
+        std::fs::remove_file(&hold).expect("let the checks end");
+        let next = requests.shelf.wait_for_batch_card().await;
+        assert_eq!(next.together, [two.id, three.id]);
+        requests.two_more_looks().await;
+        assert_eq!(
+            requests.shelf.open_batch_card().map(|open| open.id),
+            Some(next.id)
+        );
+        assert_eq!(requests.batches_with(&two), batches + 1);
+        assert_eq!(requests.combined_reviews(&two), reviews + 1);
         requests.shelf.fixture.stop(assistant, crew).await;
     });
 }

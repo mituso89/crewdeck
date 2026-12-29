@@ -21,6 +21,7 @@ Use that card to merge or discard one task alone, and press nothing on the share
 ## How the combined result is made and checked
 
 1. crewdeck takes the tasks whose own card offers `Merge` now.
+   In a project with [required checks](checks.md), the checks of each task must have passed for the current commit of the target branch.
 2. It fetches the target branch from the code host and joins the tasks to it, oldest first, one commit for each task.
    That is what the squash merges on the host will do too.
    A task whose changes conflict is left out.
@@ -57,6 +58,7 @@ It never sends a merge again when the answer was lost; it stops there and says s
   [When crewdeck makes a new card](#when-crewdeck-makes-a-new-card) says when the next one comes.
 - After you press, before the first merge: nothing is merged.
   Your press counts as news, so crewdeck makes a new card for the new state of the target branch, under `Default` care after a new review.
+  In a project with required checks, the checks of each task run again first.
 - Between two merges, in a project with required checks: crewdeck stops, because the checks do not count for that mix.
 - Between two merges, in a project without required checks: crewdeck goes on.
 
@@ -77,7 +79,8 @@ Each task keeps its own card in the meantime.
 - Under `Quick` care, there is no combined review, so crewdeck replaces the card at once.
 
 In a project with [required checks](checks.md), the checks of each task run again by themselves when the target branch moved.
-Their end is news, so there a new combined review can follow without a press.
+A task joins a new card only after its own checks passed for the new commit of the target branch.
+The end of the checks is news, so there a new combined review can follow without a press.
 
 ## When there is no shared card
 
