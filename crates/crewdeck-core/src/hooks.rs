@@ -11,7 +11,7 @@ use crewdeck_types::{
 };
 
 use crate::service_keys::has_label;
-use crate::{ServiceKeyError, ServiceKeys, command_error, read};
+use crate::{ServiceKeyError, ServiceKeys, command_error, read, remove_project};
 
 const RUNS_SHOWN: i64 = 3;
 
@@ -195,11 +195,7 @@ impl Hooks {
 
     pub async fn remove_project(&self, project_id: ProjectId) -> Result<(), CommandError> {
         let hooks = read(&self.store, |reader: &Reader| reader.hooks(0)).await?;
-        self.store
-            .writer()
-            .remove_project(project_id)
-            .await
-            .map_err(|error| command_error(&error))?;
+        remove_project(&self.store, &self.data_dir, project_id).await?;
         for hook in hooks
             .iter()
             .filter(|hook| hook.project_id == Some(project_id))

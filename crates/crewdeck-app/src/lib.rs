@@ -2,6 +2,7 @@ mod agent_checks;
 mod attachments;
 mod awake;
 mod directions;
+mod hooks;
 mod merge_change;
 mod moving;
 mod notices;
@@ -21,8 +22,9 @@ use crewdeck_acp::{
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{
-    AgentProfiles, DataDirLock, Forge, KeyringSecretStore, LEGACY_ANTHROPIC_KEY, SecretStore,
-    ServiceKeys, TaskMover, command_error, inside_wsl, open_forge, read, system_secret_store,
+    AgentProfiles, DataDirLock, Forge, HookDriver, Hooks, KeyringSecretStore, LEGACY_ANTHROPIC_KEY,
+    SecretStore, ServiceKeys, TaskMover, command_error, inside_wsl, open_forge, read,
+    system_secret_store,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -44,6 +46,7 @@ pub use agent_checks::AgentChecks;
 pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
+pub use hooks::{add_hook, delete_hook, hooks, set_hook_enabled};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WslNotices, notices_for,
@@ -65,6 +68,7 @@ pub struct AppState {
     pub forge: Forge,
     pub secrets: Arc<dyn SecretStore>,
     pub service_keys: Arc<ServiceKeys>,
+    pub hooks: Arc<Hooks>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub data_dir: PathBuf,
     pub check_root: PathBuf,
@@ -119,10 +123,13 @@ impl AppState {
     ) -> Result<Self, StoreError> {
         let store = Arc::new(Store::open(path)?);
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let service_keys = Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets));
+        let hooks = Hooks::new(Arc::clone(&store), Arc::clone(&service_keys), data_dir);
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
             data_dir: data_dir.to_path_buf(),
-            service_keys: Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets)),
+            service_keys,
+            hooks: Arc::new(hooks),
             forge: open_forge(Arc::clone(&store), data_dir),
             store,
             secrets,
@@ -386,7 +393,7 @@ pub async fn remove_project(
     state: &AppState,
     input: RemoveProject,
 ) -> Result<SettingsView, CommandError> {
-    crewdeck_core::remove_project(&state.store, &state.data_dir, input.project_id).await?;
+    state.hooks.remove_project(input.project_id).await?;
     settings(state).await
 }
 
@@ -783,6 +790,9 @@ struct StartupTaskSlot(tokio::sync::Mutex<Option<StartupTask>>);
 
 #[derive(Default)]
 struct TimerSlot(tokio::sync::Mutex<Option<TimerDriver>>);
+
+#[derive(Default)]
+struct HookSlot(tokio::sync::Mutex<Option<HookDriver>>);
 
 struct AssistantQuit(watch::Sender<bool>);
 
@@ -1229,6 +1239,8 @@ fn install_ready_state(
         let front = handle.clone();
         tauri::async_runtime::spawn(cards.run(move || window::in_front(&front)));
         *handle.state::<TimerSlot>().0.lock().await = Some(start_timers(Arc::clone(&store)));
+        let hooks = Arc::clone(&handle.state::<AppState>().hooks);
+        *handle.state::<HookSlot>().0.lock().await = Some(hooks.start());
         let settled = handle
             .state::<AppState>()
             .checks
@@ -1365,6 +1377,11 @@ async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
     {
         eprintln!("crewdeck: the timer driver stopped with an error: {error}");
     }
+    if let Some(hooks) = app.try_state::<HookSlot>()
+        && let Some(driver) = hooks.0.lock().await.take()
+    {
+        driver.shutdown().await;
+    }
     if let Some(seats) = app.try_state::<SeatSlot>()
         && let Some(seat) = seats.0.lock().await.take()
     {
@@ -1430,6 +1447,7 @@ pub fn run() -> Result<(), StartupError> {
             app.manage(SeatSlot::default());
             app.manage(AssistantQuit(watch::Sender::new(false)));
             app.manage(TimerSlot::default());
+            app.manage(HookSlot::default());
             app.manage(profiles);
             app.manage(window::WindowSlot::default());
             app.manage(window::FocusSlot::default());
@@ -1489,6 +1507,10 @@ pub fn run() -> Result<(), StartupError> {
             project_checks::set_check_minutes_command,
             project_checks::delete_project_check_command,
             project_checks::clean_check_folder_command,
+            hooks::hooks_command,
+            hooks::add_hook_command,
+            hooks::set_hook_enabled_command,
+            hooks::delete_hook_command,
             service_keys::service_keys_command,
             service_keys::add_service_key_command,
             service_keys::replace_service_key_command,
