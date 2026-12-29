@@ -8,16 +8,16 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, FinishMode, Task, TaskEvent, TaskEventKind, TaskId,
-    TaskState,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckedFor, FinishMode, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::finish::{
     LandedCleanup, LocalFinish, LocalMergeAnswer, LocalState, answered_without_outcome,
-    clean_up_unasked, is_open_decision, latest_local_merged_head, local_refusal_reason,
-    map_git_error, open_local_merge_card, review_html_at,
+    clean_up_unasked, decision_answer, is_open_decision, latest_local_merged_head,
+    local_refusal_reason, map_git_error, open_local_merge_card, review_html_at,
 };
 use crate::on_heap;
 use crate::prompt::ENDED_GUIDANCE;
@@ -179,6 +179,12 @@ where
                 inspection.head
             )));
         }
+        if let Some(reason) = local
+            .held_back_by_checks(&inspection.change(state.project.id), CheckedFor::AnyTarget)
+            .await?
+        {
+            return Err(AssistantToolError::Refused(reason));
+        }
         forge
             .open_pr(task_id, &inspection.head)
             .await
@@ -306,8 +312,17 @@ where
         }
     }
 
+    pub(crate) async fn show_checks(&self, task_id: TaskId) -> Result<(), AssistantToolError> {
+        let forge = self.forge().await;
+        on_heap(|| self.refresh(&forge, task_id)).await
+    }
+
     async fn refresh(&self, forge: &Forge, task_id: TaskId) -> Result<(), AssistantToolError> {
         let _turn = self.turn().await;
+        let local = self.local();
+        if let Err(error) = on_heap(|| local.check_pushed_commit(task_id)).await {
+            tracing::warn!(?error, %task_id, "starting the required checks of a pull request failed");
+        }
         if let Some(MergeCardOutcome::Finish(_)) = forge
             .refresh(task_id)
             .await
@@ -325,6 +340,12 @@ where
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         let card = self.card(card_id).await?;
         let task_id = card.task_id;
+        let local = self.local();
+        if decision_answer(&card) == Some(CHECK_AGAIN_OPTION)
+            && let Err(error) = on_heap(|| local.check_again(task_id)).await
+        {
+            tracing::warn!(?error, %task_id, "running the required checks of a pull request again failed");
+        }
         let outcome = forge
             .merge_answered(card_id)
             .await
@@ -363,7 +384,9 @@ where
             | LocalMergeAnswer::LandedTogether => Ok(PullRequestAnswer::Discarded {
                 url: url.to_owned(),
             }),
-            LocalMergeAnswer::Refused | LocalMergeAnswer::NotLocal => {
+            LocalMergeAnswer::Refused
+            | LocalMergeAnswer::NotLocal
+            | LocalMergeAnswer::CheckedAgain { .. } => {
                 let state = local.state(task_id).await?;
                 let reason = local_refusal_reason(&state.events, card.id)
                     .unwrap_or_else(|| "it was not carried out".to_owned());
@@ -579,8 +602,9 @@ where
     }
 }
 
-fn uses_pull_request(state: &LocalState) -> bool {
-    if open_local_merge_card(&state.cards, &state.events).is_some()
+pub(crate) fn uses_pull_request(state: &LocalState) -> bool {
+    if open_local_merge_card(&state.cards, &state.events)
+        .is_some_and(|(card, _)| !card.offers(CHECK_AGAIN_OPTION))
         || answered_without_outcome(state).is_some()
         || latest_local_merged_head(&state.events).is_some()
         || state.task.state == TaskState::Done
@@ -590,7 +614,7 @@ fn uses_pull_request(state: &LocalState) -> bool {
     has_pull_request(&state.events) || state.project.finish_mode == FinishMode::PullRequest
 }
 
-fn has_pull_request(events: &[TaskEvent]) -> bool {
+pub(crate) fn has_pull_request(events: &[TaskEvent]) -> bool {
     events
         .iter()
         .any(|event| matches!(event.kind, TaskEventKind::PullRequestOpened { .. }))

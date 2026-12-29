@@ -1,8 +1,8 @@
 use crewdeck_git::Git;
 use crewdeck_store::PullRequestCardDetails;
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, DecisionOption, PullRequestEnd, PullRequestNeed, TaskEvent,
-    TaskEventKind, unsettled_pull_request_merge,
+    Card, CardId, CardShape, CareLevel, CheckStanding, DecisionOption, PullRequestEnd,
+    PullRequestNeed, TaskEvent, TaskEventKind, unsettled_pull_request_merge,
 };
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
@@ -100,7 +100,14 @@ impl CardDraft {
         };
         Self {
             title,
-            body: body(state, record.number, &details, review, problem.as_deref()),
+            body: body(
+                state,
+                record.number,
+                &details,
+                review,
+                &work.checks.html(),
+                problem.as_deref(),
+            ),
             shape: shape(&if problem.is_none() {
                 [(MERGE_OPTION_ID, "Merge"), (DISCARD_OPTION_ID, "Discard")]
             } else {
@@ -260,12 +267,28 @@ pub(crate) fn merge_problem(
 }
 
 fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
+    let held_back = work.checks.hold_back_reason(&work.head);
+    let need =
+        (work.checks.standing() == CheckStanding::Failed).then_some(PullRequestNeed::FailedCheck);
     if work.head != record.head {
-        return Some(Problem::waiting(format!(
+        let text = format!(
             "The task on this computer is now at commit {}, which is not in the {}.",
             short_head(&work.head),
             words.request
-        )));
+        );
+        return Some(Problem {
+            text: match held_back {
+                Some(reason) => format!("{text} crewdeck does not push it yet: {reason}."),
+                None => text,
+            },
+            need,
+        });
+    }
+    if let Some(reason) = held_back {
+        return Some(Problem {
+            text: format!("crewdeck does not merge this yet: {reason}."),
+            need,
+        });
     }
     work.blocked.as_ref().map(|blocked| {
         Problem::waiting(format!(
@@ -313,6 +336,7 @@ fn body(
     number: u64,
     details: &PullRequestCardDetails,
     review: &str,
+    own_checks: &str,
     problem: Option<&str>,
 ) -> String {
     let HostWords {
@@ -354,7 +378,7 @@ fn body(
         String::new()
     };
     format!(
-        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
+        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}{own_checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
         escape_html(&details.head),
         address = state.words.address_html(&details.url),
     )

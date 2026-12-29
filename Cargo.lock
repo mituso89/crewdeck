@@ -957,6 +957,7 @@ dependencies = [
  "crewdeck-git",
  "crewdeck-inbox",
  "crewdeck-mcp",
+ "crewdeck-process",
  "crewdeck-store",
  "crewdeck-types",
  "rusqlite",

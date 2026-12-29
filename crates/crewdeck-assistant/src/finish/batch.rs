@@ -6,16 +6,18 @@ use crewdeck_git::{Combined, Git, JoinOutcome, Joining, TaskWorktree};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 use crewdeck_types::{
-    Card, CardId, CardShape, CareLevel, CommitIntoTarget, DecisionOption, FinishMode, Project,
-    ProjectId, ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding, CheckedFor,
+    CommitIntoTarget, DecisionOption, FinishMode, Project, ProjectId, RequiredChecks,
+    ReviewVerdict, SessionRole, SessionState, Task, TaskEvent, TaskEventKind, TaskId,
     verified_review_at,
 };
 
+use super::checks::failed_card_shape;
 use super::{
     DISCARD_OPTION, LAND_OPTION, LocalFinish, LocalMergeAnswer, LocalMergeCard, LocalState,
     MAX_LISTED_DIRTY_FILES, PrepareFailure, SHORT_HEAD_CHARS, decision_answer, has_local_outcome,
-    is_internal_git_error, local_merge_cards, map_git_error, offers_land, open_local_merge_card,
-    plural, review_html_at, unfinished_tasks,
+    is_internal_git_error, is_open_decision, local_merge_cards, map_git_error, offers_land,
+    open_local_merge_card, plural, review_html_at, unfinished_tasks,
 };
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::prompt::batch_reviewer_brief;
@@ -230,8 +232,55 @@ where
                 "a merge batch without tasks cannot be offered".to_owned(),
             ));
         };
+        let offered = match batch.card_id {
+            Some(card_id) => read_store(&self.store, move |reader| reader.card(card_id))
+                .await?
+                .filter(|card| offers_land(card) || is_open_decision(card)),
+            None => None,
+        };
+        let needs_card = !offered.as_ref().is_some_and(offers_land);
+        let mut checks_html = String::new();
+        if needs_card {
+            let (checks, _) = self
+                .store
+                .writer()
+                .start_checks(
+                    lead.state.task.id,
+                    batch.change.clone(),
+                    CheckedFor::ThisTarget,
+                    false,
+                )
+                .await
+                .map_err(map_store_error)?;
+            match checks.standing() {
+                CheckStanding::Passed => checks_html = checks.html(),
+                CheckStanding::Missing | CheckStanding::Waiting => {
+                    return Ok(format!(
+                        "crewdeck now runs the required checks of this project on {keys} joined into one commit. When they pass, it goes on to offer one card that lands them together. Each task keeps its own merge card. You need to do nothing for this."
+                    ));
+                }
+                CheckStanding::Failed => {
+                    let body = failed_batch_body(batch, joined, &checks);
+                    if offered.is_none_or(|card| card.body_html != body) {
+                        self.store
+                            .writer()
+                            .post_merge_batch_card(
+                                batch.id,
+                                format!("These {} tasks do not pass together", joined.len()),
+                                body,
+                                failed_card_shape(false),
+                            )
+                            .await
+                            .map_err(map_store_error)?;
+                    }
+                    return Ok(format!(
+                        "The required checks did not pass on {keys} joined into one commit, so these tasks cannot land together now. A card tells the user. Each task keeps its own merge card. You need to do nothing for this."
+                    ));
+                }
+            }
+        }
         let mut review = None;
-        if batch.card_id.is_none() && project.care == CareLevel::Default {
+        if needs_card && project.care == CareLevel::Default {
             let lead_id = lead.state.task.id;
             let head = batch.change.head.clone();
             let (sessions, models) = read_store(&self.store, move |reader| {
@@ -242,6 +291,9 @@ where
                 .iter()
                 .map(|candidate| (candidate.key(), &candidate.state.task))
                 .collect::<Vec<_>>();
+            let passed_checks = self
+                .required_checks(&batch.change, CheckedFor::ThisTarget)
+                .await?;
             let gate = ReviewGate::new(
                 &self.crew,
                 &self.store,
@@ -258,7 +310,9 @@ where
                         dir: &lead.worktree.path,
                         change: &batch.change,
                     },
-                    |request, material| batch_reviewer_brief(&tasks, request, material),
+                    |request, material| {
+                        batch_reviewer_brief(&tasks, &passed_checks, request, material)
+                    },
                 )
                 .await;
             match outcome {
@@ -277,8 +331,10 @@ where
             review = verified_review_at(&lead.state.events, &sessions, &models, &batch.change.head)
                 .map(|(reviewer, review)| (review.summary_html(reviewer.agent), review.verdict));
         }
-        if batch.card_id.is_none() {
-            let body = batch_card_body(git, batch, joined, left_out, review.as_ref()).await?;
+        if needs_card {
+            let shown = review.as_ref().map(|(html, _)| html.as_str());
+            let lead_html = format!("{}{checks_html}", shown.unwrap_or_default());
+            let body = batch_card_body(git, batch, joined, left_out, &lead_html).await?;
             let recommended = review
                 .as_ref()
                 .is_none_or(|(_, verdict)| *verdict == ReviewVerdict::LooksGood);
@@ -349,6 +405,15 @@ where
         if still_used == Some(batch.change.head.as_str()) {
             return;
         }
+        if let Some(lead) = batch.lead()
+            && let Err(error) = self
+                .store
+                .writer()
+                .stop_checks(lead, batch.change.head.clone())
+                .await
+        {
+            tracing::warn!(%error, batch_id = %batch.id, "the checks of a replaced merge batch could not be stopped");
+        }
         if let Err(error) = self.stop_batch_review(batch).await {
             tracing::warn!(?error, batch_id = %batch.id, "the review of a replaced merge batch could not be stopped");
         }
@@ -391,7 +456,7 @@ where
                 if batch.joins(task_id)
                     && let Some(card_id) = batch.card_id
                     && let Some(card) = reader.card(card_id)?
-                    && decision_answer(&card).is_some()
+                    && decision_answer(&card) == Some(LAND_OPTION)
                 {
                     return Ok(Some(card_id));
                 }
@@ -419,6 +484,18 @@ where
         let (Some(batch), Some(card)) = found else {
             return Ok(None);
         };
+        if decision_answer(&card) == Some(CHECK_AGAIN_OPTION) {
+            if batch.state == BatchState::Open
+                && let Some(lead) = batch.lead()
+            {
+                self.store
+                    .writer()
+                    .start_checks(lead, batch.change, CheckedFor::ThisTarget, true)
+                    .await
+                    .map_err(map_store_error)?;
+            }
+            return Ok(Some(LocalMergeAnswer::CheckedAgain { waiting: true }));
+        }
         if decision_answer(&card) != Some(LAND_OPTION) {
             return Err(AssistantToolError::Internal(format!(
                 "the card {card_id} for landing tasks together has no answer that crewdeck knows"
@@ -540,6 +617,12 @@ where
                 )));
             }
         }
+        if let Some(reason) = self
+            .held_back_by_checks(&batch.change, CheckedFor::ThisTarget)
+            .await?
+        {
+            return Ok(Some((reason, None)));
+        }
         match git
             .land_batch(&worktrees, &batch.change.head, &batch.change.base_head)
             .await
@@ -638,6 +721,26 @@ where
         }
         Ok(())
     }
+}
+
+fn failed_batch_body(batch: &MergeBatch, joined: &[Candidate], checks: &RequiredChecks) -> String {
+    let tasks = joined
+        .iter()
+        .map(|candidate| {
+            format!(
+                "<li><b>{}</b> {}</li>",
+                escape_html(&candidate.key()),
+                escape_html(&candidate.state.task.title)
+            )
+        })
+        .collect::<String>();
+    let base = escape_html(&batch.change.base);
+    format!(
+        "<p>Each of these finished tasks is ready on its own card, but joined into one commit they do not pass every required check, so they cannot land together:</p><ul>{tasks}</ul>{}<p class=\"faint\">combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Check again runs the checks that did not pass once more. Or land one task on its own card first; the next one is then checked together with it.</p>",
+        checks.html(),
+        escape_html(&short(&batch.change.head)),
+        escape_html(&short(&batch.change.base_head)),
+    )
 }
 
 fn answered_at(events: &[TaskEvent], card_id: CardId) -> Option<i64> {
@@ -746,7 +849,7 @@ async fn batch_card_body(
     batch: &MergeBatch,
     joined: &[Candidate],
     left_out: &[LeftOut],
-    review: Option<&(String, ReviewVerdict)>,
+    lead_html: &str,
 ) -> Result<String, AssistantToolError> {
     let mut tasks = String::new();
     for candidate in joined {
@@ -797,9 +900,8 @@ async fn batch_card_body(
             .fold(0, u64::saturating_add)
     };
     let base = escape_html(&batch.change.base);
-    let review = review.map(|(html, _)| html.as_str()).unwrap_or_default();
     Ok(format!(
-        "{review}<p>These finished tasks fit together. Landing puts exactly these commits into <code>{base}</code>:</p><ul>{tasks}</ul>{left_out}<p class=\"faint\">{} {} · +{} -{} · combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Each task gets one merge commit, and its own commits land unchanged. <code>{base}</code> moves forward on this machine, and every task then finishes with its own record. If anything on this card moved, nothing lands. To land or discard one task alone, use its own card.</p>",
+        "{lead_html}<p>These finished tasks fit together. Landing puts exactly these commits into <code>{base}</code>:</p><ul>{tasks}</ul>{left_out}<p class=\"faint\">{} {} · +{} -{} · combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Each task gets one merge commit, and its own commits land unchanged. <code>{base}</code> moves forward on this machine, and every task then finishes with its own record. If anything on this card moved, nothing lands. To land or discard one task alone, use its own card.</p>",
         changed.len(),
         plural(changed.len(), "file", "files"),
         lines(|counts| counts.added),

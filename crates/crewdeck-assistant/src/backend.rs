@@ -19,14 +19,18 @@ use serde_json::{Value, json};
 
 use crate::directions;
 use crate::finish::{
-    LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge, dirty_file_list,
+    ChecksOutcome, FailedChecks, LocalFinish, LocalMergeAnswer, OvertakenTask, PrepareLocalMerge,
+    dirty_file_list, pushed,
 };
 use crate::keyed_task::task_json;
 use crate::on_heap;
 use crate::prompt::{
-    ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, attachment_list, crewmate_brief, overtaken_guidance,
+    ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, attachment_list, crewmate_brief, failed_checks_guidance,
+    overtaken_guidance,
 };
-use crate::pull_request::{PreparePullRequest, PullRequestAnswer, PullRequestFinish};
+use crate::pull_request::{
+    PreparePullRequest, PullRequestAnswer, PullRequestFinish, has_pull_request,
+};
 use crate::review::{GateOutcome, ReviewGate};
 
 const ATTACHMENT_READ_CHARS: usize = 8_000;
@@ -64,6 +68,16 @@ pub(crate) enum ActionKind {
     WaitingOnLocalMerge,
     WaitingOnPullRequest,
     WaitedForReview { started: bool },
+    WaitedForChecks { started: bool },
+    ShowedFailedChecks,
+}
+
+pub(crate) enum ChecksNews {
+    Handled,
+    RunningAgain,
+    Passed,
+    Failed(Box<FailedChecks>),
+    Unknown { reason: String },
 }
 
 pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
@@ -77,6 +91,7 @@ pub(crate) fn changed_tasks(actions: &[TurnAction]) -> Vec<TaskId> {
 }
 
 const PULL_REQUEST_WAIT: &str = "pullRequest";
+const CHECKS_WAIT: &str = "checks";
 
 pub(crate) type CurrentTurnSlot = Arc<Mutex<Option<CurrentTurn>>>;
 
@@ -193,6 +208,14 @@ where
                 let kind = if value.get("waitingFor").and_then(Value::as_str) == Some("review") {
                     Some(ActionKind::WaitedForReview {
                         started: value.get("started").and_then(Value::as_bool) == Some(true),
+                    })
+                } else if value.get("waitingFor").and_then(Value::as_str) == Some(CHECKS_WAIT) {
+                    Some(if value.get("checksFailed").is_some() {
+                        ActionKind::ShowedFailedChecks
+                    } else {
+                        ActionKind::WaitedForChecks {
+                            started: value.get("started").and_then(Value::as_bool) == Some(true),
+                        }
                     })
                 } else if value.get("waitingFor").and_then(Value::as_str) == Some(PULL_REQUEST_WAIT)
                 {
@@ -823,6 +846,11 @@ where
             &events,
             &model_identities,
         );
+        if settling_done
+            && let Some(result) = on_heap(|| self.wait_for_checks(&task, &project)).await?
+        {
+            return Ok(result);
+        }
         if verify_reviewed_head {
             match on_heap(|| gate.before_done(&task)).await? {
                 GateOutcome::Pass => {}
@@ -958,6 +986,78 @@ where
         } else {
             Ok(json!({"task": task_json(&task, Some(&project)), "alreadySettled": true}))
         }
+    }
+
+    async fn wait_for_checks(
+        &self,
+        task: &Task,
+        project: &Project,
+    ) -> Result<Option<Value>, AssistantToolError> {
+        let action = self.journal_action(task.id, &ActionKind::ShowedFailedChecks);
+        let outcome = self.local().checks_before_done(task.id, action).await?;
+        Ok(match outcome {
+            ChecksOutcome::Pass => None,
+            ChecksOutcome::Waiting { started, commands } => Some(json!({
+                "task": task_json(task, Some(project)),
+                "waitingFor": CHECKS_WAIT,
+                "started": started,
+                "commands": commands,
+            })),
+            ChecksOutcome::Failed(failed) => {
+                if !failed.posted {
+                    self.journal_standalone(task.id, &ActionKind::ShowedFailedChecks)
+                        .await?;
+                }
+                Some(json!({
+                    "task": task_json(task, Some(project)),
+                    "waitingFor": CHECKS_WAIT,
+                    "checksFailed": failed_checks_guidance(&failed),
+                    "posted": failed.posted,
+                }))
+            }
+        })
+    }
+
+    pub(crate) async fn checks_ended(&self, task_id: TaskId, head: String) -> ChecksNews {
+        let ended = async {
+            let of_batch = {
+                let head = head.clone();
+                read_store(&self.store, move |reader| {
+                    reader.merge_batch_led_by(task_id, &head)
+                })
+                .await?
+            };
+            if of_batch.is_some() {
+                self.offer_batches(task_id).await;
+                return Ok(ChecksNews::Handled);
+            }
+            let local = self.local();
+            let outcome = on_heap(|| local.checks_ended(task_id, &head)).await?;
+            let state = local.state(task_id).await?;
+            let in_pull_request = has_pull_request(&state.events);
+            if in_pull_request && !is_finished(state.task.state) {
+                on_heap(|| self.pull_requests.show_checks(task_id)).await?;
+            }
+            Ok::<_, AssistantToolError>(match outcome {
+                None | Some(ChecksOutcome::Waiting { .. }) => ChecksNews::Handled,
+                Some(ChecksOutcome::Pass) if in_pull_request && pushed(&state.events, &head) => {
+                    ChecksNews::Handled
+                }
+                Some(ChecksOutcome::Pass) => ChecksNews::Passed,
+                Some(ChecksOutcome::Failed(failed)) => ChecksNews::Failed(failed),
+            })
+        };
+        match ended.await {
+            Ok(news) => news,
+            Err(AssistantToolError::Refused(reason) | AssistantToolError::Internal(reason)) => {
+                ChecksNews::Unknown { reason }
+            }
+        }
+    }
+
+    pub(crate) async fn run_checks(&self, stop: tokio::sync::watch::Receiver<crate::seat::Stop>) {
+        let worktrees_dir = self.crew.worktrees_dir().to_path_buf();
+        crate::checks::run_waiting_checks(Arc::clone(&self.store), worktrees_dir, stop).await;
     }
 
     async fn resume_discard(&self, task_id: TaskId) -> Result<Option<Value>, AssistantToolError> {

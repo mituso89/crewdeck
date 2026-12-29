@@ -1,4 +1,4 @@
-use crewdeck_types::{CareLevel, PullRequestEnd, TaskState as State};
+use crewdeck_types::{CareLevel, PullRequestEnd, RequiredChecks, TaskState as State};
 
 use crate::card::{self, PullRequestRecord};
 use crate::host::HostWords;
@@ -8,6 +8,7 @@ use crate::{PullRequest, PullRequestState, TaskState};
 pub(crate) struct TaskWork {
     pub(crate) head: String,
     pub(crate) blocked: Option<String>,
+    pub(crate) checks: RequiredChecks,
 }
 
 pub(crate) enum Standing {
