@@ -2203,6 +2203,19 @@ impl Git {
             })
     }
 
+    pub async fn target_from_origin(&self, base: &str) -> Result<String> {
+        let target = self.target_on_origin(base).await?;
+        if self.commit_of(&target).await?.is_none() {
+            let _fetching = self.fetch_remote_heads().await?;
+            if self.commit_of(&target).await?.is_none() {
+                return Err(Error::Invalid(format!(
+                    "`{base}` moved on origin while crewdeck read it"
+                )));
+            }
+        }
+        Ok(target)
+    }
+
     async fn starts_on(&self, base: &str, head: &str, remote_base: &str) -> Result<bool> {
         let base_ref = self.base_ref(base).await?;
         let output = self

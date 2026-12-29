@@ -488,3 +488,54 @@ async fn the_commits_of_a_task_are_listed_oldest_first() {
         [(first.as_str(), "add one"), (second.as_str(), "change one")]
     );
 }
+
+#[tokio::test]
+async fn squashing_tasks_together_gives_one_commit_for_each_and_every_state_in_between() {
+    let fixture = Fixture::new();
+    let base = fixture.main();
+    let (worktree, _) = fixture.task("one.txt", "one\n", "start one").await;
+    let one = commit(&worktree.path, "more.txt", "more\n", "finish one");
+    let stacked = commit(&worktree.path, "stacked.txt", "stacked\n", "on top of one");
+    let (_, two) = fixture.task("two.txt", "two\n", "add two").await;
+
+    let combined = fixture
+        .git
+        .combine_squashed(
+            &base,
+            &[
+                joining(&one, "Squash one"),
+                joining(&stacked, "Squash stacked"),
+                joining(&two, "Squash two"),
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(combined.outcomes, vec![JoinOutcome::Joined; 3]);
+    assert_eq!(
+        git(
+            &fixture.repo,
+            &[
+                "log",
+                "--reverse",
+                "--format=%s",
+                &format!("{base}..{}", combined.head)
+            ]
+        ),
+        "Squash one\nSquash stacked\nSquash two"
+    );
+    let head = &combined.head;
+    for (state, same) in [
+        (format!("{head}~3"), &base),
+        (format!("{head}~2"), &one),
+        (format!("{head}~1"), &stacked),
+    ] {
+        assert!(
+            fixture.git.has_same_files(&state, same).await.unwrap(),
+            "{state}"
+        );
+        assert!(!fixture.git.has_same_files(head, same).await.unwrap());
+    }
+    assert!(fixture.git.builds_on(&stacked, &one).await.unwrap());
+    assert!(!fixture.git.builds_on(&one, &stacked).await.unwrap());
+}
