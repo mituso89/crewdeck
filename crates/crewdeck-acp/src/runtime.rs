@@ -242,7 +242,7 @@ impl AcpRuntime {
         }
         let mut env = prepare_environment(&self.env, &self.profile);
         if req.github_tokens == GitHubTokens::Withheld {
-            for name in GITHUB_TOKEN_ENV {
+            for name in CODE_HOST_TOKEN_ENV {
                 env.insert(name.to_owned(), String::new());
             }
         }
@@ -371,11 +371,14 @@ fn extend_devin_launch_args(args: &mut Vec<String>, config: &Path) {
     ]);
 }
 
-pub const GITHUB_TOKEN_ENV: [&str; 4] = [
+pub const CODE_HOST_TOKEN_ENV: [&str; 7] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "GITLAB_ACCESS_TOKEN",
+    "OAUTH_TOKEN",
 ];
 
 fn prepare_environment(

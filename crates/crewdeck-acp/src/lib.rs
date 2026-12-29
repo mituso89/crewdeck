@@ -31,7 +31,7 @@ pub use profile::{
 };
 pub use programs::{LaunchResolution, command_search_path, resolve_command, resolve_launch};
 pub use runtime::{
-    AcpRuntime, AgentRuntime, AgentSession, CloseOutcome, DroppedAgents, GITHUB_TOKEN_ENV,
+    AcpRuntime, AgentRuntime, AgentSession, CODE_HOST_TOKEN_ENV, CloseOutcome, DroppedAgents,
 };
 pub use sandbox::SandboxPaths;
 pub use types::{

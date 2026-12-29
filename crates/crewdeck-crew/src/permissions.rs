@@ -21,6 +21,7 @@ pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
     "This request ended when crewdeck stopped; the crewmate will ask again if it still needs this";
 pub(crate) const PERMISSION_ENDED_WITH_CREWMATE: &str = "This request ended when the crewmate stopped; the crewmate will ask again if it still needs this";
 
+const GITLAB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitLab sign-in. This project finishes with a merge request: crewdeck pushes the task branch and opens the merge request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 const GITHUB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitHub sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 const KEY_STORE_REFUSED: &str = "crewdeck refused your command because it would read this computer's key store. crewdeck keeps the user's service keys there and never gives them to a crewmate, so do not try to read them another way. Go on with the task without them, and say so in your report if the task cannot be finished without a key.";
 
@@ -314,13 +315,12 @@ impl BuilderPermissions {
                 .map(|(_, path)| path);
             let commands = shell_commands(&request);
             if self.github_tokens == GitHubTokens::Withheld
-                && commands
+                && let Some(refusal) = commands
                     .iter()
-                    .any(|command| prints_github_sign_in(command))
+                    .find_map(|command| code_host_sign_in_refusal(command))
             {
-                tracing::info!(session_id = %self.cards.session_id, "builder shell command for the GitHub sign-in rejected");
-                self.explain_refusal(&self.explained_sign_in, GITHUB_SIGN_IN_REFUSED)
-                    .await;
+                tracing::info!(session_id = %self.cards.session_id, "builder shell command for the code host sign-in rejected");
+                self.explain_refusal(&self.explained_sign_in, refusal).await;
                 return PermissionDecision::RejectOnce;
             }
             if commands.iter().any(|command| reads_key_store(command)) {
@@ -1058,8 +1058,19 @@ fn reads_key_store(command: &str) -> bool {
     .any(|mark| plain.contains(mark))
 }
 
-fn prints_github_sign_in(command: &str) -> bool {
+fn code_host_sign_in_refusal(command: &str) -> Option<&'static str> {
     let plain = without_quoting(command);
+    if [
+        "glab auth status --show-token",
+        "glab auth status -t",
+        "glab auth docker-helper",
+        "glab config get token",
+    ]
+    .iter()
+    .any(|mark| plain.contains(mark))
+    {
+        return Some(GITLAB_SIGN_IN_REFUSED);
+    }
     [
         "gh auth token",
         "auth status --show-token",
@@ -1069,6 +1080,7 @@ fn prints_github_sign_in(command: &str) -> bool {
     ]
     .iter()
     .any(|mark| plain.contains(mark))
+    .then_some(GITHUB_SIGN_IN_REFUSED)
 }
 
 fn collapse_whitespace(input: &str) -> String {
@@ -1634,6 +1646,22 @@ mod builder_credential_tests {
         }
 
         assert_eq!(explained(&fixture, "GitHub sign-in"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_prints_the_gitlab_sign_in_is_rejected_and_explained_once() {
+        let mut fixture = Fixture::new(None).await;
+        fixture.permissions.github_tokens = GitHubTokens::Withheld;
+        for command in [
+            "glab auth status --show-token",
+            "echo hi && glab  auth status '-t'",
+            "glab config get token --host gitlab.com",
+            "glab auth docker-helper get",
+        ] {
+            assert_rejected_without_card(&fixture, command_request(command)).await;
+        }
+
+        assert_eq!(explained(&fixture, "GitLab sign-in"), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

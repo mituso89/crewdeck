@@ -77,6 +77,7 @@ impl ReadScope {
                 ".ssh",
                 ".aws",
                 ".config/gh",
+                ".config/glab-cli",
                 ".config/gcloud",
                 ".config/git/credentials",
                 ".azure",
@@ -100,6 +101,7 @@ impl ReadScope {
         let env_path = |key: &str| env_configured_path(&env, key, &worktree);
         for key in [
             "GH_CONFIG_DIR",
+            "GLAB_CONFIG_DIR",
             "CLOUDSDK_CONFIG",
             "AWS_CONFIG_FILE",
             "AWS_SHARED_CREDENTIALS_FILE",
@@ -118,6 +120,7 @@ impl ReadScope {
         }
         if let Some(path) = env_path("XDG_CONFIG_HOME") {
             push_secret(&mut secrets, path.join("gh"));
+            push_secret(&mut secrets, path.join("glab-cli"));
             push_secret(&mut secrets, path.join("gcloud"));
             push_secret(&mut secrets, path.join("git/credentials"));
         }
@@ -542,6 +545,7 @@ fn add_keychain_secrets(
 ) {
     if let Some(home) = home {
         push_secret(secrets, home.join("Library/Keychains"));
+        push_secret(secrets, home.join("Library/Application Support/glab-cli"));
     }
     push_secret(secrets, PathBuf::from("/Library/Keychains"));
 }
@@ -561,6 +565,7 @@ fn add_keychain_secrets(
     }
     if let Some(local) = env_configured_path(env, "LOCALAPPDATA", worktree) {
         push_secret(secrets, local.join("Microsoft/Credentials"));
+        push_secret(secrets, local.join("glab-cli"));
         push_secret(secrets, local.join("Microsoft/Vault"));
     }
 }
@@ -1420,6 +1425,24 @@ mod tests {
     }
 
     #[test]
+    fn the_gitlab_program_settings_are_secret() {
+        let fixture = Fixture::new();
+        let moved = fixture.root.join("glab-config");
+        let usual = fixture.home.join(".config/glab-cli");
+        for folder in [&moved, &usual] {
+            write(&folder.join("config.yml"), "token");
+        }
+        let scope = fixture.scope_with_env("GLAB_CONFIG_DIR", &moved);
+
+        for folder in [moved, usual] {
+            assert!(matches!(
+                scope.classify(&folder.join("config.yml")),
+                (Access::Secret, _)
+            ));
+        }
+    }
+
+    #[test]
     fn an_environment_secret_store_inside_the_worktree_is_secret() {
         let fixture = Fixture::new();
         let credentials = fixture.worktree.join("aws-credentials");
@@ -1863,6 +1886,7 @@ mod tests {
         std::fs::write(fixture.worktree.join("src/main.rs"), "fn main() {}\n").expect("main");
         for key in [
             "GH_CONFIG_DIR",
+            "GLAB_CONFIG_DIR",
             "CLOUDSDK_CONFIG",
             "AWS_CONFIG_FILE",
             "AWS_SHARED_CREDENTIALS_FILE",
