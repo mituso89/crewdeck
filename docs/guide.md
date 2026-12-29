@@ -1849,7 +1849,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
 - Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.
-- [Service keys](#service-keys) can be saved, but no part of crewdeck uses them yet.
+- An access token that you save in [Service keys](#service-keys) is not used by any part of crewdeck yet; only the addresses and signing keys of hooks are.
+- Hooks have their own list of [known limits](hooks.md#known-limits).
 - A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
@@ -1889,7 +1890,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules and required checks.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules, required checks, service keys and hooks.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

@@ -478,6 +478,7 @@ Without `--project`, the hook is for all projects.
 For `webhook`, `slack` and `teams`, `add` reads the address from standard input, in the same way as `service-key add` reads a key.
 For `script` and `before-start`, the program and its arguments follow after `--`.
 `add` prints `added hook <hook-id>`, and for `webhook` a second line with the signing key, which is never shown again.
+`on` prints `turned on hook <hook-id>`, `off` prints `turned off hook <hook-id>`, and `delete` prints `deleted hook <hook-id>`.
 
 `list` prints one line per hook, with indented lines for its events, its program, a problem with its address and its last run:
 
