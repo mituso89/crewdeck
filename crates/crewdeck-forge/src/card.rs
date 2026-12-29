@@ -337,6 +337,7 @@ fn body(
         request,
         request_title,
         number_mark,
+        ..
     } = state.words;
     let lead = problem
         .map(|problem| format!("<p>{}</p>", escape_html(problem)))

@@ -1,5 +1,5 @@
 use crewdeck_crew::{CloudReloadAnswer, attachment_label};
-use crewdeck_forge::EndingKind;
+use crewdeck_forge::{EndingKind, HostWords};
 use crewdeck_git::{REVIEW_DIFF_INLINE_CAP, ReviewMaterial};
 use crewdeck_store::{BatchState, LANDED_TOGETHER_REASON, MergeBatch, Reader};
 use crewdeck_types::{
@@ -14,7 +14,7 @@ use crate::pull_request::PullRequestAnswer;
 
 pub(crate) const PULL_REQUEST_GUIDANCE: &str = "If the work needs a change, for example because a check failed or the pull request conflicts with its target branch, have the crewmate fix it with new commits and then call settle_task with outcome done again. For a conflict, the crewmate fetches origin and merges the target branch from origin into its task branch. It must never rebase or rewrite commits that are already in the pull request, because crewdeck never force pushes. If only the user can fix it, tell them with post_card. Never merge the pull request, push its branch, or change its settings yourself or through a crewmate.";
 
-pub(crate) const ENDED_GUIDANCE: &str = "Nothing was removed. A card shows this to the user and offers to finish the task; the task stays open until then. crewdeck does not open a second pull request for this task and does not push more commits to this one, so do not ask the crewmate for more work on it. Finishing keeps the task's commits on this computer without merging them; if the user wants unmerged work merged, that is a new task. A pull request that was closed without merging can be used again only if the user reopens it on GitHub. If the worktree has uncommitted changes, have the crewmate commit them so they are kept, or remove them. Never push the branch or open a pull request yourself or through a crewmate.";
+pub(crate) const ENDED_GUIDANCE: &str = "Nothing was removed. A card shows this to the user and offers to finish the task; the task stays open until then. crewdeck does not open a second pull request for this task and does not push more commits to this one, so do not ask the crewmate for more work on it. Finishing keeps the task's commits on this computer without merging them; if the user wants unmerged work merged, that is a new task. A pull request that was closed without merging can be used again only if the user reopens it on its code host. If the worktree has uncommitted changes, have the crewmate commit them so they are kept, or remove them. Never push the branch or open a pull request yourself or through a crewmate.";
 
 pub(crate) enum LocalMergeOutcome {
     Landed { kept_ref: String },
@@ -118,7 +118,7 @@ pub(crate) fn system_preamble() -> &'static str {
      When the project asks for review, calling settle_task with outcome done first starts a review crewmate to read the builder's committed head and returns waitingFor review. The reviewer always uses a different model from the builder, except that a cloud builder's model can be unknown; then the review line says that a different model is not proven. It runs on Devin or Claude, as chosen under Reviewer in Settings > Agents. If no different model is available, settle_task is refused and the task stays open; tell the user with post_card that the review could not run and that they can fix it in Settings > Projects, on that project's row, by picking a Reviewer model different from the builder's, and then telling you to continue. When no different model is offered there, setting Care to Quick is the way forward. Once the user has changed the setting and tells you to continue, call settle_task done again. The review comes back as a message. If it looks good, call settle_task done again to offer the work. If it needs changes, steer the builder to fix the findings and commit, then call settle_task done again for a fresh review on the new head. The reviewer only informs; if you judge no fix is needed, settling done again offers the work with the needs-changes verdict shown.\n\
      When finished work is still only on its task branch after any required independent review has passed, that same settle_task call posts the local merge card and leaves the task waiting. The merge card starts with the review summary when independent review ran at that head. Do not post your own accept-or-reject card for finished work; crewdeck handles the user's Land or Discard answer.\n\
      When two or more finished tasks of a project wait to land on the same target branch, crewdeck by itself also offers them on one card that lands them together, after an independent review of the combined work when the project asks for review. The landTogether text in a settle_task result says what crewdeck did about this. Each task keeps its own merge card. Never post a card for this yourself.\n\
-     A project can instead be set to finish with a GitHub pull request. Then that same settle_task call pushes the reviewed task branch, opens the pull request, posts its card, and returns waitingFor pullRequest. crewdeck merges it only when the user presses Merge on that card, and it keeps the card up to date by itself. If the result has notReady or pullRequestEnded, follow it.\n\
+     A project can instead be set to finish with a pull request on its code host. That is GitHub, or GitLab, where a pull request is called a merge request. Then that same settle_task call pushes the reviewed task branch, opens the pull request, posts its card, and returns waitingFor pullRequest. crewdeck merges it only when the user presses Merge on that card, and it keeps the card up to date by itself. If the result has notReady or pullRequestEnded, follow it.\n\
      When crewdeck cannot land or discard, the user's answer reaches you with the reason. Landing only fast-forwards, so when the target branch moved, have the crewmate rebase its task branch in its own worktree onto the current target branch, by the branch name that crewdeck gives with the rebase steps, then call settle_task again to post a fresh merge card. A crewmate that runs in Devin's cloud can only rebase onto commits that are on origin, so for it call settle_task with outcome done first and follow the rebaseNeeded text in the result.\n\
      The user answers decision cards in crewdeck, not in chat.\n\
      The user can attach pictures and text files to a message. crewdeck sends the real files to the crewmate by itself; you only choose which ones by their ids.\n\
@@ -890,7 +890,8 @@ fn pull_request_text(
                 ". The user's own checkout was not changed, so they need to pull"
             };
             format!(
-                "the task is done, and its commits are kept on this computer. Pull request: {}. {}{pull}",
+                "the task is done, and its commits are kept on this computer. {}: {}. {}{pull}",
+                ending.words.request_title,
                 ending.url,
                 ending.summary().trim_end_matches('.')
             )
@@ -902,7 +903,9 @@ fn pull_request_text(
             );
         }
         PullRequestAnswer::Discarded { url } => format!(
-            "the task's worktree and branch on this computer were removed, and the task is done. The pull request {url} and its branch were left on GitHub"
+            "the task's worktree and branch on this computer were removed, and the task is done. The {request} {url} and its branch were left on {host}",
+            request = HostWords::of_request(url).request,
+            host = HostWords::of_request(url).host,
         ),
         PullRequestAnswer::CheckedAgain {
             ready_to_push: true,
@@ -917,7 +920,7 @@ fn pull_request_text(
         }
         PullRequestAnswer::Refused { reason } => {
             return format!(
-                "The user answered the pull request card on this task, but crewdeck could not finish it.\n{}\nCard: {title}\nChosen option: {label}\nReason: {reason}\nUse read_state to see the card that is open now. Do not press for another merge when the reason says the answer from GitHub was lost. {PULL_REQUEST_GUIDANCE}",
+                "The user answered the pull request card on this task, but crewdeck could not finish it.\n{}\nCard: {title}\nChosen option: {label}\nReason: {reason}\nUse read_state to see the card that is open now. Do not press for another merge when the reason says the answer was lost. {PULL_REQUEST_GUIDANCE}",
                 task_context(context)
             );
         }

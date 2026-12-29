@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use crewdeck_store::Reader;
 use crewdeck_types::{
     AgentSessionId, Card, CardId, CardShape, HookEvent, HookMessage, HookResult,
-    PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, Project, PullRequestNeed, SessionRole,
-    SessionState, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON, PULL_REQUEST_CLOSED_REASON,
+    PULL_REQUEST_MERGED_REASON, Project, PullRequestNeed, SessionRole, SessionState, Task,
+    TaskEvent, TaskEventKind, TaskId, TaskState,
 };
 
 use crate::{Folders, Result, Subject};
@@ -292,8 +293,12 @@ fn result(to: TaskState, reason: Option<&str>, before: &[TaskEvent]) -> Option<H
     }
     if opened_url(before).is_some() {
         match reason {
-            Some(PULL_REQUEST_CLOSED_REASON) => return Some(HookResult::Closed),
-            Some(PULL_REQUEST_MERGED_REASON) => return Some(HookResult::Merged),
+            Some(PULL_REQUEST_CLOSED_REASON | MERGE_REQUEST_CLOSED_REASON) => {
+                return Some(HookResult::Closed);
+            }
+            Some(PULL_REQUEST_MERGED_REASON | MERGE_REQUEST_MERGED_REASON) => {
+                return Some(HookResult::Merged);
+            }
             _ => {}
         }
     }

@@ -49,6 +49,8 @@ pub struct HostWords {
     pub request: &'static str,
     pub request_title: &'static str,
     pub number_mark: char,
+    pub closed_reason: &'static str,
+    pub merged_reason: &'static str,
 }
 
 impl HostWords {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, error_chain};
+use crewdeck_forge::{HostWords, address_html};
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, Reader, Store};
@@ -841,7 +842,7 @@ where
         state: LocalState,
         card: &Card,
         record: &LocalMergeCard,
-        left_on_github: Option<&str>,
+        left_on_host: Option<&str>,
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let existing = local_discarded_kept_ref(&state.events, card.id);
         let kept_ref = if let Some(kept_ref) = existing {
@@ -911,7 +912,7 @@ where
                 .map_err(map_store_error)?;
             kept_ref
         };
-        self.settle_discard(state.task.id, &kept_ref, left_on_github)
+        self.settle_discard(state.task.id, &kept_ref, left_on_host)
             .await?;
         Ok(LocalMergeAnswer::Discarded)
     }
@@ -1052,16 +1053,17 @@ where
         &self,
         task_id: TaskId,
         kept_ref: &str,
-        left_on_github: Option<&str>,
+        left_on_host: Option<&str>,
     ) -> Result<(), AssistantToolError> {
         let mut body = format!(
             "<p>The task worktree and branch were removed without merging them.</p><p>To pick it up again, open the task's record and press Start again. The work is kept at <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
         );
-        if let Some(url) = left_on_github {
+        if let Some(url) = left_on_host {
+            let HostWords { host, request, .. } = HostWords::of_request(url);
             body.push_str(&format!(
-                "<p>The pull request and its branch were left on GitHub as they are. If the pull request is still open there and you do not want it, close it and delete the branch.</p>{}",
-                crewdeck_forge::address_html(url)
+                "<p>The {request} and its branch were left on {host} as they are. If the {request} is still open there and you do not want it, close it and delete the branch.</p>{}",
+                address_html(url)
             ));
         }
         self.settle_done(task_id, "Discarded", "the user chose Discard", body)

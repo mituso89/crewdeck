@@ -47,9 +47,9 @@ pub use code_host::{CodeHost, CodeHostKind, CodeHostToken, CodeHostView, SaveCod
 pub use commit::CommitIntoTarget;
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
-    LocalMergeAction, PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestEnd,
-    PullRequestNeed, SavedStart, TaskEvent, TaskEventKind, saved_start,
-    unsettled_pull_request_merge,
+    LocalMergeAction, MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON,
+    PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestEnd, PullRequestNeed,
+    SavedStart, TaskEvent, TaskEventKind, saved_start, unsettled_pull_request_merge,
 };
 pub use hook::{
     AddHook, AddedHook, Hook, HookCard, HookEvent, HookFailedCheck, HookFinishedTask, HookKind,

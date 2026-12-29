@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use crewdeck_git::Git;
 use crewdeck_store::Store;
-use crewdeck_types::{Card, CardShape, CareLevel, TaskId};
+use crewdeck_types::{
+    Card, CardShape, CareLevel, MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON, TaskId,
+};
 use tempfile::TempDir;
 
 use super::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
@@ -23,6 +25,8 @@ const WORDS: HostWords = HostWords {
     request: "merge request",
     request_title: "Merge request",
     number_mark: '!',
+    closed_reason: MERGE_REQUEST_CLOSED_REASON,
+    merged_reason: MERGE_REQUEST_MERGED_REASON,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -10,6 +10,13 @@ mod behavior;
 mod checks;
 mod directions;
 mod finish;
+#[expect(
+    dead_code,
+    reason = "the forge tests use more of this scripted server than these tests"
+)]
+#[path = "../../../crewdeck-forge/tests/support/gitlab.rs"]
+mod gitlab;
+mod merge_request;
 mod pull_request;
 mod recovery;
 mod review;

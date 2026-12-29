@@ -109,6 +109,7 @@ where
         config.crew_mode.clone(),
         Arc::clone(&current_turn),
         config.gh_search_path.clone(),
+        config.keys.clone(),
     ));
     let first = match open_session(&store, &runtime, &config, &mcp, &backend, &events).await {
         Ok(running) => Ok(running),

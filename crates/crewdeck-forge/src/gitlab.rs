@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crewdeck_types::SecretText;
+use crewdeck_types::{MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON, SecretText};
 use reqwest::Method;
 use reqwest::header::HeaderName;
 use serde::{Deserialize, Deserializer};
@@ -29,6 +29,8 @@ impl HostWords {
         request: "merge request",
         request_title: "Merge request",
         number_mark: '!',
+        closed_reason: MERGE_REQUEST_CLOSED_REASON,
+        merged_reason: MERGE_REQUEST_MERGED_REASON,
     };
 }
 

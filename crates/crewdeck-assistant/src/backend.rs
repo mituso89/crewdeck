@@ -10,9 +10,9 @@ use crewdeck_mcp::{
 };
 use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
-    AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Project, ProjectId,
-    SavedStart, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation, moved_here,
-    saved_start, unsettled_move,
+    AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Keys, Project,
+    ProjectId, SavedStart, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation,
+    moved_here, saved_start, unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,9 +118,15 @@ where
         crew_mode: Option<String>,
         current_turn: CurrentTurnSlot,
         gh_search_path: Option<std::ffi::OsString>,
+        keys: Keys,
     ) -> Self {
         Self {
-            pull_requests: PullRequestFinish::new(Arc::clone(&store), crew.clone(), gh_search_path),
+            pull_requests: PullRequestFinish::new(
+                Arc::clone(&store),
+                crew.clone(),
+                gh_search_path,
+                keys,
+            ),
             store,
             crew,
             crew_mode,
@@ -1121,6 +1127,7 @@ where
                 card,
                 posted,
                 problem,
+                host,
             } => {
                 if !posted {
                     self.journal_standalone(task_id, &kind).await?;
@@ -1133,7 +1140,7 @@ where
                 });
                 if let Some(problem) = problem {
                     result["notReady"] = json!(format!(
-                        "{problem} crewdeck checks GitHub again by itself and updates the card. {PULL_REQUEST_GUIDANCE}"
+                        "{problem} crewdeck checks {host} again by itself and updates the card. {PULL_REQUEST_GUIDANCE}"
                     ));
                 }
                 Ok(Some(result))
