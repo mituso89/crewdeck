@@ -88,7 +88,7 @@ Ignored files, such as `node_modules` or `target`, stay from one check to the ne
 `Clean check folder` in Settings, or `crewdeck-cli check clean`, removes the whole folder; the next check makes a new one.
 Use it when a check behaves oddly because of old ignored files, or to free disk space.
 It is refused while a check uses the folder.
-Removing the project from crewdeck removes the folder too.
+Removing the project from crewdeck removes the folder and the project's required checks too.
 
 A file that is not in the repository is not in the check folder.
 Files such as `.env` are never copied, so tests that need one do not work as a required check.

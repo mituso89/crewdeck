@@ -234,7 +234,7 @@ With `Pull request`, crewdeck pushes each finished task branch to GitHub and ope
 `Share cards` is off for every project until you turn it on; see [Sharing a card as a link](#sharing-a-card-as-a-link).
 
 Removing a project only removes it from crewdeck.
-It never deletes the folder or any files.
+It never deletes your project folder or any files in it.
 crewdeck refuses to remove a project that still has open tasks.
 Its [standing directions](#standing-directions) stop applying, and come back if you add the same repository again.
 
@@ -742,6 +742,7 @@ A project belongs to its folder path: if you rename or move the folder and add i
 A merge card appears when finished work is ready to leave its task branch.
 It summarizes the commits, files, branch, and head commit.
 When independent review ran, the review summary comes before those facts.
+When the project has [required checks](checks.md), the card lists them with their results.
 What landing and discarding do is explained at the end of the card.
 When the work cannot land until its branch is rebased, the card starts with that reason.
 
@@ -774,6 +775,7 @@ A card that lands [several tasks together](#landing-several-tasks-together) name
 
 The usual choices are `Land` and `Discard`.
 In a project that finishes through pull requests, they are `Merge` and `Discard`; see [Pull request](#pull-request).
+When a required check failed, the card offers `Check again` instead of `Land`; see [When a check fails](checks.md#when-a-check-fails).
 `Discard` always asks you to confirm, whether you click it, press its number, or run it from command search.
 Press `Discard work` to go on, or `Go back` or Escape to return to the card with nothing changed.
 The question starts on `Go back`, and number keys do nothing while it is open, so pressing or holding a key by accident does not discard.
@@ -1125,7 +1127,7 @@ If the reviewer finds problems, the card still appears and shows them, but Land 
 crewdeck keeps this review in the record of the first task on the card, where it is called `Combined review`.
 The review of that task alone stays in the record as it was, and `crewdeck-cli task` shows only that one.
 If no such model is available, there is no shared card, and each task keeps its own.
-Under `Quick` care, the card appears at once.
+Under `Quick` care, the card appears without a review.
 A reviewer cannot run tests.
 crewdeck runs only the [required checks](checks.md) of the project on the combined commit, before the review; without any, run your tests after you land tasks together.
 
@@ -1884,7 +1886,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules and required checks.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

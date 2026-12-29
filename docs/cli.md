@@ -272,6 +272,7 @@ For a decision card, including a permission card, `<CHOICE>` is the option id.
 The CLI cannot remember a command for a project; see [Remembered commands](guide.md#remembered-commands) in the user guide.
 For a note card, `<CHOICE>` must be `ack`.
 When finished work is ready to leave its task branch, the assistant posts a local merge card with `discard` and, when a fast-forward is possible, `land`.
+When a [required check](checks.md#when-a-check-fails) failed, the card offers `check-again` and `discard` instead, and there is no `land` until the checks pass.
 See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
 The finding details, changed file list and diff described there are shown only in the desktop app, not by `crewdeck-cli cards`.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
@@ -290,6 +291,7 @@ When landing would not be a fast-forward because the target branch moved, the me
 When one task's `land` moves the target branch, crewdeck replaces the open merge cards of other tasks on that branch that can no longer fast-forward with `discard`-only cards, and tells the assistant to have those task branches rebased.
 If such a card cannot be replaced, for example while a rebase is in progress or because a branch that can still fast-forward needs a new review, crewdeck withdraws it and tells the assistant what that task needs before a fresh card.
 When two or more finished tasks can land on the same branch now, crewdeck also posts one card that offers only `land` and lands all of them; `cards --json` lists their ids in `together`.
+When the required checks fail on the combined work, that card offers only `check-again`.
 See [Landing several tasks together](guide.md#landing-several-tasks-together) in the user guide.
 When `land` or `discard` is refused, the task stays waiting and the assistant is told why so it can recover or explain what blocks finishing.
 If the worktree was already removed and the branch has moved, the refusal names the kept ref and the assistant tells the user instead of retrying.
