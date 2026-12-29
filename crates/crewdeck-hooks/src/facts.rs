@@ -21,13 +21,10 @@ impl Subject {
     pub fn new(
         project: &Project,
         task: &Task,
-        task_folder: Option<&str>,
+        mut private_folders: Vec<String>,
         at_ms: i64,
     ) -> Result<Self> {
-        let private_folders = std::iter::once(project.repo_path.as_str())
-            .chain(task_folder)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        private_folders.push(project.repo_path.clone());
         Ok(Self {
             timestamp: Timestamp::from_millisecond(at_ms)?
                 .strftime(TIME_FORMAT)

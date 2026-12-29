@@ -436,6 +436,18 @@ where
             self.inner.mcp.revoke(grant.id);
             return Err(Error::PicturesRefused(reason));
         }
+        let start_texts = if session_was_started || saved.is_some() {
+            Vec::new()
+        } else {
+            crewdeck_hooks::start_texts(
+                &self.inner.store,
+                &self.inner.config.data_dir,
+                &project,
+                &task,
+                &self.inner.quit,
+            )
+            .await
+        };
         crewdeck_types::crash_point("crew.spawn.before-record");
         let row = self
             .inner
@@ -457,6 +469,7 @@ where
                     text: prompt,
                     attachments: request.attachments,
                 },
+                start_texts,
                 assistant_action,
             )
             .await;

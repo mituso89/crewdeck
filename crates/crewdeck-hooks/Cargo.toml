@@ -8,14 +8,25 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 crewdeck-forge.workspace = true
+crewdeck-process.workspace = true
+crewdeck-store.workspace = true
 crewdeck-types.workspace = true
+dirs.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
 jiff.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "process", "rt", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 
 [lints]
 workspace = true

@@ -90,6 +90,9 @@ const fn result_words(result: HookResult) -> &'static str {
         HookResult::Discarded => "was discarded",
         HookResult::Closed => "ended: its pull request was closed",
         HookResult::Cancelled => "was cancelled",
+        HookResult::Done => "is done, with nothing to merge",
+        HookResult::Failed => "failed",
+        HookResult::Moved => "moved to another computer",
     }
 }
 

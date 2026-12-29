@@ -58,7 +58,13 @@ fn card(purpose: CardPurpose, title: &str) -> Card {
 }
 
 fn subject(title: &str) -> Subject {
-    Subject::new(&project("free qr"), &task(title), Some(TASK_FOLDER), AT_MS).unwrap()
+    Subject::new(
+        &project("free qr"),
+        &task(title),
+        vec![TASK_FOLDER.to_owned()],
+        AT_MS,
+    )
+    .unwrap()
 }
 
 fn all_messages(title: &str) -> [HookMessage; 6] {
@@ -234,7 +240,7 @@ fn private_words_are_removed_from_every_text() {
         Subject::new(
             &project(&format!("free {TOKEN}")),
             &task(&format!("Use {TOKEN}\n now")),
-            None,
+            Vec::new(),
             AT_MS,
         )
         .unwrap()
@@ -266,7 +272,7 @@ fn the_project_and_task_folders_are_removed_from_every_text() {
             Subject::new(
                 &project(&format!("free {folder}")),
                 &task(&format!("Fix the build in {folder}/src now")),
-                Some(TASK_FOLDER),
+                vec![TASK_FOLDER.to_owned()],
                 AT_MS,
             )
             .unwrap()
@@ -364,7 +370,12 @@ fn a_link_that_is_not_a_web_address_is_refused() {
 #[test]
 fn a_time_outside_the_calendar_is_refused() {
     assert!(matches!(
-        Subject::new(&project("free qr"), &task("Add dark mode"), None, i64::MAX),
+        Subject::new(
+            &project("free qr"),
+            &task("Add dark mode"),
+            Vec::new(),
+            i64::MAX
+        ),
         Err(Error::Time(_))
     ));
 }

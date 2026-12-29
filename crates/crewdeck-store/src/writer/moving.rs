@@ -214,7 +214,7 @@ impl Writer {
             files,
         } = new;
         let title = required("task title", title)?;
-        let files = tokio::task::spawn_blocking(move || attachments::check_moved(files))
+        let files = tokio::task::spawn_blocking(move || attachments::check_task_files(files))
             .await
             .map_err(|error| {
                 Error::Invalid(format!("the attachments could not be checked: {error}"))

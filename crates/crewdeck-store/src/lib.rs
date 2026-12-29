@@ -3,6 +3,7 @@ mod batches;
 mod checks;
 mod directions;
 mod error;
+mod hooks;
 mod migrations;
 mod picture;
 mod queries;
@@ -28,6 +29,11 @@ pub use batches::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 pub use checks::WaitingCheck;
 pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
+pub use hooks::{
+    DueHookRun, HOOK_FAILURES_BEFORE_PAUSE, HOOK_NAME_MAX_CHARS, HOOK_RUNS_BEFORE_PAUSE,
+    HOOK_RUNS_WINDOW_MS, HOOK_TRIES, HookError, HookOutcome, NewHook, NewHookRun, StartScript,
+    StartText,
+};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};

@@ -23,6 +23,53 @@
         "text"
       ]
     },
+    "AddHook": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/HookKind"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookEvent"
+          },
+          "default": []
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ]
+    },
     "AddProject": {
       "type": "object",
       "properties": {
@@ -72,6 +119,30 @@
         "service",
         "name",
         "value"
+      ]
+    },
+    "AddedHook": {
+      "type": "object",
+      "properties": {
+        "hookId": {
+          "$ref": "#/$defs/HookId"
+        },
+        "signingKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hook"
+          }
+        }
+      },
+      "required": [
+        "hookId",
+        "hooks"
       ]
     },
     "AgentKind": {
@@ -808,6 +879,89 @@
         "pullRequest"
       ]
     },
+    "Hook": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/HookId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/HookKind"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookEvent"
+          }
+        },
+        "command": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyLink"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keyProblem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "pausedReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookRun"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "events",
+        "enabled",
+        "createdAtMs",
+        "runs"
+      ]
+    },
     "HookCard": {
       "type": "object",
       "properties": {
@@ -821,6 +975,17 @@
       "required": [
         "kind",
         "title"
+      ]
+    },
+    "HookEvent": {
+      "type": "string",
+      "enum": [
+        "task.started",
+        "card.waiting",
+        "pull_request.opened",
+        "check.failed",
+        "task.finished",
+        "crewmate.stopped"
       ]
     },
     "HookFailedCheck": {
@@ -879,6 +1044,20 @@
         "task",
         "title",
         "result"
+      ]
+    },
+    "HookId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "HookKind": {
+      "type": "string",
+      "enum": [
+        "webhook",
+        "slack",
+        "teams",
+        "script",
+        "beforeStart"
       ]
     },
     "HookMessage": {
@@ -1005,6 +1184,10 @@
         }
       ]
     },
+    "HookMessageId": {
+      "type": "string",
+      "format": "uuid"
+    },
     "HookPullRequest": {
       "type": "object",
       "properties": {
@@ -1035,7 +1218,66 @@
         "merged",
         "discarded",
         "closed",
-        "cancelled"
+        "cancelled",
+        "done",
+        "failed",
+        "moved"
+      ]
+    },
+    "HookRun": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/HookMessageId"
+        },
+        "task": {
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/HookEvent"
+        },
+        "tries": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "succeeded": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextTryAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "endedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "task",
+        "event",
+        "tries",
+        "createdAtMs"
       ]
     },
     "HookTask": {
@@ -1445,6 +1687,21 @@
       },
       "required": [
         "command"
+      ]
+    },
+    "KeyLink": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "name"
       ]
     },
     "KeyState": {
@@ -2609,6 +2866,21 @@
       "required": [
         "projectId",
         "finishMode"
+      ]
+    },
+    "SetHookEnabled": {
+      "type": "object",
+      "properties": {
+        "hookId": {
+          "$ref": "#/$defs/HookId"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hookId",
+        "on"
       ]
     },
     "SetKeyBindings": {
@@ -3790,6 +4062,42 @@
           },
           "required": [
             "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "startTextAdded"
+            },
+            "hook": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "hook"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "startTextMissing"
+            },
+            "hook": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "hook",
+            "reason"
           ]
         },
         {

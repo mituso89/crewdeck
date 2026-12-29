@@ -45,16 +45,17 @@ pub use clock::{Clock, ManualClock, SystemClock};
 pub use commit::CommitIntoTarget;
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
-    LocalMergeAction, PullRequestEnd, PullRequestNeed, SavedStart, TaskEvent, TaskEventKind,
-    saved_start, unsettled_pull_request_merge,
+    LocalMergeAction, PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, PullRequestEnd,
+    PullRequestNeed, SavedStart, TaskEvent, TaskEventKind, saved_start,
+    unsettled_pull_request_merge,
 };
 pub use hook::{
-    HookCard, HookFailedCheck, HookFinishedTask, HookMessage, HookPullRequest, HookResult,
-    HookTask, HookWaitingCard,
+    AddHook, AddedHook, Hook, HookCard, HookEvent, HookFailedCheck, HookFinishedTask, HookKind,
+    HookMessage, HookPullRequest, HookResult, HookRun, HookTask, HookWaitingCard, SetHookEnabled,
 };
 pub use ids::{
-    AgentSessionId, AttachmentId, CardId, CheckId, DirectionId, HookMessageId, InboxMessageId,
-    ProjectId, ScheduleId, ServiceKeyId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, CheckId, DirectionId, HookId, HookMessageId,
+    InboxMessageId, ProjectId, ScheduleId, ServiceKeyId, TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -68,7 +69,7 @@ pub use moving::{
     unsettled_move,
 };
 pub use program_env::{EnvChange, clean_program_env, program_env};
-pub use project::{CareLevel, FinishMode, Project, WorkerLocation};
+pub use project::{CareLevel, FinishMode, Project, WorkerLocation, project_key};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
     command_path_parts,

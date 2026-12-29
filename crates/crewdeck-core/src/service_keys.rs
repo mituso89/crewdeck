@@ -87,7 +87,7 @@ fn one_spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn has_label(key: &ServiceKey, service: &str, name: &str) -> bool {
+pub(crate) fn has_label(key: &ServiceKey, service: &str, name: &str) -> bool {
     key.service.to_lowercase() == service.to_lowercase()
         && key.name.to_lowercase() == name.to_lowercase()
 }

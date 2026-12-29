@@ -15,5 +15,7 @@ mod permissions;
 mod remembered;
 mod reports;
 mod spawn;
+#[cfg(unix)]
+mod start_text;
 mod steering;
 mod support;

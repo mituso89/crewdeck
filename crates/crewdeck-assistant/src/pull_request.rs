@@ -8,8 +8,8 @@ use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, unsettled_move,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, PULL_REQUEST_CLOSED_REASON,
+    PULL_REQUEST_MERGED_REASON, Task, TaskEvent, TaskEventKind, TaskId, TaskState, unsettled_move,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 
@@ -509,9 +509,9 @@ where
                 task_id,
                 ending.label(),
                 if ending.kind == EndingKind::Closed {
-                    "the pull request was closed"
+                    PULL_REQUEST_CLOSED_REASON
                 } else {
-                    "the pull request was merged"
+                    PULL_REQUEST_MERGED_REASON
                 },
                 receipt_body(&git, task_id, &ending, cleanup),
             )

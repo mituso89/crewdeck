@@ -5,6 +5,15 @@ export interface AddDirection {
   text: string;
 }
 
+export interface AddHook {
+  name: string;
+  projectId?: ProjectId | null;
+  kind: HookKind;
+  events?: HookEvent[];
+  address?: string | null;
+  command?: string[] | null;
+}
+
 export interface AddProject {
   path: string;
 }
@@ -19,6 +28,12 @@ export interface AddServiceKey {
   service: string;
   name: string;
   value: string;
+}
+
+export interface AddedHook {
+  hookId: HookId;
+  signingKey?: string | null;
+  hooks: Hook[];
 }
 
 export type AgentKind = "devin" | "claude" | "codex";
@@ -196,10 +211,27 @@ export type FileNote = "nowExecutable" | "noLongerExecutable" | "symbolicLink" |
 
 export type FinishMode = "land" | "pullRequest";
 
+export interface Hook {
+  id: HookId;
+  name: string;
+  projectId?: ProjectId | null;
+  kind: HookKind;
+  events: HookEvent[];
+  command?: string[] | null;
+  key?: KeyLink | null;
+  keyProblem?: string | null;
+  enabled: boolean;
+  pausedReason?: string | null;
+  createdAtMs: number;
+  runs: HookRun[];
+}
+
 export interface HookCard {
   kind: CardPurpose;
   title: string;
 }
+
+export type HookEvent = "task.started" | "card.waiting" | "pull_request.opened" | "check.failed" | "task.finished" | "crewmate.stopped";
 
 export interface HookFailedCheck {
   project: string;
@@ -217,6 +249,10 @@ export interface HookFinishedTask {
   url?: string | null;
 }
 
+export type HookId = string;
+
+export type HookKind = "webhook" | "slack" | "teams" | "script" | "beforeStart";
+
 export type HookMessage =
   | { type: "task.started"; timestamp: string; data: HookTask }
   | { type: "card.waiting"; timestamp: string; data: HookWaitingCard }
@@ -225,6 +261,8 @@ export type HookMessage =
   | { type: "task.finished"; timestamp: string; data: HookFinishedTask }
   | { type: "crewmate.stopped"; timestamp: string; data: HookTask };
 
+export type HookMessageId = string;
+
 export interface HookPullRequest {
   project: string;
   task: string;
@@ -232,7 +270,19 @@ export interface HookPullRequest {
   url: string;
 }
 
-export type HookResult = "landed" | "merged" | "discarded" | "closed" | "cancelled";
+export type HookResult = "landed" | "merged" | "discarded" | "closed" | "cancelled" | "done" | "failed" | "moved";
+
+export interface HookRun {
+  id: HookMessageId;
+  task: string;
+  event: HookEvent;
+  tries: number;
+  succeeded?: boolean | null;
+  detail?: string | null;
+  nextTryAtMs?: number | null;
+  createdAtMs: number;
+  endedAtMs?: number | null;
+}
 
 export interface HookTask {
   project: string;
@@ -281,6 +331,11 @@ export type InboxRecipient =
 export interface KeyBinding {
   command: string;
   keys?: string | null;
+}
+
+export interface KeyLink {
+  service: string;
+  name: string;
 }
 
 export type KeyState = "saved" | "unavailable";
@@ -569,6 +624,11 @@ export interface SetFinishMode {
   finishMode: FinishMode;
 }
 
+export interface SetHookEnabled {
+  hookId: HookId;
+  on: boolean;
+}
+
 export interface SetKeyBindings {
   bindings: KeyBinding[];
   reset: string[];
@@ -725,6 +785,8 @@ export type TaskEventKind =
   | { type: "movedHere"; moved: MovedHere }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "agentSelfApprovalConfigured" }
+  | { type: "startTextAdded"; hook: string }
+  | { type: "startTextMissing"; hook: string; reason: string }
   | { type: "rememberedCommandAllowed"; sessionId: AgentSessionId; command: string }
   | { type: "sessionResumed"; sessionId: AgentSessionId }
   | { type: "assistantSessionStartedFresh" }
