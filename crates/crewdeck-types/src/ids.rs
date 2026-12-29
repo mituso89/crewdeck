@@ -61,5 +61,6 @@ id_type!(ScheduleId);
 id_type!(DirectionId);
 id_type!(ServiceKeyId);
 id_type!(AttachmentId);
+id_type!(HookId);
 id_type!(HookMessageId);
 id_type!(CheckId);

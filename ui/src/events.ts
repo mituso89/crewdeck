@@ -85,6 +85,10 @@ export function eventWords(event: TaskEvent): string {
       return "Crewmate joined";
     case "agentSelfApprovalConfigured":
       return "this project configures the agent to approve some tools by itself";
+    case "startTextAdded":
+      return `Text from ${kind.hook} added`;
+    case "startTextMissing":
+      return `Started without the text from ${kind.hook}: ${kind.reason}`;
     case "rememberedCommandAllowed":
       return `Allowed without a card: ${kind.command}`;
     case "sessionResumed":
@@ -129,6 +133,7 @@ export function eventDot(event: TaskEvent): EventDot {
     (kind.type === "statusReported" && kind.state === "waiting") ||
     kind.type === "cardEmitted" ||
     kind.type === "agentSelfApprovalConfigured" ||
+    kind.type === "startTextMissing" ||
     kind.type === "pullRequestMergeCardPosted" ||
     kind.type === "localMergeCardPosted"
   ) {

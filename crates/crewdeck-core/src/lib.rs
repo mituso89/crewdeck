@@ -1,4 +1,5 @@
 mod checks;
+mod hooks;
 mod merge_change;
 mod moving;
 mod secrets;
@@ -26,6 +27,7 @@ use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 pub use crewdeck_forge::Forge;
+pub use crewdeck_hooks::HookDriver;
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
 use crewdeck_mcp::McpServer;
@@ -36,6 +38,7 @@ use crewdeck_types::{
     Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
     SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
 };
+pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
 pub use secrets::{

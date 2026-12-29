@@ -457,6 +457,39 @@ An empty list prints `No service keys.`.
 `add` prints `added` and the same text as `list`, and `delete` prints `deleted service key <key-id>`.
 All three require a running `crewdeck-cli run` process, because only the core knows the keys that are only in memory.
 
+### `hook`
+
+```sh
+crewdeck-cli --data-dir ./data hook add --kind teams --name "Team channel" --event card.waiting < address.txt
+crewdeck-cli --data-dir ./data --project ./repo hook add --kind script --name tell --event task.finished -- /opt/hooks/tell.sh --short
+crewdeck-cli --data-dir ./data hook add --kind before-start --name ticket -- /opt/hooks/ticket.sh
+crewdeck-cli --data-dir ./data hook list
+crewdeck-cli --data-dir ./data hook list --json
+crewdeck-cli --data-dir ./data hook off <HOOK_ID>
+crewdeck-cli --data-dir ./data hook on <HOOK_ID>
+crewdeck-cli --data-dir ./data hook delete <HOOK_ID>
+```
+
+`hook` manages the hooks described in [Hooks](hooks.md).
+`--kind` is `webhook`, `slack`, `teams`, `script` or `before-start`.
+Repeat `--event` for more than one event; a `before-start` hook takes none.
+Without `--project`, the hook is for all projects.
+
+For `webhook`, `slack` and `teams`, `add` reads the address from standard input, in the same way as `service-key add` reads a key.
+For `script` and `before-start`, the program and its arguments follow after `--`.
+`add` prints `added hook <hook-id>`, and for `webhook` a second line with the signing key, which is never shown again.
+`on` prints `turned on hook <hook-id>`, `off` prints `turned off hook <hook-id>`, and `delete` prints `deleted hook <hook-id>`.
+
+`list` prints one line per hook, with indented lines for its events, its program, a problem with its address and its last run:
+
+```text
+<hook-id>  <kind>  <name>  <project>  <on, off or paused: reason>
+```
+
+An empty list prints `No hooks.`.
+`--json` prints a JSON array of `Hook` values.
+All of them require a running `crewdeck-cli run` process.
+
 ## Process model
 
 One core owns one data folder at a time, and only that core writes to the database.
@@ -471,12 +504,12 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `service-key`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `service-key`, `hook`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
-`service-key` waits up to 60 seconds, because a key store can be slow, and so do `check add`, `time`, and `delete`.
+`service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and so do `check add`, `time`, and `delete`.
 `check clean` waits up to 10 minutes, because a check folder can be large.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.

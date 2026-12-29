@@ -6,6 +6,9 @@ use crate::{
     TaskState,
 };
 
+pub const PULL_REQUEST_CLOSED_REASON: &str = "the pull request was closed";
+pub const PULL_REQUEST_MERGED_REASON: &str = "the pull request was merged";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum LocalMergeAction {
@@ -216,6 +219,13 @@ pub enum TaskEventKind {
         session_id: AgentSessionId,
     },
     AgentSelfApprovalConfigured,
+    StartTextAdded {
+        hook: String,
+    },
+    StartTextMissing {
+        hook: String,
+        reason: String,
+    },
     RememberedCommandAllowed {
         session_id: AgentSessionId,
         command: String,

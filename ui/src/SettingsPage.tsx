@@ -8,6 +8,7 @@ import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { UpdatesRow } from "./SettingsUpdates";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
+import { AddHookRow, HookRow, HooksSection } from "./SettingsHooks";
 import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
 import { SharedCardRow } from "./SettingsSharedCards";
 import { checkAgents, errorText } from "./ipc";
@@ -28,7 +29,9 @@ import {
   statusForAgent,
   type SettingsSection,
 } from "./settingsState";
+import { hookRowSpecs } from "./hooksState";
 import { useDirections } from "./useDirections";
+import { useHooks } from "./useHooks";
 import { useServiceKeys } from "./useServiceKeys";
 import { useSettingsActions } from "./useSettingsActions";
 
@@ -44,6 +47,8 @@ function sectionTitle(name: SettingsSection): string {
       return "Directions";
     case "agents":
       return "Agents";
+    case "hooks":
+      return "Hooks";
     case "serviceKeys":
       return "Service keys";
   }
@@ -64,6 +69,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
   const { clicked } = useShortcuts();
 
   const directions = useDirections();
+  const hooks = useHooks();
   const serviceKeys = useServiceKeys();
   const {
     view,
@@ -163,9 +169,10 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
         assistantAgent: view?.assistantAgent ?? null,
       }),
       ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
+      ...hookRowSpecs(hooks.list ?? [], view?.projects ?? []),
       ...serviceKeyRowSpecs(serviceKeys.list ?? []),
     ],
-    [view, statuses, checking, directions.list, serviceKeys.list],
+    [view, statuses, checking, directions.list, hooks.list, serviceKeys.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -287,6 +294,13 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
       return direction ? (
         <DirectionRow key={id} direction={direction} projects={view.projects} actions={directions} />
       ) : null;
+    }
+    if (id === "add-hook") {
+      return <AddHookRow key={id} projects={view.projects} actions={hooks} />;
+    }
+    if (id.startsWith("hook-")) {
+      const hook = hooks.list?.find((candidate) => `hook-${candidate.id}` === id);
+      return hook ? <HookRow key={id} hook={hook} projects={view.projects} actions={hooks} /> : null;
     }
     if (id === "add-service-key") {
       return <AddServiceKeyRow key={id} actions={serviceKeys} />;
@@ -423,6 +437,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
+              {section === "hooks" && <HooksSection projects={view.projects} actions={hooks} />}
               {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}
             </div>
           )}

@@ -444,7 +444,7 @@ They stay in crewdeck's data folder and come back if you add the same repository
 
 Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for GitLab or Azure DevOps.
 crewdeck uses a saved key itself and never gives one to the assistant or a crewmate.
-No part of this version uses these keys yet.
+The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
 
@@ -456,8 +456,11 @@ Work cannot land until they pass.
 
 ## Hooks
 
-[Hooks: message formats and signing](hooks.md) describes the messages that crewdeck will send to your own system, Slack or Teams.
-No part of this version sends them yet.
+A hook tells your own tools what happens in crewdeck, for example in a Teams channel when a card needs you.
+It can also run a script of yours, or fetch the text of a ticket for the crewmate when a task starts.
+Add one in Settings > Hooks.
+
+[Hooks](hooks.md) explains the kinds of hook, what a message holds, how it is signed, and when a hook is paused.
 
 ## Schedules
 
@@ -1846,7 +1849,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
 - Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.
-- [Service keys](#service-keys) can be saved, but no part of crewdeck uses them yet.
+- An access token that you save in [Service keys](#service-keys) is not used by any part of crewdeck yet; only the addresses and signing keys of hooks are.
+- Hooks have their own list of [known limits](hooks.md#known-limits).
 - A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
@@ -1886,7 +1890,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules and required checks.
+It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules, required checks, service keys and hooks.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

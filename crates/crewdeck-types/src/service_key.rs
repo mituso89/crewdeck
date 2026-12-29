@@ -55,7 +55,8 @@ pub struct ReplaceServiceKey {
     pub value: SecretText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct KeyLink {
     pub service: String,
     pub name: String,

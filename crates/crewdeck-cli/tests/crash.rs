@@ -2438,7 +2438,7 @@ fn waiting_git(fixture: &CrashFixture) -> (std::path::PathBuf, std::path::PathBu
     let tools = fixture.dir.path().join("tools");
     std::fs::create_dir(&tools).expect("tools folder");
     let script = format!(
-        "#!/bin/sh\ncase \"$GIT_COMMON_DIR\" in\n*git-settings*) [ ! -e '{0}' ] || echo $$ > '{1}'; while [ -e '{0}' ]; do sleep 0.05; done ;;\nesac\nexec '{2}' \"$@\"\n",
+        "#!/bin/sh\ncase \"$GIT_COMMON_DIR\" in\n*git-settings*) if [ -e '{0}' ]; then echo $$ > '{1}'; while [ -e '{0}' ]; do sleep 0.05; done; fi ;;\nesac\nexec '{2}' \"$@\"\n",
         wait.display(),
         started.display(),
         real.display()

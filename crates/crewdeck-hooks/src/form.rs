@@ -47,7 +47,7 @@ impl<'a> Summary<'a> {
             }
             HookMessage::CheckFailed { data, .. } => Self::new(
                 &data.task,
-                "failed a required check",
+                "reports that a check failed",
                 Some(format!("Check: {}", data.check)),
                 data.url.as_deref(),
             ),

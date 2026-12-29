@@ -22,7 +22,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use moving::NewMovedTask;
 
 use crate::queries::CardOrigin;
-use crate::{AssistantAction, Error, MessageContent, Result, WaitingCard, attachments, queries};
+use crate::{
+    AssistantAction, Error, MessageContent, Result, StartText, WaitingCard, attachments, hooks,
+    queries,
+};
 
 const QUEUE_DEPTH: usize = 256;
 const PERMISSION_ALLOW: &str = "allow";
@@ -51,6 +54,11 @@ struct CardContent {
     title: String,
     body_html: String,
     shape: CardShape,
+}
+
+struct Opening {
+    content: MessageContent,
+    start_texts: Vec<StartText>,
 }
 
 pub struct LocalMergeDetails {
@@ -306,6 +314,7 @@ impl Writer {
                 [project_id.to_string()],
             )?;
             checks::forget_project(tx, project_id)?;
+            hooks::delete_of_project(tx, project_id)?;
             Ok(())
         })
         .await
@@ -1614,7 +1623,7 @@ impl Writer {
         new: NewAgentSession,
         opening_prompt: impl Into<MessageContent>,
     ) -> Result<AgentSession> {
-        self.record_session_with_action(new, opening_prompt, None)
+        self.record_session_with_action(new, opening_prompt, Vec::new(), None)
             .await
     }
 
@@ -1622,11 +1631,16 @@ impl Writer {
         &self,
         new: NewAgentSession,
         opening_prompt: impl Into<MessageContent>,
+        start_texts: Vec<StartText>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<AgentSession> {
-        let opening_prompt = opening_prompt.into();
-        check_required("opening prompt", &opening_prompt.text)?;
-        self.record_session_inner(new, Some(opening_prompt), None, assistant_action)
+        let content = opening_prompt.into();
+        check_required("opening prompt", &content.text)?;
+        let opening = Opening {
+            content,
+            start_texts,
+        };
+        self.record_session_inner(new, Some(opening), None, assistant_action)
             .await
     }
 
@@ -1656,7 +1670,7 @@ impl Writer {
     async fn record_session_inner(
         &self,
         new: NewAgentSession,
-        opening_prompt: Option<MessageContent>,
+        opening: Option<Opening>,
         review_request: Option<ReviewRequest>,
         assistant_action: Option<AssistantAction>,
     ) -> Result<AgentSession> {
@@ -1685,7 +1699,7 @@ impl Writer {
             ));
         }
         let inbox_version = self.inbox_version.clone();
-        let posts_opening_prompt = opening_prompt.is_some();
+        let posts_opening_prompt = opening.is_some();
         self.write_with_hook(move |tx, now| {
             let task = queries::require_task(tx, new.task_id)?;
             if matches!(
@@ -1783,8 +1797,8 @@ impl Writer {
                     now,
                 )?;
             }
-            if let Some(opening_prompt) = opening_prompt {
-                insert_crew_message_in_tx(tx, &session, opening_prompt, now)?;
+            if let Some(opening) = opening {
+                insert_opening_in_tx(tx, &session, opening, now)?;
             }
             insert_assistant_action_in_tx(tx, assistant_action.as_ref(), session.task_id, now)?;
             Ok(session)
@@ -3623,14 +3637,56 @@ fn failure_task_title(text: &str, attached: &[Attachment]) -> String {
     title
 }
 
+fn insert_opening_in_tx(
+    tx: &Transaction<'_>,
+    session: &AgentSession,
+    opening: Opening,
+    now: i64,
+) -> Result<()> {
+    let mut files = Vec::new();
+    let mut room =
+        attachments::room_for_start_texts(tx, session.task_id, &opening.content.attachments)?;
+    for StartText { hook, text } in opening.start_texts {
+        let kind = match text {
+            Ok(file) if file.content.len() > room => TaskEventKind::StartTextMissing {
+                hook,
+                reason: "its text did not fit next to the other files".to_owned(),
+            },
+            Ok(file) => {
+                room -= file.content.len();
+                files.push(file);
+                TaskEventKind::StartTextAdded { hook }
+            }
+            Err(reason) => TaskEventKind::StartTextMissing { hook, reason },
+        };
+        queries::append_event(tx, session.task_id, now, kind)?;
+    }
+    let files = attachments::check_task_files(files)?;
+    let added = attachments::describe(&files)?;
+    let message = insert_crew_message_with_in_tx(tx, session, opening.content, &added, now)?;
+    attachments::insert_files(tx, message.id, &added, &files, now)?;
+    attachments::link_to_task(tx, session.task_id, &added)
+}
+
 fn insert_crew_message_in_tx(
     tx: &Transaction<'_>,
     session: &AgentSession,
     content: MessageContent,
     now: i64,
 ) -> Result<InboxMessage> {
-    let attached = attachments::resolve(tx, &content.attachments)?;
+    insert_crew_message_with_in_tx(tx, session, content, &[], now)
+}
+
+fn insert_crew_message_with_in_tx(
+    tx: &Transaction<'_>,
+    session: &AgentSession,
+    content: MessageContent,
+    added: &[Attachment],
+    now: i64,
+) -> Result<InboxMessage> {
+    let mut attached = attachments::resolve(tx, &content.attachments)?;
     attachments::add_to_task(tx, session.task_id, &attached)?;
+    attached.extend_from_slice(added);
     queries::insert_inbox_message(
         tx,
         &InboxRecipient::CrewSession {

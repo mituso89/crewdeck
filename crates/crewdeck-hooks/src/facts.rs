@@ -21,13 +21,10 @@ impl Subject {
     pub fn new(
         project: &Project,
         task: &Task,
-        task_folder: Option<&str>,
+        mut private_folders: Vec<String>,
         at_ms: i64,
     ) -> Result<Self> {
-        let private_folders = std::iter::once(project.repo_path.as_str())
-            .chain(task_folder)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        private_folders.push(project.repo_path.clone());
         Ok(Self {
             timestamp: Timestamp::from_millisecond(at_ms)?
                 .strftime(TIME_FORMAT)
@@ -73,12 +70,17 @@ impl Subject {
         })
     }
 
-    pub fn check_failed(self, check: &str, url: Option<&str>) -> Result<HookMessage> {
+    pub fn check_failed(self, checks: &[&str], url: Option<&str>) -> Result<HookMessage> {
+        let names = checks
+            .iter()
+            .map(|check| short_public_line(check, &self.private_folders))
+            .collect::<Vec<_>>()
+            .join(", ");
         Ok(HookMessage::CheckFailed {
             timestamp: self.timestamp,
             data: HookFailedCheck {
                 task: self.task,
-                check: short_public_line(check, &self.private_folders),
+                check: short_public_line(&names, &self.private_folders),
                 url: optional_web_link(url)?,
             },
         })

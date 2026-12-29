@@ -328,6 +328,29 @@ fn check_room(conn: &Connection, task_id: TaskId, attachments: &[Attachment]) ->
     Ok(())
 }
 
+pub(crate) fn room_for_start_texts(
+    conn: &Connection,
+    task_id: TaskId,
+    chosen: &[AttachmentId],
+) -> Result<usize> {
+    let chosen = resolve(conn, chosen)?;
+    let own = of_task(conn, task_id)?;
+    let size = |attachment: &Attachment| usize::try_from(attachment.size_bytes).unwrap_or_default();
+    let texts = chosen
+        .iter()
+        .filter(|attachment| !attachment.media_type.is_picture())
+        .map(size)
+        .sum::<usize>();
+    let added = chosen
+        .iter()
+        .filter(|attachment| !own.contains(attachment))
+        .map(size)
+        .sum::<usize>();
+    let in_message = MESSAGE_TEXT_MAX_BYTES.saturating_sub(texts);
+    let in_task = TASK_MAX_BYTES.saturating_sub(kept_size(conn, task_id)? + added);
+    Ok(in_message.min(in_task))
+}
+
 pub(crate) fn add_to_task(
     conn: &Connection,
     task_id: TaskId,
@@ -365,7 +388,7 @@ pub(crate) fn remove_old_content(conn: &Connection, now: i64) -> Result<()> {
     Ok(())
 }
 
-fn describe(files: &[CheckedFile]) -> Result<Vec<Attachment>> {
+pub(crate) fn describe(files: &[CheckedFile]) -> Result<Vec<Attachment>> {
     files
         .iter()
         .map(|file| {
@@ -380,7 +403,7 @@ fn describe(files: &[CheckedFile]) -> Result<Vec<Attachment>> {
         .collect()
 }
 
-fn insert_files(
+pub(crate) fn insert_files(
     conn: &Connection,
     message_id: InboxMessageId,
     attachments: &[Attachment],
@@ -406,7 +429,9 @@ fn insert_files(
     Ok(())
 }
 
-pub(crate) fn check_moved(files: Vec<AttachmentFile>) -> Result<Vec<CheckedFile>, AttachmentError> {
+pub(crate) fn check_task_files(
+    files: Vec<AttachmentFile>,
+) -> Result<Vec<CheckedFile>, AttachmentError> {
     let files = files
         .into_iter()
         .map(check)

@@ -2,7 +2,7 @@ import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLev
 
 import { dateTime } from "./record";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "serviceKeys";
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "hooks" | "serviceKeys";
 
 export interface SettingRowSpec {
   id: string;
@@ -23,6 +23,7 @@ export const settingsSections: SettingsSection[] = [
   "projects",
   "directions",
   "agents",
+  "hooks",
   "serviceKeys",
 ];
 
@@ -179,7 +180,7 @@ export function directionRowSpecs(directions: Direction[], projects: Project[]):
 }
 
 export const serviceKeysIntro =
-  "Keys for services that crewdeck will connect to for you. crewdeck keeps them in this computer's own key store and uses them itself: no agent, card, log or task record gets one, and a saved key is never shown again. Nothing in this version uses these keys yet.";
+  "Keys for services that crewdeck will connect to for you. crewdeck keeps them in this computer's own key store and uses them itself: no agent, card, log or task record gets one, and a saved key is never shown again. The addresses and signing keys of your hooks are kept here too.";
 
 export const addServiceKeyCopy: RowCopy = {
   title: "Add a key",

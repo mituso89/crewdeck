@@ -43,6 +43,8 @@ pub enum Error {
     Attachment(#[from] crate::AttachmentError),
     #[error(transparent)]
     Share(#[from] crate::ShareError),
+    #[error(transparent)]
+    Hook(#[from] crate::HookError),
     #[error("already exists: {0}")]
     AlreadyExists(String),
     #[error("corrupt row: {0}")]

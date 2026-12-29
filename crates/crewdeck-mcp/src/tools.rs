@@ -217,6 +217,7 @@ fn internal_kind(err: &crewdeck_store::Error) -> &'static str {
         StoreError::Corrupt(_) => "corrupt",
         StoreError::Spawn(_) => "spawn",
         StoreError::Share(_) => "share refused",
+        StoreError::Hook(_) => "hook refused",
         StoreError::Closed => "closed",
     }
 }

@@ -1540,6 +1540,34 @@ async fn an_unreadable_pull_request_shows_the_reason_and_the_address() {
 }
 
 #[tokio::test]
+async fn a_failed_check_of_an_older_commit_is_not_shown_for_a_new_commit_that_cannot_be_read() {
+    let fixture = Fixture::new();
+    let (task, worktree, head) = fixture.task_with_worktree().await;
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    fixture.set_fake_checks(vec![check_run("test", "COMPLETED", Some("FAILURE"))]);
+    let old = fixture.card(task.id).await;
+    assert!(old.body_html.contains("test: failed"), "{}", old.body_html);
+    write_file(&worktree.path, "more.txt", "more\n");
+    git(&worktree.path, &argv!["add", "more.txt"]);
+    git(&worktree.path, &argv!["commit", "-q", "-m", "more"]);
+    let next = git(&worktree.path, &argv!["rev-parse", "HEAD"]);
+    fixture.forge.open_pr(task.id, &next).await.unwrap();
+    fixture.set(
+        "fail",
+        json!({ "pr view": "error connecting to api.github.com" }),
+    );
+
+    let fresh = fixture.card(task.id).await;
+
+    assert!(fresh.body_html.contains(&next), "{}", fresh.body_html);
+    assert!(
+        !fresh.body_html.contains("test: failed"),
+        "{}",
+        fresh.body_html
+    );
+}
+
+#[tokio::test]
 async fn a_deleted_remote_branch_does_not_lose_the_pull_request() {
     let fixture = Fixture::new();
     let (task, _, pr) = fixture.open_pr().await;

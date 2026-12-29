@@ -22,19 +22,24 @@ pub struct Project {
     pub created_at_ms: i64,
 }
 
+#[must_use]
+pub fn project_key(name: &str) -> String {
+    let words = name.split_whitespace().take(2).collect::<Vec<_>>();
+    match words[..] {
+        [] => "??".to_owned(),
+        [word] => word.chars().take(2).collect::<String>().to_uppercase(),
+        _ => words
+            .iter()
+            .filter_map(|word| word.chars().next())
+            .collect::<String>()
+            .to_uppercase(),
+    }
+}
+
 impl Project {
     #[must_use]
     pub fn key(&self) -> String {
-        let words = self.name.split_whitespace().take(2).collect::<Vec<_>>();
-        match words[..] {
-            [] => "??".to_owned(),
-            [word] => word.chars().take(2).collect::<String>().to_uppercase(),
-            _ => words
-                .iter()
-                .filter_map(|word| word.chars().next())
-                .collect::<String>()
-                .to_uppercase(),
-        }
+        project_key(&self.name)
     }
 
     #[must_use]

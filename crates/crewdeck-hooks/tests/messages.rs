@@ -58,7 +58,13 @@ fn card(purpose: CardPurpose, title: &str) -> Card {
 }
 
 fn subject(title: &str) -> Subject {
-    Subject::new(&project("free qr"), &task(title), Some(TASK_FOLDER), AT_MS).unwrap()
+    Subject::new(
+        &project("free qr"),
+        &task(title),
+        vec![TASK_FOLDER.to_owned()],
+        AT_MS,
+    )
+    .unwrap()
 }
 
 fn all_messages(title: &str) -> [HookMessage; 6] {
@@ -72,7 +78,7 @@ fn all_messages(title: &str) -> [HookMessage; 6] {
             .unwrap(),
         subject(title).pull_request_opened(PULL_REQUEST).unwrap(),
         subject(title)
-            .check_failed("cargo test --locked", None)
+            .check_failed(&["cargo test --locked"], None)
             .unwrap(),
         subject(title)
             .task_finished(HookResult::Merged, Some(PULL_REQUEST))
@@ -234,7 +240,7 @@ fn private_words_are_removed_from_every_text() {
         Subject::new(
             &project(&format!("free {TOKEN}")),
             &task(&format!("Use {TOKEN}\n now")),
-            None,
+            Vec::new(),
             AT_MS,
         )
         .unwrap()
@@ -246,7 +252,7 @@ fn private_words_are_removed_from_every_text() {
         )
         .unwrap();
     let failed = subject()
-        .check_failed(&format!("deploy --token={TOKEN}"), None)
+        .check_failed(&[&format!("deploy --token={TOKEN}")], None)
         .unwrap();
 
     let waiting = &body(MessageForm::Json, &waiting)["data"];
@@ -266,7 +272,7 @@ fn the_project_and_task_folders_are_removed_from_every_text() {
             Subject::new(
                 &project(&format!("free {folder}")),
                 &task(&format!("Fix the build in {folder}/src now")),
-                Some(TASK_FOLDER),
+                vec![TASK_FOLDER.to_owned()],
                 AT_MS,
             )
             .unwrap()
@@ -278,7 +284,7 @@ fn the_project_and_task_folders_are_removed_from_every_text() {
             )
             .unwrap();
         let failed = subject()
-            .check_failed(&format!("make -C {folder} test"), None)
+            .check_failed(&[&format!("make -C {folder} test")], None)
             .unwrap();
 
         assert_eq!(
@@ -311,7 +317,7 @@ fn an_empty_optional_link_is_left_out() {
                 .card_waiting(&card(CardPurpose::Note, "Done"), Some(empty))
                 .unwrap(),
             subject("Add dark mode")
-                .check_failed("cargo test", Some(empty))
+                .check_failed(&["cargo test"], Some(empty))
                 .unwrap(),
             subject("Add dark mode")
                 .task_finished(HookResult::Landed, Some(empty))
@@ -352,7 +358,7 @@ fn a_link_that_is_not_a_web_address_is_refused() {
         Err(Error::LinkScheme(scheme)) if scheme == "file"
     ));
     assert!(matches!(
-        subject("Add dark mode").check_failed("cargo test", Some("file:///srv/report")),
+        subject("Add dark mode").check_failed(&["cargo test"], Some("file:///srv/report")),
         Err(Error::LinkScheme(scheme)) if scheme == "file"
     ));
     assert!(matches!(
@@ -364,7 +370,12 @@ fn a_link_that_is_not_a_web_address_is_refused() {
 #[test]
 fn a_time_outside_the_calendar_is_refused() {
     assert!(matches!(
-        Subject::new(&project("free qr"), &task("Add dark mode"), None, i64::MAX),
+        Subject::new(
+            &project("free qr"),
+            &task("Add dark mode"),
+            Vec::new(),
+            i64::MAX
+        ),
         Err(Error::Time(_))
     ));
 }
@@ -376,7 +387,7 @@ fn slack_gets_one_text_with_the_same_facts() {
         "FQ-12 started\nAdd dark mode\nProject: free qr",
         "FQ-12 needs a merge decision\nAdd dark mode\nProject: free qr\nCard: Merge \"Add dark mode\"?\nhttps://github.com/acme/free-qr/pull/8",
         "FQ-12 opened a pull request\nAdd dark mode\nProject: free qr\nhttps://github.com/acme/free-qr/pull/8",
-        "FQ-12 failed a required check\nAdd dark mode\nProject: free qr\nCheck: cargo test --locked",
+        "FQ-12 reports that a check failed\nAdd dark mode\nProject: free qr\nCheck: cargo test --locked",
         "FQ-12 was merged\nAdd dark mode\nProject: free qr\nhttps://github.com/acme/free-qr/pull/8",
         "FQ-12 has a crewmate that stopped\nAdd dark mode\nProject: free qr",
     ]

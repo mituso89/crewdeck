@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 crewdeck-acp.workspace = true
 crewdeck-git.workspace = true
+crewdeck-hooks.workspace = true
 crewdeck-inbox.workspace = true
 crewdeck-mcp.workspace = true
 crewdeck-store.workspace = true

@@ -15,7 +15,7 @@ use crate::{
 const PROJECT_COLUMNS: &str = "id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms, claude_builder_model, share_cards";
 const TASK_COLUMNS: &str =
     "id, project_id, title, brief, state, number, created_at_ms, updated_at_ms";
-const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
+pub(crate) const EVENT_COLUMNS: &str = "seq, task_id, at_ms, body";
 const CARD_COLUMNS: &str = "cards.id, cards.task_id, cards.title, cards.body_html, cards.kind, cards.options, cards.answer, cards.expired_at_ms, cards.created_at_ms, cards.resolved_at_ms, cards.purpose, cards.remember_command,
      (SELECT json_group_array(task_id) FROM (
          SELECT member.task_id FROM merge_batch_tasks AS member
@@ -54,7 +54,10 @@ where
     .transpose()
 }
 
-fn json<T: serde::de::DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+pub(crate) fn json<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
     let text: String = row.get(index)?;
     serde_json::from_str(&text).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
@@ -128,7 +131,7 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
-fn event_row(row: &Row<'_>) -> rusqlite::Result<TaskEvent> {
+pub(crate) fn event_row(row: &Row<'_>) -> rusqlite::Result<TaskEvent> {
     Ok(TaskEvent {
         seq: row.get(0)?,
         task_id: parse_optional(row, 1)?,

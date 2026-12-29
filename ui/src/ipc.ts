@@ -3,9 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 
 import type {
   AddDirection,
+  AddHook,
   AddProject,
   AddProjectCheck,
   AddServiceKey,
+  AddedHook,
   AgentKind,
   AgentStatusView,
   AllowAndRemember,
@@ -19,6 +21,7 @@ import type {
   Conversation,
   CreateSchedule,
   Direction,
+  Hook,
   InboxMessage,
   KeyboardView,
   MergeFileDiff,
@@ -39,6 +42,7 @@ import type {
   SetAppSwitch,
   SetCheckMinutes,
   SetFinishMode,
+  SetHookEnabled,
   SetAssistantAgent,
   SetKeyBindings,
   SetProjectAgent,
@@ -232,6 +236,22 @@ export function updateDirection(input: UpdateDirection): Promise<Direction[]> {
 
 export function deleteDirection(directionId: string): Promise<Direction[]> {
   return invoke<Direction[]>("delete_direction", { directionId });
+}
+
+export function hooks(): Promise<Hook[]> {
+  return invoke<Hook[]>("hooks");
+}
+
+export function addHook(input: AddHook): Promise<AddedHook> {
+  return invoke<AddedHook>("add_hook", { input });
+}
+
+export function setHookEnabled(input: SetHookEnabled): Promise<Hook[]> {
+  return invoke<Hook[]>("set_hook_enabled", { input });
+}
+
+export function deleteHook(hookId: string): Promise<Hook[]> {
+  return invoke<Hook[]>("delete_hook", { hookId });
 }
 
 export function serviceKeys(): Promise<ServiceKey[]> {
