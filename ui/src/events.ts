@@ -100,11 +100,14 @@ export function eventWords(event: TaskEvent): string {
     case "reviewed":
       return `${event.combinedReview ? "Combined review" : "Reviewed"}: ${kind.review.verdict === "looksGood" ? "looks good" : "needs changes"}`;
     case "checksStarted":
-      return kind.commands.length === 1 ? "Required check started" : `${kind.commands.length} required checks started`;
+      if (kind.commands.length === 1) {
+        return `${event.combinedReview ? "Combined" : "Required"} check started`;
+      }
+      return `${kind.commands.length} ${event.combinedReview ? "combined" : "required"} checks started`;
     case "checksEnded":
-      return kind.failed.length === 0 ? "Required checks passed" : `Required check failed: ${kind.failed.join(", ")}`;
+      return `${event.combinedReview ? "Combined" : "Required"} ${kind.failed.length === 0 ? "checks passed" : `check failed: ${kind.failed.join(", ")}`}`;
     case "checksStopped":
-      return "Required checks stopped";
+      return `${event.combinedReview ? "Combined" : "Required"} checks stopped`;
     case "sessionStateChanged":
       switch (kind.to) {
         case "active":

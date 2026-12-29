@@ -58,6 +58,8 @@ A check fails when the program ends with an exit code other than 0, when its tim
 You get a card that lists every check with its result and how long it took, and the last lines of output of the failed ones.
 The assistant gets the same output and asks the crewmate to fix the work, so you can simply wait.
 New work is checked again by itself.
+An older card of the task that still offered `Land` is withdrawn as soon as the checks of the finished work start or fail.
+If the crewmate makes a new commit while the checks run, crewdeck checks the new commit next.
 
 The card has two buttons:
 

@@ -466,7 +466,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 ),
                 Some(ChecksNews::Passed | ChecksNews::Handled | ChecksNews::RunningAgain)
                 | None => format!(
-                    "The required checks of the project do not hold back this task's commit {head} any more.\n{task}\nNext step: call settle_task with outcome done again; it goes on with the review or offers the work."
+                    "The required checks of the project do not hold back this task any more.\n{task}\nNext step: call settle_task with outcome done again; it goes on with the review or offers the work."
                 ),
             }
         }

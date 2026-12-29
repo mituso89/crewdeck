@@ -1022,26 +1022,26 @@ where
 
     pub(crate) async fn checks_ended(&self, task_id: TaskId, head: String) -> ChecksNews {
         let ended = async {
-            let of_batch = {
-                let head = head.clone();
-                read_store(&self.store, move |reader| {
-                    reader.merge_batch_led_by(task_id, &head)
-                })
-                .await?
-            };
+            let of_batch = read_store(&self.store, move |reader| {
+                reader.merge_batch_led_by(task_id, &head)
+            })
+            .await?;
             if of_batch.is_some() {
                 self.offer_batches(task_id).await;
                 return Ok(ChecksNews::Handled);
             }
             let local = self.local();
-            let outcome = on_heap(|| local.checks_ended(task_id, &head)).await?;
+            let outcome = on_heap(|| local.checks_ended(task_id)).await?;
+            self.offer_batches(task_id).await;
             let state = local.state(task_id).await?;
             let on_card = has_pull_request(&state.events)
                 && !is_finished(state.task.state)
                 && on_heap(|| self.pull_requests.show_checks(task_id)).await?;
             Ok::<_, AssistantToolError>(match outcome {
                 None | Some(ChecksOutcome::Waiting { .. }) => ChecksNews::Handled,
-                Some(ChecksOutcome::Pass(_)) if on_card && pushed(&state.events, &head) => {
+                Some(ChecksOutcome::Pass(passed))
+                    if on_card && pushed(&state.events, passed.head()) =>
+                {
                     ChecksNews::Handled
                 }
                 Some(ChecksOutcome::Pass(_)) => ChecksNews::Passed,

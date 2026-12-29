@@ -9,7 +9,7 @@ use crewdeck_types::{
 
 use super::{
     DISCARD_OPTION, LocalFinish, LocalMergeCard, LocalState, SHORT_HEAD_CHARS,
-    answered_without_outcome, is_open_decision, local_merge_cards, map_git_error,
+    answered_without_outcome, is_open_decision, local_merge_cards, map_git_error, offers_land,
 };
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::pull_request::{has_pull_request, uses_pull_request};
@@ -30,6 +30,10 @@ pub(crate) struct PassedChecks {
 }
 
 impl PassedChecks {
+    pub(crate) fn head(&self) -> &str {
+        &self.head
+    }
+
     pub(crate) fn on(&self, head: &str) -> RequiredChecks {
         if self.head == head {
             self.checks.clone()
@@ -61,7 +65,9 @@ where
 {
     async fn checked(&self, task_id: TaskId) -> Result<Option<Checked>, AssistantToolError> {
         let state = self.state(task_id).await?;
-        if !self.has_required_checks(&state).await? && !shows_failed_checks(&state) {
+        if is_decided(&state)
+            || !(self.has_required_checks(&state).await? || shows_failed_checks(&state))
+        {
             return Ok(None);
         }
         self.work_to_check(state).await
@@ -71,9 +77,6 @@ where
         &self,
         state: LocalState,
     ) -> Result<Option<Checked>, AssistantToolError> {
-        if is_finished(state.task.state) || answered_without_outcome(&state).is_some() {
-            return Ok(None);
-        }
         let git = self.git(&state.project);
         let worktree = match git.open_worktree(state.task.id).await {
             Ok(worktree) => worktree,
@@ -144,15 +147,15 @@ where
     pub(crate) async fn checks_ended(
         &self,
         task_id: TaskId,
-        head: &str,
     ) -> Result<Option<ChecksOutcome>, AssistantToolError> {
         let state = self.state(task_id).await?;
-        match self.work_to_check(state).await? {
-            Some(checked) if checked.inspection.head == head => {
-                self.look_at_checks(&checked, false, None).await.map(Some)
-            }
-            _ => Ok(None),
+        if is_decided(&state) {
+            return Ok(None);
         }
+        Ok(Some(match self.work_to_check(state).await? {
+            Some(checked) => self.look_at_checks(&checked, false, None).await?,
+            None => ChecksOutcome::Pass(PassedChecks::default()),
+        }))
     }
 
     pub(crate) async fn check_again(
@@ -203,11 +206,10 @@ where
     ) -> Result<ChecksOutcome, AssistantToolError> {
         let inspection = &checked.inspection;
         if checked.needs_rebase {
-            self.withdraw_failed_cards(
-                checked,
-                |_, _| false,
-                "the task branch needs a rebase before it can land",
-            )
+            self.withdraw_cards(checked, |card, _| {
+                card.offers(CHECK_AGAIN_OPTION)
+                    .then_some("the task branch needs a rebase before it can land")
+            })
             .await?;
             return Ok(ChecksOutcome::Pass(PassedChecks::default()));
         }
@@ -220,11 +222,10 @@ where
             .map_err(map_store_error)?;
         match checks.standing() {
             CheckStanding::Passed => {
-                self.withdraw_failed_cards(
-                    checked,
-                    |_, _| false,
-                    "the required checks do not hold this work back any more",
-                )
+                self.withdraw_cards(checked, |card, _| {
+                    card.offers(CHECK_AGAIN_OPTION)
+                        .then_some("the required checks do not hold this work back any more")
+                })
                 .await?;
                 Ok(ChecksOutcome::Pass(PassedChecks {
                     head: inspection.head.clone(),
@@ -232,11 +233,14 @@ where
                 }))
             }
             CheckStanding::Missing | CheckStanding::Waiting => {
-                self.withdraw_failed_cards(
-                    checked,
-                    |_, record| record.head == inspection.head,
-                    "the task branch moved after this card was posted",
-                )
+                self.withdraw_cards(checked, |card, record| {
+                    if record.head == inspection.head {
+                        offers_land(card)
+                            .then_some("the required checks have not passed for this commit yet")
+                    } else {
+                        Some("the task branch moved after this card was posted")
+                    }
+                })
                 .await?;
                 Ok(ChecksOutcome::Waiting {
                     started,
@@ -270,11 +274,10 @@ where
         } = checked;
         let body = failed_card_body(&checked.change, &failed.checks);
         let shown = self
-            .withdraw_failed_cards(
-                checked,
-                |card, record| record.is_for(inspection) && card.body_html == body,
-                "crewdeck looked at the required checks again",
-            )
+            .withdraw_cards(checked, |card, record| {
+                (!record.is_for(inspection) || card.body_html != body)
+                    .then_some("crewdeck looked at the required checks again")
+            })
             .await?;
         failed.posted = shown.is_none();
         failed.card = match shown {
@@ -301,26 +304,25 @@ where
         Ok(())
     }
 
-    async fn withdraw_failed_cards(
+    async fn withdraw_cards(
         &self,
         checked: &Checked,
-        stays: impl Fn(&Card, &LocalMergeCard) -> bool,
-        reason: &str,
+        reason_to_withdraw: impl Fn(&Card, &LocalMergeCard) -> Option<&'static str>,
     ) -> Result<Option<Card>, AssistantToolError> {
         let Checked { state, git, .. } = checked;
         let mut kept = None;
         for record in local_merge_cards(&state.events) {
-            let Some(card) = state.cards.iter().find(|card| {
-                card.id == record.card_id
-                    && is_open_decision(card)
-                    && card.offers(CHECK_AGAIN_OPTION)
-            }) else {
+            let Some(card) = state
+                .cards
+                .iter()
+                .find(|card| card.id == record.card_id && is_open_decision(card))
+            else {
                 continue;
             };
-            if stays(card, &record) {
+            let Some(reason) = reason_to_withdraw(card, &record) else {
                 kept = Some(card.clone());
                 continue;
-            }
+            };
             git.keep(state.task.id, &record.head)
                 .await
                 .map_err(|error| map_git_error(&error))?;
@@ -372,6 +374,10 @@ impl LocalMergeCard {
             && self.base == inspection.base
             && self.base_head.as_deref() == Some(inspection.base_head.as_str())
     }
+}
+
+fn is_decided(state: &LocalState) -> bool {
+    is_finished(state.task.state) || answered_without_outcome(state).is_some()
 }
 
 fn shows_failed_checks(state: &LocalState) -> bool {
