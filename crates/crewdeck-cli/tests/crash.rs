@@ -1311,15 +1311,18 @@ async fn two_finished_tasks(fixture: &CrashFixture) -> Vec<(String, String)> {
     let store =
         crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store");
     let writer = store.writer();
+    let repo = crewdeck_git::repo_root(&fixture.repo)
+        .await
+        .expect("repo root");
     let project = writer
-        .create_project("demo", fixture.repo.to_string_lossy().into_owned())
+        .create_project("demo", repo.to_string_lossy().into_owned())
         .await
         .expect("project");
     writer
         .set_project_care(project.id, crewdeck_types::CareLevel::Quick)
         .await
         .expect("care");
-    let git = crewdeck_git::Git::new(&fixture.repo, fixture.data.join("worktrees"));
+    let git = crewdeck_git::Git::new(&repo, fixture.data.join("worktrees"));
     let mut finished = Vec::new();
     for name in ["one", "two"] {
         let task = writer

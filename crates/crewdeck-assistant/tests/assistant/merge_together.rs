@@ -130,13 +130,16 @@ impl Requests {
         }
     }
 
-    async fn many_looks(&self) {
-        let looked = self.gh.commands("view");
-        wait_until(
-            || self.gh.commands("view") > looked + 20,
-            "many more looks at the pull requests",
-        )
-        .await;
+    async fn two_more_looks(&self) {
+        let open = self.shelf.fixture.tasks().len();
+        for _ in 0..3 {
+            let looked = self.gh.commands("view");
+            wait_until(
+                || self.gh.commands("view") >= looked + open,
+                "one more look at every pull request",
+            )
+            .await;
+        }
     }
 
     fn assert_own_card_waits(&self, done: &Finished) {
@@ -515,12 +518,7 @@ async fn a_repository_that_wants_current_branches_gets_no_shared_card_and_says_w
         let requests = &running.requests;
         let note = requests.wait_for_note(NO_SHARED_CARD).await;
         assert!(note.body_html.contains(reason), "{}", note.body_html);
-        let looked = requests.gh.commands("view");
-        wait_until(
-            || requests.gh.commands("view") > looked + 6,
-            "some more looks at the pull requests",
-        )
-        .await;
+        requests.two_more_looks().await;
         assert_eq!(requests.notes(NO_SHARED_CARD).len(), 1);
         assert!(running.shelf().batch_cards().is_empty());
         for done in [&one, &two] {
@@ -1037,7 +1035,7 @@ fn looking_again_never_starts_a_second_review_by_itself() {
         requests.shelf.fixture.wait_for_assistant_empty().await;
         tokio::time::sleep(Duration::from_secs(4)).await;
         let settled = asked();
-        requests.many_looks().await;
+        requests.two_more_looks().await;
         assert_eq!(asked(), settled);
         assert!(requests.shelf.batch_cards().is_empty());
         requests.shelf.fixture.stop(assistant, crew).await;
@@ -1072,7 +1070,7 @@ fn a_foreign_merge_withdraws_the_reviewed_card_and_only_news_starts_a_new_review
             "the outdated card to be withdrawn",
         )
         .await;
-        requests.many_looks().await;
+        requests.two_more_looks().await;
         assert_eq!(requests.combined_reviews(&one), 1);
         assert!(requests.shelf.open_batch_card().is_none());
         requests.assert_own_cards_offer_merge(&[&one, &two]);
@@ -1108,7 +1106,7 @@ fn pull_requests_that_become_ready_after_the_settle_are_reviewed_once_and_offere
             "the settles",
         )
         .await;
-        requests.many_looks().await;
+        requests.two_more_looks().await;
         for done in [&one, &two] {
             requests.assert_own_card_waits(done);
         }
@@ -1146,7 +1144,7 @@ fn pull_requests_that_become_ready_after_the_settle_are_reviewed_once_and_offere
             "the outdated card to be withdrawn",
         )
         .await;
-        requests.many_looks().await;
+        requests.two_more_looks().await;
         assert_eq!(requests.combined_reviews(&one), 1);
         assert!(requests.shelf.open_batch_card().is_none());
         requests.assert_own_cards_offer_merge(&[&one, &two]);
@@ -1189,7 +1187,7 @@ fn a_third_pull_request_that_becomes_ready_later_joins_the_shared_card() {
             "the third settle",
         )
         .await;
-        requests.many_looks().await;
+        requests.two_more_looks().await;
         requests.assert_own_card_waits(&three);
         assert_eq!(
             requests.shelf.open_batch_card().map(|open| open.id),
@@ -1218,7 +1216,7 @@ fn a_third_pull_request_that_becomes_ready_later_joins_the_shared_card() {
             "the outdated card to be withdrawn",
         )
         .await;
-        requests.many_looks().await;
+        requests.two_more_looks().await;
         assert_eq!(requests.combined_reviews(&one), 2);
         assert!(requests.shelf.open_batch_card().is_none());
         requests.assert_own_cards_offer_merge(&[&one, &two, &three]);
