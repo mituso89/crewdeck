@@ -93,7 +93,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request), for [sharing a card](#sharing-a-card-as-a-link), and by [Move](#moving-a-task-to-another-computer).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) on GitHub, for [sharing a card](#sharing-a-card-as-a-link), and by [Move](#moving-a-task-to-another-computer).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -846,7 +846,7 @@ The notification shows the kind of card, the task key, and the card's title cut 
 It never shows the command, file contents, or the text of the card, because it can appear on a lock screen.
 The title of a decision card is written by an agent.
 
-A pull request card notifies when it starts to need you, for example when Merge is offered, a check failed or there is a conflict; it stays quiet while it only waits for checks or for GitHub.
+A pull request card notifies when it starts to need you, for example when Merge is offered, a check failed or there is a conflict; it stays quiet while it only waits for checks or for the code host.
 Each card notifies at most once, also after a restart and after you put it aside and bring it back.
 A card that arrives while the window is in front, or while notifications are off, is not notified later.
 Cards that are already waiting when crewdeck starts are not notified either: the window that opens shows them.
@@ -1423,9 +1423,9 @@ The files are now checked out on the recovery branch.
 You can inspect them, merge that branch, cherry-pick its commits, or copy what you need.
 Use a branch name you like; the example above is only a suggestion.
 
-### GitHub pull requests
+### Pull requests and sign-in
 
-A project can finish its tasks with a GitHub pull request instead of Land; see [Pull request](#pull-request).
+A project can finish its tasks with a pull request on GitHub or GitLab instead of Land; see [Pull request](#pull-request).
 
 A crewmate can also use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
 A pull request made that way is managed outside crewdeck's own merge cards.
@@ -1699,7 +1699,7 @@ Then keep the copy, and make a new clone of the project.
 ## Task branches
 
 In the project on your computer, the branch of a task is `crewdeck/work/<task id>/task`, so every task branch has its own ref folder.
-On GitHub, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
+On GitHub or GitLab, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
 Use the first name for Git commands in the project folder or a task folder, and the second name for the branch on `origin`.
 
 Version 0.5.0 and older used `crewdeck/task/<task id>` in both places.
