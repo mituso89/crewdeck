@@ -3461,6 +3461,38 @@ async fn the_target_on_origin_is_read_from_origin_itself() {
 }
 
 #[tokio::test]
+async fn a_target_that_moved_on_origin_is_fetched_before_it_is_used() {
+    let origin = OriginFixture::new();
+    let fixture = &origin.fixture;
+    let foreign = git(
+        &origin.origin,
+        &argv![
+            "-c",
+            "user.name=Other",
+            "-c",
+            "user.email=other@example.test",
+            "commit-tree",
+            "-p",
+            "main",
+            "-m",
+            "foreign",
+            "main^{tree}"
+        ],
+    );
+    git(
+        &origin.origin,
+        &argv!["update-ref", "refs/heads/main", foreign.clone()],
+    );
+    let here = argv!["cat-file", "-e", foreign.clone()];
+    assert!(!git_status(&fixture.repo, &here));
+
+    let target = fixture.git.target_from_origin("main").await.unwrap();
+
+    assert_eq!(target, foreign);
+    assert!(git_status(&fixture.repo, &here));
+}
+
+#[tokio::test]
 async fn push_task_branch_sends_only_that_branch_and_repeats_safely() {
     let origin = OriginFixture::new();
     let (worktree, head) = committed_task(&origin).await;

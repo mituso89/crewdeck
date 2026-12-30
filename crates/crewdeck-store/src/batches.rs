@@ -1,4 +1,6 @@
-use crewdeck_types::{AgentSession, CardId, CommitIntoTarget, ProjectId, SessionModels, TaskId};
+use crewdeck_types::{
+    AgentSession, CardId, CommitIntoTarget, FinishMode, ProjectId, SessionModels, TaskId,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use uuid::Uuid;
 
@@ -45,6 +47,7 @@ pub struct BatchTask {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewMergeBatch {
+    pub finish_mode: FinishMode,
     pub change: CommitIntoTarget,
     pub tasks: Vec<BatchTask>,
 }
@@ -52,6 +55,7 @@ pub struct NewMergeBatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeBatch {
     pub id: Uuid,
+    pub finish_mode: FinishMode,
     pub change: CommitIntoTarget,
     pub state: BatchState,
     pub card_id: Option<CardId>,
@@ -75,12 +79,14 @@ impl MergeBatch {
 
     #[must_use]
     pub fn offers_the_same_as(&self, other: &NewMergeBatch) -> bool {
-        self.change == other.change && self.tasks == other.tasks
+        self.finish_mode == other.finish_mode
+            && self.change == other.change
+            && self.tasks == other.tasks
     }
 }
 
 const SELECT: &str =
-    "SELECT id, project_id, base, base_head, head, state, card_id FROM merge_batches";
+    "SELECT id, project_id, base, base_head, head, state, card_id, finish_mode FROM merge_batches";
 
 fn batch_row(row: &Row<'_>) -> rusqlite::Result<MergeBatch> {
     Ok(MergeBatch {
@@ -93,6 +99,7 @@ fn batch_row(row: &Row<'_>) -> rusqlite::Result<MergeBatch> {
         },
         state: parse(row, 5)?,
         card_id: parse_optional(row, 6)?,
+        finish_mode: parse(row, 7)?,
         tasks: Vec::new(),
     })
 }
@@ -191,6 +198,23 @@ pub(crate) fn review_builders(
 impl Reader {
     pub fn open_merge_batches(&self, project_id: ProjectId) -> Result<Vec<MergeBatch>> {
         open_batches(&self.conn, project_id)
+    }
+
+    pub fn tasks_ever_batched(&self, project_id: ProjectId, base: &str) -> Result<Vec<BatchTask>> {
+        collect(
+            &self.conn,
+            "SELECT task_id, branch, head, left_out FROM merge_batch_tasks
+             WHERE batch_id IN (
+                 SELECT id FROM merge_batches
+                 WHERE project_id = ?1 AND base = ?2 AND finish_mode = ?3
+             )",
+            params![
+                project_id.to_string(),
+                base,
+                FinishMode::PullRequest.as_str()
+            ],
+            batch_task_row,
+        )
     }
 
     pub fn merge_batch_on_card(&self, card_id: CardId) -> Result<Option<MergeBatch>> {

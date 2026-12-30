@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 pub const TOKEN: &str = "glpat-throwaway-test-token";
 pub const PROJECT: &str = "acme/tools/demo";
 const API_PROJECT: &str = "/api/v4/projects/acme%2Ftools%2Fdemo";
+const FIRST_NUMBER: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnMerge {
@@ -36,7 +37,7 @@ pub struct Call {
 
 pub struct Script {
     remote: PathBuf,
-    pub request: Option<Value>,
+    pub requests: Vec<Value>,
     pub project: Value,
     pub statuses: Value,
     pub parents: Vec<String>,
@@ -61,10 +62,11 @@ impl FakeGitLab {
             address,
             script: Arc::new(Mutex::new(Script {
                 remote,
-                request: None,
+                requests: Vec::new(),
                 project: json!({
                     "squash_option": "default_off",
                     "merge_trains_enabled": null,
+                    "merge_method": "merge",
                     "remove_source_branch_after_merge": true
                 }),
                 statuses: json!([]),
@@ -90,11 +92,11 @@ impl FakeGitLab {
     }
 
     pub fn request_url(&self) -> String {
-        format!("{}/{PROJECT}/-/merge_requests/7", self.address)
+        format!("{}/{PROJECT}/-/merge_requests/{FIRST_NUMBER}", self.address)
     }
 
     pub fn set(&self, field: &str, value: Value) {
-        self.script().request.as_mut().unwrap()[field] = value;
+        self.script().requests[0][field] = value;
     }
 
     pub fn calls(&self, method: &Method, end: &str) -> Vec<Call> {
@@ -192,18 +194,18 @@ impl Script {
             ("GET", "") => said(200, &self.project),
             ("GET", "/merge_requests") => {
                 let open = self
-                    .request
+                    .requests
                     .iter()
-                    .filter(|request| request["state"] == "opened")
+                    .filter(|request| request["state"] == "opened" && asks_for(call, request))
                     .collect::<Vec<_>>();
                 said(200, &json!(open))
             }
             ("POST", "/merge_requests") => return self.create(call),
-            ("GET", "/merge_requests/7") => match &self.request {
-                Some(request) => said(200, request),
+            ("GET", path) if path.starts_with("/merge_requests/") => match self.at(path) {
+                Some(at) => said(200, &self.requests[at]),
                 None => said(404, &json!({"message": "404 Not found"})),
             },
-            ("PUT", "/merge_requests/7/merge") => return self.merge(call),
+            ("PUT", path) if path.ends_with("/merge") => return self.merge(call, path),
             ("GET", path) if path.ends_with("/statuses") => said(200, &self.statuses),
             ("GET", path) if path.starts_with("/repository/commits/") => {
                 said(200, &json!({"parent_ids": self.parents}))
@@ -213,38 +215,51 @@ impl Script {
         (reply, false)
     }
 
+    fn at(&self, path: &str) -> Option<usize> {
+        let number = path
+            .strip_prefix("/merge_requests/")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()?;
+        self.requests
+            .iter()
+            .position(|request| request["iid"].as_u64() == Some(number))
+    }
+
     fn create(&mut self, call: &Call) -> (Response, bool) {
         if let Some(message) = self.refuse_create.pop() {
             return (said(400, &json!({"message": message})), false);
         }
-        if self.request.is_some() {
-            let answer = json!({"message": ["Another open merge request already exists for this source branch: !7"]});
-            return (said(409, &answer), false);
-        }
         let branch = call.body["source_branch"].as_str().unwrap();
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&self.remote)
-            .args(["rev-parse", branch])
-            .output()
-            .unwrap();
-        let sha = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-        self.request = Some(json!({
-            "iid": 7, "title": call.body["title"], "state": "opened", "draft": false, "sha": sha,
+        let same_branch = |request: &&Value| request["source_branch"] == branch;
+        if let Some(open) = self.requests.iter().find(same_branch) {
+            let message = format!(
+                "Another open merge request already exists for this source branch: !{}",
+                open["iid"]
+            );
+            return (said(409, &json!({"message": [message]})), false);
+        }
+        let sha = remote_git(&self.remote, &["rev-parse", branch]);
+        let number = FIRST_NUMBER + self.requests.len();
+        let request = json!({
+            "iid": number, "title": call.body["title"], "state": "opened", "draft": false, "sha": sha,
             "source_branch": branch, "target_branch": call.body["target_branch"],
             "source_project_id": 5, "target_project_id": 5, "has_conflicts": false,
             "detailed_merge_status": "mergeable", "merge_when_pipeline_succeeds": false,
             "user": {"can_merge": true}, "head_pipeline": pipeline(&sha, "success"),
-            "web_url": "https://another-name.example.test/acme/tools/demo/-/merge_requests/7"
-        }));
+            "web_url": format!("https://another-name.example.test/acme/tools/demo/-/merge_requests/{number}")
+        });
+        self.requests.push(request.clone());
         if self.lose_create_answer {
             return (said(502, &json!("Bad gateway")), false);
         }
-        (said(201, self.request.as_ref().unwrap()), false)
+        (said(201, &request), false)
     }
 
-    fn merge(&mut self, call: &Call) -> (Response, bool) {
-        let request = self.request.as_mut().unwrap();
+    fn merge(&mut self, call: &Call, path: &str) -> (Response, bool) {
+        let at = self.at(path).unwrap();
+        let request = &mut self.requests[at];
         if let OnMerge::Answer(status) = self.on_merge {
             return (
                 said(status, &json!({"message": "refused by the test"})),
@@ -258,6 +273,7 @@ impl Script {
             let answer = json!({"message": "SHA does not match HEAD of source branch: other"});
             return (said(409, &answer), false);
         }
+        squash_and_merge(&self.remote, request);
         request["state"] = json!("merged");
         request["detailed_merge_status"] = json!("not_open");
         if self.on_merge == OnMerge::MergeAndLoseTheAnswer {
@@ -265,4 +281,47 @@ impl Script {
         }
         (said(200, request), false)
     }
+}
+
+fn asks_for(call: &Call, request: &Value) -> bool {
+    let branch = request["source_branch"].as_str().unwrap();
+    let wanted = format!("source_branch={}", branch.replace('/', "%2F"));
+    call.query.split('&').any(|part| part == wanted)
+}
+
+fn squash_and_merge(remote: &Path, request: &Value) {
+    let text = |field: &str| request[field].as_str().unwrap();
+    let (head, title) = (text("sha"), text("title"));
+    let target = format!("refs/heads/{}", text("target_branch"));
+    let start = remote_git(remote, &["merge-base", &target, head]);
+    let work = format!("{head}^{{tree}}");
+    let squashed = remote_git(remote, &["commit-tree", "-p", &start, "-m", title, &work]);
+    let tree = remote_git(remote, &["merge-tree", "--write-tree", &target, &squashed]);
+    let merged = remote_git(
+        remote,
+        &[
+            "commit-tree",
+            "-p",
+            &target,
+            "-p",
+            &squashed,
+            "-m",
+            "Merge branch",
+            &tree,
+        ],
+    );
+    remote_git(remote, &["update-ref", &target, &merged]);
+}
+
+fn remote_git(remote: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("--git-dir")
+        .arg(remote)
+        .args(["-c", "user.name=GitLab"])
+        .args(["-c", "user.email=gitlab@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }

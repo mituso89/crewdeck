@@ -338,13 +338,17 @@ impl FakeGh {
     pub fn set(&self, field: &str, value: Value) {
         let mut state = self.state();
         state[field] = value;
-        std::fs::write(&self.state, state.to_string()).expect("gh state");
+        let next = self.state.with_extension("next");
+        std::fs::write(&next, state.to_string()).expect("next gh state");
+        std::fs::rename(next, &self.state).expect("gh state");
     }
 
     pub fn set_pr(&self, field: &str, value: Value) {
         let mut state = self.state();
         state["prs"][0][field] = value;
-        std::fs::write(&self.state, state.to_string()).expect("gh state");
+        let next = self.state.with_extension("next");
+        std::fs::write(&next, state.to_string()).expect("next gh state");
+        std::fs::rename(next, &self.state).expect("gh state");
     }
 
     fn commands(&self, name: &str) -> usize {
@@ -1307,15 +1311,18 @@ async fn two_finished_tasks(fixture: &CrashFixture) -> Vec<(String, String)> {
     let store =
         crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store");
     let writer = store.writer();
+    let repo = crewdeck_git::repo_root(&fixture.repo)
+        .await
+        .expect("repo root");
     let project = writer
-        .create_project("demo", fixture.repo.to_string_lossy().into_owned())
+        .create_project("demo", repo.to_string_lossy().into_owned())
         .await
         .expect("project");
     writer
         .set_project_care(project.id, crewdeck_types::CareLevel::Quick)
         .await
         .expect("care");
-    let git = crewdeck_git::Git::new(&fixture.repo, fixture.data.join("worktrees"));
+    let git = crewdeck_git::Git::new(&repo, fixture.data.join("worktrees"));
     let mut finished = Vec::new();
     for name in ["one", "two"] {
         let task = writer
@@ -2167,6 +2174,259 @@ fn pull_request_crash_after_recording_the_merge_does_not_send_it_again() {
 #[test]
 fn pull_request_crash_after_the_cleanup_still_finishes_the_task() {
     a_crash_while_merging_finishes_with_one_merge("assistant.pull-request.after-cleanup");
+}
+
+async fn crash_while_merging_together(
+    point: &str,
+    refused: &[u64],
+) -> (CrashFixture, Vec<(String, String)>) {
+    let fixture = CrashFixture::with_pull_requests();
+    fixture.gh().set("squashesOnRemote", Value::from(true));
+    fixture.gh().set("refusedMerges", json!(refused));
+    let finished = two_finished_tasks(&fixture).await;
+    let settles = finished
+        .iter()
+        .map(|(id, _)| settle_done_turn_for(id)["steps"][0].clone())
+        .collect::<Vec<_>>();
+    let settle_both = json!({
+        "steps": settles,
+        "response": {"stopReason":"end_turn","usage":null}
+    });
+    let mut core = fixture.start_crashing(
+        point,
+        &json!([settle_both, immediate_turn(), immediate_turn()]),
+        &json!([immediate_turn()]),
+    );
+    finish_with_pull_requests(&fixture);
+    say(&fixture.data, &fixture.repo, "settle them");
+    let shared = || {
+        cards_json(&fixture.data)
+            .into_iter()
+            .find(|card| card["together"].is_array())
+    };
+    wait_for(|| shared().is_some(), "the shared card");
+    let card = shared().expect("shared card");
+    assert_eq!(card["title"], "Merge these 2 pull requests?");
+    answer(&fixture.data, card["id"].as_str().expect("id"), "merge");
+    fixture.wait_crash_and_kill(&mut core);
+    (fixture, finished)
+}
+
+fn restart_with(fixture: &CrashFixture, turns: &Value) -> support::CoreRun {
+    fixture.restart(
+        &fixture.assistant_script(turns),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    )
+}
+
+fn push_foreign_work(fixture: &CrashFixture) {
+    let dir = fixture.dir.path();
+    run_git(dir, &["clone", "-q", "-b", "main", "origin.git", "other"]);
+    let other = dir.join("other");
+    std::fs::write(other.join("foreign.txt"), "foreign\n").expect("write");
+    run_git(&other, &["add", "-A"]);
+    run_git(
+        &other,
+        &[
+            "-c",
+            "user.name=other",
+            "-c",
+            "user.email=other@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "foreign work",
+        ],
+    );
+    run_git(&other, &["push", "-q", "origin", "main"]);
+}
+
+fn stopped_note_body(fixture: &CrashFixture) -> String {
+    let note = || {
+        cards_json(&fixture.data)
+            .into_iter()
+            .find(|card| card["title"] == "0 of 2 pull requests merged")
+    };
+    wait_for(|| note().is_some(), "the note about the stopped merges");
+    note().expect("note")["bodyHtml"].to_string()
+}
+
+fn offers_its_own_merge(fixture: &CrashFixture, task: &str) -> bool {
+    cards_json(&fixture.data).iter().any(|card| {
+        card["taskId"] == task
+            && !card["together"].is_array()
+            && card["shape"]["kind"] == "decision"
+            && card["shape"]["answer"].is_null()
+            && card["shape"]["expiredAtMs"].is_null()
+            && card["shape"]["options"]
+                .as_array()
+                .is_some_and(|options| options.iter().any(|option| option["id"] == "merge"))
+    })
+}
+
+fn a_stop_after_the_restart_waits_for_a_new_press(
+    fixture: &CrashFixture,
+    finished: &[(String, String)],
+    reason: &str,
+) {
+    let sent = fixture.gh().commands("merge");
+    let (first, _) = &finished[0];
+    let settle = settle_done_turn_for(first);
+    let core = restart_with(
+        fixture,
+        &json!([immediate_turn(), settle, settle, immediate_turn()]),
+    );
+    let body = stopped_note_body(fixture);
+    assert!(body.contains(reason), "{body}");
+    wait_for(
+        || {
+            finished
+                .iter()
+                .all(|(id, _)| offers_its_own_merge(fixture, id))
+        },
+        "an open card of its own for every task",
+    );
+    say(&fixture.data, &fixture.repo, "settle the first one again");
+    wait_for(
+        || {
+            let lines = read_log_lines(&fixture.dir.path().join("assistant.jsonl"));
+            !post_restart_mcp_results(&lines, "settle_task").is_empty()
+        },
+        "the result of the later settle",
+    );
+    assert_eq!(fixture.gh().commands("merge"), sent);
+    for (id, _) in finished {
+        assert!(offers_its_own_merge(fixture, id));
+    }
+    assert!(
+        tasks_json(&fixture.data)
+            .iter()
+            .all(|task| task["state"] != "done")
+    );
+    drop(core);
+}
+
+async fn a_crash_while_merging_together_merges_each_once(point: &str) {
+    let (fixture, finished) = crash_while_merging_together(point, &[]).await;
+    let core = restart_with(
+        &fixture,
+        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
+    );
+    wait_for(
+        || {
+            tasks_json(&fixture.data)
+                .iter()
+                .all(|task| task["state"] == "done")
+        },
+        "both tasks to finish after the restart",
+    );
+    assert_eq!(fixture.gh().commands("merge"), 2, "{point}");
+    let origin = fixture.dir.path().join("origin.git");
+    let files = git_output(&origin, &["ls-tree", "--name-only", "refs/heads/main"]);
+    for name in ["one.txt", "two.txt"] {
+        assert!(files.lines().any(|line| line == name), "{point}: {files}");
+    }
+    for (id, _) in &finished {
+        let merged = events_json(&fixture.data, id)
+            .iter()
+            .filter(|event| matches!(event.kind, TaskEventKind::PullRequestMerged { .. }))
+            .count();
+        assert_eq!(merged, 1, "{point}");
+        assert!(!fixture.data.join("worktrees").join(id).exists());
+    }
+    drop(core);
+}
+
+#[tokio::test]
+async fn shared_merge_crash_before_acting_on_the_press_merges_each_once() {
+    a_crash_while_merging_together_merges_each_once("assistant.answer.before-act").await;
+}
+
+#[tokio::test]
+async fn shared_merge_crash_after_the_first_merge_was_sent_merges_each_once() {
+    a_crash_while_merging_together_merges_each_once("forge.merge.after-send").await;
+}
+
+#[tokio::test]
+async fn shared_merge_crash_after_recording_the_first_merge_merges_each_once() {
+    a_crash_while_merging_together_merges_each_once("forge.merge.after-record").await;
+}
+
+#[tokio::test]
+async fn shared_merge_crash_after_the_first_cleanup_merges_each_once() {
+    a_crash_while_merging_together_merges_each_once("assistant.pull-request.after-cleanup").await;
+}
+
+#[tokio::test]
+async fn shared_merge_crash_between_the_intent_and_the_send_stops_and_sends_nothing() {
+    let (fixture, _) = crash_while_merging_together("forge.merge.after-intent", &[]).await;
+    let core = restart_with(
+        &fixture,
+        &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
+    );
+    let body = stopped_note_body(&fixture);
+    assert!(body.contains("will not send the merge again"), "{body}");
+    assert_eq!(fixture.gh().commands("merge"), 0);
+    assert!(
+        tasks_json(&fixture.data)
+            .iter()
+            .all(|task| task["state"] != "done")
+    );
+    drop(core);
+}
+
+#[tokio::test]
+async fn shared_merge_crash_before_the_first_send_merges_each_once() {
+    a_crash_while_merging_together_merges_each_once("assistant.batch.after-answer").await;
+}
+
+#[tokio::test]
+async fn shared_merge_stopped_after_a_crash_before_the_first_send_takes_the_answer_back() {
+    let (fixture, finished) =
+        crash_while_merging_together("assistant.batch.after-answer", &[]).await;
+    push_foreign_work(&fixture);
+    a_stop_after_the_restart_waits_for_a_new_press(
+        &fixture,
+        &finished,
+        "moved after the card was shown",
+    );
+    let origin = fixture.dir.path().join("origin.git");
+    assert_eq!(
+        git_output(&origin, &["log", "-1", "--format=%s", "main"]),
+        "foreign work"
+    );
+}
+
+#[tokio::test]
+async fn shared_merge_crash_while_taking_the_answer_back_names_only_the_task_to_blame() {
+    let (fixture, _) = crash_while_merging_together("assistant.batch.after-answer", &[]).await;
+    let mut prs = fixture.gh().state()["prs"].clone();
+    prs[1]["isDraft"] = Value::from(true);
+    fixture.gh().set("prs", prs);
+    std::fs::remove_file(&fixture.marker).expect("remove the marker");
+    let mut core = fixture.restart_crashing(
+        "forge.merge.after-refusal",
+        &fixture.assistant_script(&json!([immediate_turn()])),
+        &fixture.crew_script(&json!([immediate_turn()])),
+    );
+    fixture.wait_crash_and_kill(&mut core);
+    drop(core);
+
+    let core = restart_with(&fixture, &json!([immediate_turn(), immediate_turn()]));
+    let body = stopped_note_body(&fixture);
+    assert!(
+        body.contains("<p>DE-2: ") && body.contains("draft"),
+        "{body}"
+    );
+    assert!(!body.contains("DE-1"), "{body}");
+    assert_eq!(fixture.gh().commands("merge"), 0);
+    drop(core);
+}
+
+#[tokio::test]
+async fn shared_merge_crash_after_a_refusal_shows_the_card_of_the_refused_task_again() {
+    let (fixture, finished) = crash_while_merging_together("forge.merge.after-refusal", &[1]).await;
+    a_stop_after_the_restart_waits_for_a_new_press(&fixture, &finished, "GitHub refused the merge");
 }
 
 fn kill_while_gh_is_merging(mode: &str, reached: &str) -> (CrashFixture, support::CoreRun) {

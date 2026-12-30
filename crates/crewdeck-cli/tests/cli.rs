@@ -717,6 +717,7 @@ fn task_shows_its_own_review_and_not_the_review_of_tasks_joined_together() {
         let batch = writer
             .open_merge_batch(
                 crewdeck_store::NewMergeBatch {
+                    finish_mode: crewdeck_types::FinishMode::Land,
                     change: crewdeck_types::CommitIntoTarget {
                         project_id: project.id,
                         base: "main".to_owned(),

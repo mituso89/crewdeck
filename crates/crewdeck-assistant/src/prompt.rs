@@ -3,7 +3,7 @@ use crewdeck_forge::{EndingKind, HostWords};
 use crewdeck_git::{REVIEW_DIFF_INLINE_CAP, ReviewMaterial};
 use crewdeck_store::{BatchState, LANDED_TOGETHER_REASON, MergeBatch, Reader};
 use crewdeck_types::{
-    Attachment, Card, CardShape, InboxMessage, InboxMessageBody, MovedHere, Project,
+    Attachment, Card, CardShape, FinishMode, InboxMessage, InboxMessageBody, MovedHere, Project,
     RequiredChecks, ReviewRequest, ReviewVerdict, SavedStart, SessionRole, Task, WorkerLocation,
 };
 
@@ -22,10 +22,32 @@ pub(crate) enum LocalMergeOutcome {
     Discarded { kept_ref: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JointOutcome {
+    Merged {
+        problems: Vec<String>,
+    },
+    Stopped {
+        merged: usize,
+        reason: String,
+        problems: Vec<String>,
+    },
+}
+
+impl JointOutcome {
+    pub(crate) fn needs_attention(&self) -> bool {
+        match self {
+            Self::Merged { problems } => !problems.is_empty(),
+            Self::Stopped { .. } => true,
+        }
+    }
+}
+
 pub(crate) struct BatchContext {
     tasks: Vec<KeyedTask>,
     state: BatchState,
     has_card: bool,
+    finish_mode: FinishMode,
 }
 
 impl BatchContext {
@@ -40,7 +62,15 @@ impl BatchContext {
             tasks,
             state: batch.state,
             has_card: batch.card_id.is_some(),
+            finish_mode: batch.finish_mode,
         })
+    }
+
+    fn verb(&self) -> &'static str {
+        match self.finish_mode {
+            FinishMode::Land => "land",
+            FinishMode::PullRequest => "merge",
+        }
     }
 
     fn list(&self) -> String {
@@ -52,18 +82,21 @@ impl BatchContext {
 
     fn after_review(&self, verdict: ReviewVerdict) -> String {
         let tasks = self.list();
+        let verb = self.verb();
         let next = match (self.state, self.has_card, verdict) {
             (BatchState::Open, true, ReviewVerdict::LooksGood) => {
-                "crewdeck posted one card that offers to land them together. You need to do nothing more for this review."
+                format!(
+                    "crewdeck posted one card that offers to {verb} them together. You need to do nothing more for this review."
+                )
             }
             (BatchState::Open, true, ReviewVerdict::NeedsChanges) => {
-                "crewdeck posted one card that offers to land them together and shows this verdict. The reviewer only informs. If a finding should be fixed before landing, find the task it belongs to, steer its builder to fix and commit it, then call settle_task with outcome done for that task; crewdeck then replaces the card."
+                format!("crewdeck posted one card that offers to {verb} them together and shows this verdict. The reviewer only informs. If a finding should be fixed first, find the task it belongs to, steer its builder to fix and commit it, then call settle_task with outcome done for that task; crewdeck then replaces the card.")
             }
             (BatchState::Open, false, _) => {
-                "crewdeck could not post the card for them yet. Call settle_task with outcome done for the first of these tasks to try again."
+                "crewdeck could not post the card for them yet. Call settle_task with outcome done for the first of these tasks to try again.".to_owned()
             }
             (BatchState::Landed | BatchState::Refused | BatchState::Replaced, _, _) => {
-                "These tasks are not offered together in this form any more, so this review needs no action."
+                "These tasks are not offered together in this form any more, so this review needs no action.".to_owned()
             }
         };
         format!(
@@ -90,6 +123,7 @@ pub(crate) struct RenderContext {
     pub(crate) local_merge_failure: Option<String>,
     pub(crate) local_merge_outcome: Option<LocalMergeOutcome>,
     pub(crate) pull_request_answer: Option<PullRequestAnswer>,
+    pub(crate) joint_outcome: Option<JointOutcome>,
     pub(crate) overtaken_tasks: Vec<OvertakenTask>,
     pub(crate) cloud_reload_answer: Option<CloudReloadAnswer>,
     pub(crate) checks_news: Option<ChecksNews>,
@@ -117,7 +151,7 @@ pub(crate) fn system_preamble() -> &'static str {
      A project can have required checks: commands that crewdeck itself runs on the finished commit, before any review. Then settle_task with outcome done starts them and returns waitingFor checks. Do nothing until a message tells you how they ended. Work whose required checks did not pass cannot land. Never run these commands yourself, and never ask a crewmate to make a check pass by weakening tests.\n\
      When the project asks for review, calling settle_task with outcome done first starts a review crewmate to read the builder's committed head and returns waitingFor review. The reviewer always uses a different model from the builder, except that a cloud builder's model can be unknown; then the review line says that a different model is not proven. It runs on Devin or Claude, as chosen under Reviewer in Settings > Agents. If no different model is available, settle_task is refused and the task stays open; tell the user with post_card that the review could not run and that they can fix it in Settings > Projects, on that project's row, by picking a Reviewer model different from the builder's, and then telling you to continue. When no different model is offered there, setting Care to Quick is the way forward. Once the user has changed the setting and tells you to continue, call settle_task done again. The review comes back as a message. If it looks good, call settle_task done again to offer the work. If it needs changes, steer the builder to fix the findings and commit, then call settle_task done again for a fresh review on the new head. The reviewer only informs; if you judge no fix is needed, settling done again offers the work with the needs-changes verdict shown.\n\
      When finished work is still only on its task branch after any required independent review has passed, that same settle_task call posts the local merge card and leaves the task waiting. The merge card starts with the review summary when independent review ran at that head. Do not post your own accept-or-reject card for finished work; crewdeck handles the user's Land or Discard answer.\n\
-     When two or more finished tasks of a project wait to land on the same target branch, crewdeck by itself also offers them on one card that lands them together, after an independent review of the combined work when the project asks for review. The landTogether text in a settle_task result says what crewdeck did about this. Each task keeps its own merge card. Never post a card for this yourself.\n\
+     When two or more finished tasks of a project wait to land on the same target branch, crewdeck by itself also offers them on one card that lands them together, after an independent review of the combined work when the project asks for review. The landTogether text in a settle_task result says what crewdeck did about this. Each task keeps its own merge card. Never post a card for this yourself. For tasks that finish with a pull request, crewdeck offers one card in the same way; one press then merges the pull requests one after another, and crewdeck stops at the first one that cannot be merged.\n\
      A project can instead be set to finish with a pull request on its code host. That is GitHub, or GitLab, where a pull request is called a merge request. Then that same settle_task call pushes the reviewed task branch, opens the pull request, posts its card, and returns waitingFor pullRequest. crewdeck merges it only when the user presses Merge on that card, and it keeps the card up to date by itself. If the result has notReady or pullRequestEnded, follow it.\n\
      When crewdeck cannot land or discard, the user's answer reaches you with the reason. Landing only fast-forwards, so when the target branch moved, have the crewmate rebase its task branch in its own worktree onto the current target branch, by the branch name that crewdeck gives with the rebase steps, then call settle_task again to post a fresh merge card. A crewmate that runs in Devin's cloud can only rebase onto commits that are on origin, so for it call settle_task with outcome done first and follow the rebaseNeeded text in the result.\n\
      The user answers decision cards in crewdeck, not in chat.\n\
@@ -611,7 +645,9 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 .as_ref()
                 .map(|card| card.title.as_str())
                 .unwrap_or("unknown card");
-            let mut text = if let Some(answer) = &context.pull_request_answer {
+            let mut text = if let Some(outcome) = &context.joint_outcome {
+                joint_text(outcome, context, title, label)
+            } else if let Some(answer) = &context.pull_request_answer {
                 pull_request_text(answer, context, title, label)
             } else if let Some(news) = &context.checks_news {
                 let next = if matches!(news, ChecksNews::RunningAgain) {
@@ -695,6 +731,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
             };
             if let Some(batch) = &context.batch
                 && context.local_merge_outcome.is_none()
+                && context.joint_outcome.is_none()
             {
                 text.push_str(&format!(
                     "\nThe card was for landing these tasks together, and each of them that is not finished also has its own merge card:\n{}Follow the guidance above for the task that the reason names. crewdeck offers the tasks together again by itself when that is possible.",
@@ -705,6 +742,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 text.push_str(&format!("\nThe user added this note:\n{note}"));
                 if context.local_merge_outcome.is_some()
                     || context.pull_request_answer.is_some()
+                    || context.joint_outcome.is_some()
                     || context.checks_news.is_some()
                 {
                     text.push_str("\nAct on any follow-up in the user's note.");
@@ -876,6 +914,50 @@ fn describe_action(action: &TurnAction, tasks: &[KeyedTask]) -> String {
     }
 }
 
+fn joint_text(outcome: &JointOutcome, context: &RenderContext, title: &str, label: &str) -> String {
+    let (tasks, total) = context
+        .batch
+        .as_ref()
+        .map_or_else(Default::default, |batch| (batch.list(), batch.tasks.len()));
+    let what = match outcome {
+        JointOutcome::Merged { problems } if problems.is_empty() => {
+            "crewdeck merged all their pull requests, and each of these tasks is done. Nothing else is needed for them. The user's own checkout was not changed, so they need to pull.".to_owned()
+        }
+        JointOutcome::Merged { problems } => format!(
+            "crewdeck merged all their pull requests, but it could not finish every task:\n{}",
+            unfinished_text(problems)
+        ),
+        JointOutcome::Stopped {
+            merged,
+            reason,
+            problems,
+        } => {
+            let unfinished = if problems.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\ncrewdeck could not finish every merged task:\n{}",
+                    unfinished_text(problems)
+                )
+            };
+            format!(
+                "crewdeck merged {merged} of {total} pull requests and then stopped.\nReason: {reason}\nA note tells the user. Every task that is not merged stays open with its own card, and crewdeck offers them together again by itself when that is possible. Use read_state to see the cards that are open now. Do not press for another merge when the reason says an answer was lost. {PULL_REQUEST_GUIDANCE}{unfinished}"
+            )
+        }
+    };
+    format!("The user pressed {label} on one card for these tasks:\n{tasks}Card: {title}\n{what}")
+}
+
+fn unfinished_text(problems: &[String]) -> String {
+    let listed = problems
+        .iter()
+        .map(|problem| format!("- {problem}\n"))
+        .collect::<String>();
+    format!(
+        "{listed}Fix what blocked it, then call settle_task with outcome done for each of the tasks named here. If only the user can fix it, tell them with post_card."
+    )
+}
+
 fn pull_request_text(
     answer: &PullRequestAnswer,
     context: &RenderContext,
@@ -982,7 +1064,7 @@ mod tests {
             reviewer_model: None,
             claude_builder_model: None,
             crew_agent: crewdeck_types::AgentKind::Devin,
-            finish_mode: crewdeck_types::FinishMode::Land,
+            finish_mode: FinishMode::Land,
             share_cards: false,
             created_at_ms: 1,
         }
@@ -1032,6 +1114,7 @@ mod tests {
             local_merge_failure: None,
             local_merge_outcome: None,
             pull_request_answer: None,
+            joint_outcome: None,
             overtaken_tasks: Vec::new(),
             cloud_reload_answer: None,
             checks_news: None,

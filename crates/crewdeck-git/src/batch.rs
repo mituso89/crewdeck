@@ -43,6 +43,12 @@ impl Combined {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinAs {
+    MergeCommits,
+    SquashedCommits,
+}
+
 struct Author {
     name: String,
     email: String,
@@ -50,12 +56,29 @@ struct Author {
 
 impl Git {
     pub async fn combine(&self, base_head: &str, tasks: &[Joining]) -> Result<Combined> {
+        self.combine_as(JoinAs::MergeCommits, base_head, tasks)
+            .await
+    }
+
+    pub async fn combine_squashed(&self, base_head: &str, tasks: &[Joining]) -> Result<Combined> {
+        self.combine_as(JoinAs::SquashedCommits, base_head, tasks)
+            .await
+    }
+
+    async fn combine_as(
+        &self,
+        join_as: JoinAs,
+        base_head: &str,
+        tasks: &[Joining],
+    ) -> Result<Combined> {
         let author = self.merge_author().await?;
-        let mut combined = self.join_in_order(&author, base_head, tasks).await?;
+        let mut combined = self
+            .join_in_order(join_as, &author, base_head, tasks)
+            .await?;
         let mut dropped = Vec::new();
         while combined.joined() < 2 && tasks.len() - dropped.len() > 2 {
             let rest = self
-                .join_in_order(&author, base_head, &tasks[dropped.len() + 1..])
+                .join_in_order(join_as, &author, base_head, &tasks[dropped.len() + 1..])
                 .await?;
             dropped.push(std::mem::replace(&mut combined, rest).outcomes);
         }
@@ -68,6 +91,7 @@ impl Git {
 
     async fn join_in_order(
         &self,
+        join_as: JoinAs,
         author: &Author,
         base_head: &str,
         tasks: &[Joining],
@@ -81,8 +105,12 @@ impl Git {
             match self.merged_tree(base_head, &tip, &task.head).await? {
                 Ok(tree) => {
                     date = date.max(self.commit_date(&task.head).await?);
+                    let parents: &[&str] = match join_as {
+                        JoinAs::MergeCommits => &[&tip, &task.head],
+                        JoinAs::SquashedCommits => &[&tip],
+                    };
                     tip = self
-                        .join_commit(author, date, &tree, [&tip, &task.head], &task.message)
+                        .join_commit(author, date, &tree, parents, &task.message)
                         .await?;
                     outcomes.push(JoinOutcome::Joined);
                 }
@@ -145,13 +173,13 @@ impl Git {
         author: &Author,
         date: i64,
         tree: &str,
-        parents: [&str; 2],
+        parents: &[&str],
         message: &str,
     ) -> Result<String> {
         let date = format!("{date} +0000");
         let mut args = argv!["commit-tree", "--no-gpg-sign"];
         for parent in parents {
-            args.extend(argv!["-p", parent.to_owned()]);
+            args.extend(argv!["-p", (*parent).to_owned()]);
         }
         args.extend(argv!["-m", message.to_owned(), tree.to_owned()]);
         let environment = [
@@ -270,6 +298,16 @@ impl Git {
         self.land_verified(first, head, base_head)
             .await
             .work_in(|| in_task_folder(first.task_id, &first.path))
+    }
+
+    pub async fn has_same_files(&self, one: &str, other: &str) -> Result<bool> {
+        let tree = |commit: &str| format!("{commit}^{{tree}}");
+        Ok(self.rev_parse(&self.repo, &tree(one)).await?
+            == self.rev_parse(&self.repo, &tree(other)).await?)
+    }
+
+    pub async fn builds_on(&self, commit: &str, older: &str) -> Result<bool> {
+        self.is_ancestor(&self.repo, older, commit).await
     }
 
     pub async fn keep_batch(&self, head: &str) -> Result<()> {

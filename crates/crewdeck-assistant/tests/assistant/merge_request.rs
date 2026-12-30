@@ -1,14 +1,19 @@
 use axum::http::Method;
-use crewdeck_types::{FinishMode, TaskState};
-use serde_json::json;
+use crewdeck_acp::AcpRuntime;
+use crewdeck_assistant::Assistant;
+use crewdeck_crew::CrewSupervisor;
+use crewdeck_store::BatchState;
+use crewdeck_types::{CareLevel, FinishMode, TaskState};
+use serde_json::{Value, json};
 
+use crate::batch::{Finished, Shelf, batch_state, settle};
 use crate::finish::{
     answer, answer_with_note, create_spawn_turn, crew_commit_turn, quick_fixture, run_git,
     settle_turn, task, wait_for_merge_card, wait_until,
 };
 use crate::gitlab::FakeGitLab;
 use crate::pull_request::{note, set_mode};
-use crate::support::{Fixture, immediate_turn, read_log_lines, received_prompts};
+use crate::support::{Fixture, git_output, immediate_turn, read_log_lines, received_prompts};
 
 async fn gitlab_fixture() -> (Fixture, FakeGitLab) {
     let turns = json!([
@@ -19,6 +24,11 @@ async fn gitlab_fixture() -> (Fixture, FakeGitLab) {
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
     let mut fixture = quick_fixture(&turns, &crew_turns).await;
+    let gitlab = connect_gitlab(&mut fixture).await;
+    (fixture, gitlab)
+}
+
+async fn connect_gitlab(fixture: &mut Fixture) -> FakeGitLab {
     let dir = fixture.dir.path();
     let repo = dir.join("repo");
     let remote = dir.join("origin.git");
@@ -31,8 +41,54 @@ async fn gitlab_fixture() -> (Fixture, FakeGitLab) {
     run_git(&repo, &["push", "-q", "origin", "main"]);
     fixture.gh_search_path = Some("".into());
     fixture.keys = gitlab.connect(&fixture.store).await;
-    set_mode(&fixture, FinishMode::PullRequest).await;
-    (fixture, gitlab)
+    set_mode(fixture, FinishMode::PullRequest).await;
+    gitlab
+}
+
+struct Pair {
+    shelf: Shelf,
+    gitlab: FakeGitLab,
+    one: Finished,
+    two: Finished,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
+}
+
+impl Pair {
+    async fn settled(merge_method: Option<Value>) -> Self {
+        let mut shelf = Shelf::new(CareLevel::Quick).await;
+        let gitlab = connect_gitlab(&mut shelf.fixture).await;
+        {
+            let mut script = gitlab.script();
+            let project = script.project.as_object_mut().expect("project");
+            match merge_method {
+                Some(method) => project.insert("merge_method".to_owned(), method),
+                None => project.remove("merge_method"),
+            };
+        }
+        let one = shelf.finished("Add one", "one.txt", "one\n").await;
+        let two = shelf.finished("Add two", "two.txt", "two\n").await;
+        shelf.script(&[settle("done", &[&one, &two])]);
+        let (assistant, crew) = shelf.fixture.start().await;
+        shelf.fixture.post_user("settle them").await;
+        Self {
+            shelf,
+            gitlab,
+            one,
+            two,
+            assistant,
+            crew,
+        }
+    }
+
+    async fn stop(self) {
+        self.shelf.fixture.stop(self.assistant, self.crew).await;
+    }
+}
+
+fn assert_only_gitlab_words(text: &str) {
+    assert!(!text.contains("GitHub"), "{text}");
+    assert!(!text.to_lowercase().contains("pull request"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -100,4 +156,80 @@ async fn discard_leaves_the_merge_request_on_gitlab() {
         receipt.body_html
     );
     fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_press_merges_two_merge_requests_that_start_from_the_current_target() {
+    let pair = Pair::settled(Some(json!("merge"))).await;
+    let Pair {
+        shelf,
+        gitlab,
+        one,
+        two,
+        ..
+    } = &pair;
+    let card = shelf.wait_for_batch_card().await;
+    assert_eq!(card.title, "Merge these 2 merge requests?");
+    assert_eq!(card.together, [one.id, two.id]);
+    for text in ["Add one · merge request !7", "Add two · merge request !8"] {
+        assert!(card.body_html.contains(text), "{text}: {}", card.body_html);
+    }
+    assert_only_gitlab_words(&card.body_html);
+    assert!(gitlab.calls(&Method::PUT, "/merge").is_empty());
+
+    answer(&shelf.fixture, &card, "merge").await;
+    shelf.wait_for_done(&[one, two]).await;
+    shelf.fixture.wait_for_assistant_empty().await;
+
+    let merged = gitlab
+        .calls(&Method::PUT, "/merge")
+        .iter()
+        .map(|call| call.body["sha"].as_str().expect("sha").to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(merged, [one.head.as_str(), two.head.as_str()]);
+    let origin = shelf.fixture.dir.path().join("origin.git");
+    assert_eq!(
+        git_output(&origin, &["ls-tree", "--name-only", "refs/heads/main"]),
+        "README.md\none.txt\ntwo.txt"
+    );
+    assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Landed);
+    for done in [one, two] {
+        assert!(note(&shelf.fixture, done.id, "main has other changes too").is_none());
+    }
+    pair.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gitlab_project_that_may_want_current_branches_gets_no_shared_card() {
+    let wants_current = "only when its branch is up to date with main";
+    let not_known = "crewdeck does not know whether GitLab merges a merge request into main";
+    for (method, reason) in [
+        (Some(json!("rebase_merge")), wants_current),
+        (Some(json!("ff")), wants_current),
+        (Some(json!("a_new_method")), not_known),
+        (None, not_known),
+    ] {
+        let pair = Pair::settled(method.clone()).await;
+        let Pair {
+            shelf,
+            gitlab,
+            one,
+            two,
+            ..
+        } = &pair;
+        let kept_apart = shelf
+            .wait_for_note(one.id, "No shared card for merge requests into main")
+            .await;
+        let body = &kept_apart.body_html;
+        assert!(body.contains(reason), "{method:?}: {body}");
+        assert!(!body.contains("your account"), "{method:?}: {body}");
+        assert_only_gitlab_words(body);
+        assert!(shelf.batch_cards().is_empty(), "{method:?}");
+        for done in [one, two] {
+            let own = shelf.single_card(done.id);
+            assert!(own.offers("merge"), "{method:?}: {own:?}");
+        }
+        assert!(gitlab.calls(&Method::PUT, "/merge").is_empty());
+        pair.stop().await;
+    }
 }

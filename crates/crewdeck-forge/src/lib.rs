@@ -11,6 +11,7 @@ mod pr;
 mod process;
 mod share;
 mod text;
+mod together;
 mod web;
 
 use std::collections::HashMap;
@@ -43,6 +44,7 @@ pub use pr::{
     ReviewDecision,
 };
 pub use text::short_public_line;
+pub use together::{JointMerge, OfferedMerge, offered_merge};
 
 pub const MERGE_OPTION_ID: &str = "merge";
 pub const CHECK_AGAIN_OPTION_ID: &str = crewdeck_types::CHECK_AGAIN_OPTION;
@@ -51,6 +53,7 @@ pub const FINISH_OPTION_ID: &str = "finish";
 
 const READ_ATTEMPTS: u32 = 4;
 const CREATE_ATTEMPTS: u32 = 10;
+const READ_ATTEMPTS_AFTER_A_MERGE: u32 = 20;
 const READ_DELAY: Duration = Duration::from_secs(1);
 
 type TaskLocks = LazyLock<std::sync::Mutex<HashMap<TaskId, Arc<Mutex<()>>>>>;
@@ -278,7 +281,11 @@ impl Forge {
         let standing = match Ended::known(&state) {
             Some(ended) => Ok(Standing::Ended(ended)),
             None => self
-                .settled_status(&PathBuf::from(&state.project.repo_path), &record.url)
+                .settled_status(
+                    &PathBuf::from(&state.project.repo_path),
+                    &record.url,
+                    READ_ATTEMPTS,
+                )
                 .await
                 .map(Standing::new),
         };
@@ -359,7 +366,7 @@ impl Forge {
             return Err(Error::MergeCardUnanswered(card_id));
         };
         match answer {
-            MERGE_OPTION_ID => self.merge(&card, &record).await,
+            MERGE_OPTION_ID => self.merge(&card, &record, None).await,
             CHECK_AGAIN_OPTION_ID => self.repost(card.task_id, MergeOutcome::CheckedAgain).await,
             DISCARD_OPTION_ID => {
                 let state = self.state(card.task_id).await?;
@@ -381,7 +388,12 @@ impl Forge {
         }
     }
 
-    async fn merge(&self, card: &Card, record: &MergeCardRecord) -> Result<MergeOutcome> {
+    async fn merge(
+        &self,
+        card: &Card,
+        record: &MergeCardRecord,
+        joint: Option<&JointMerge>,
+    ) -> Result<MergeOutcome> {
         let state = self.state(card.task_id).await?;
         if card::has_merged(&state.events, &record.url, &record.head) {
             return Ok(MergeOutcome::Merged {
@@ -398,7 +410,8 @@ impl Forge {
             return self.settle_sent(card, record, None).await;
         }
         let dir = PathBuf::from(&state.project.repo_path);
-        let status = match self.settled_status(&dir, &record.url).await {
+        let attempts = joint.map_or(READ_ATTEMPTS, JointMerge::read_attempts);
+        let status = match self.settled_status(&dir, &record.url, attempts).await {
             Ok(status) => status,
             Err(error) => {
                 return self
@@ -417,7 +430,7 @@ impl Forge {
         if status.state == PullRequestState::Merged {
             return self.merged_elsewhere(card.task_id, &status).await;
         }
-        if let Some(reason) = self.press_problem(&state, record, &status).await? {
+        if let Some(reason) = self.press_problem(&state, record, &status, joint).await? {
             return self
                 .refuse(card, record, Some(status.head.clone()), reason)
                 .await;
@@ -432,10 +445,20 @@ impl Forge {
             )
             .await?;
         crash_point("forge.merge.after-intent");
-        let sent = self
-            .host_of(&record.url)
-            .merge(&dir, &record.url, &record.head)
-            .await;
+        let host = self.host_of(&record.url);
+        let mut sent = host.merge(&dir, &record.url, &record.head).await;
+        if let Some(joint) = joint {
+            for _ in 1..READ_ATTEMPTS {
+                if !matches!(&sent, MergeReply::Refused(error) if error.says_target_just_moved()) {
+                    break;
+                }
+                tokio::time::sleep(self.read_delay).await;
+                if let Some(reason) = self.joint_problem(&state, joint).await? {
+                    return self.refuse(card, record, None, reason).await;
+                }
+                sent = host.merge(&dir, &record.url, &record.head).await;
+            }
+        }
         crash_point("forge.merge.after-send");
         self.settle_sent(card, record, Some(sent)).await
     }
@@ -521,6 +544,7 @@ impl Forge {
         state: &TaskState,
         shown: &MergeCardRecord,
         status: &PullRequest,
+        joint: Option<&JointMerge>,
     ) -> Result<Option<String>> {
         if status.head != shown.head {
             return Ok(Some(moved_reason(status, &shown.head)));
@@ -535,13 +559,15 @@ impl Forge {
         let record =
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
         let mut work = self.task_work(state, &record).await;
-        match self.checks_into(state, &status.base, &work.head).await {
-            Ok(checks) => work.checks = checks,
-            Err(error) => {
-                return Ok(Some(format!(
-                    "Nothing was merged. {}",
-                    card::sentence(&error)
-                )));
+        if joint.is_none() {
+            match self.checks_into(state, &status.base, &work.head).await {
+                Ok(checks) => work.checks = checks,
+                Err(error) => {
+                    return Ok(Some(format!(
+                        "Nothing was merged. {}",
+                        card::sentence(&error)
+                    )));
+                }
             }
         }
         if let Some(problem) = card::merge_problem(state, &record, status, &work, self.now_ms()) {
@@ -552,7 +578,10 @@ impl Forge {
                 "Nothing was merged. The checks changed after the card was shown.".to_owned(),
             ));
         }
-        Ok(None)
+        match joint {
+            Some(joint) => self.joint_problem(state, joint).await,
+            None => Ok(None),
+        }
     }
 
     async fn refuse(
@@ -573,6 +602,7 @@ impl Forge {
                 reason.clone(),
             )
             .await?;
+        crash_point("forge.merge.after-refusal");
         self.repost(card.task_id, MergeOutcome::Refused { reason })
             .await
     }
@@ -892,10 +922,15 @@ impl Forge {
         self.store.clock().now_ms()
     }
 
-    async fn settled_status(&self, dir: &std::path::Path, url: &str) -> Result<PullRequest> {
+    async fn settled_status(
+        &self,
+        dir: &std::path::Path,
+        url: &str,
+        attempts: u32,
+    ) -> Result<PullRequest> {
         let host = self.host_of(url);
         let mut status = host.read(dir, url).await?;
-        for _ in 1..READ_ATTEMPTS {
+        for _ in 1..attempts {
             if !status.is_undecided() {
                 break;
             }

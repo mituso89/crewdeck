@@ -1,12 +1,12 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use crewdeck_store::{
-    BatchState, BatchTask, Error, MergeBatch, NewAgentSession, NewMergeBatch, Store,
+    BatchState, BatchTask, ClosingNote, Error, MergeBatch, NewAgentSession, NewMergeBatch, Store,
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardPurpose, CardShape, CommitIntoTarget, DecisionOption,
-    MoveStart, Project, ReviewRequest, ReviewVerdict, SessionRole, SessionState, TaskEvent,
-    TaskEventKind, TaskId, TaskState, WorkerLocation,
+    FinishMode, InboxRecipient, MoveStart, Project, ReviewRequest, ReviewVerdict, SessionRole,
+    SessionState, TaskEvent, TaskEventKind, TaskId, TaskState, WorkerLocation,
 };
 use tempfile::TempDir;
 
@@ -45,6 +45,7 @@ impl Fixture {
 
     fn joined(&self, count: usize, head: &str) -> NewMergeBatch {
         NewMergeBatch {
+            finish_mode: FinishMode::Land,
             change: CommitIntoTarget {
                 project_id: self.project.id,
                 base: "main".to_owned(),
@@ -92,6 +93,12 @@ impl Fixture {
     fn on_card(&self, card: &Card) -> MergeBatch {
         let reader = self.store.reader().unwrap();
         reader.merge_batch_on_card(card.id).unwrap().unwrap()
+    }
+
+    fn waiting_for_the_assistant(&self) -> usize {
+        let reader = self.store.reader().unwrap();
+        let waiting = reader.unacknowledged_inbox_messages(&InboxRecipient::Assistant);
+        waiting.unwrap().len()
     }
 
     fn events(&self, task_id: TaskId) -> Vec<TaskEventKind> {
@@ -344,6 +351,30 @@ async fn closing_a_batch_leaves_its_tasks_waiting() {
 }
 
 #[tokio::test]
+async fn every_pull_request_batch_of_a_target_is_remembered_with_the_tasks_it_left_out() {
+    let fixture = Fixture::new().await;
+    fixture.open(fixture.joined(2, "landing")).await;
+    let mut first = fixture.joined(3, "combined");
+    first.finish_mode = FinishMode::PullRequest;
+    first.tasks[2].left_out = Some("conflict".to_owned());
+    let expected = first.tasks.clone();
+    let batch = fixture.open(first).await;
+    let writer = fixture.store.writer();
+    assert!(writer.close_merge_batch(batch.id, "not now").await.unwrap());
+    let mut other = fixture.joined(2, "other");
+    other.finish_mode = FinishMode::PullRequest;
+    other.change.base = "release".to_owned();
+    let on_release = other.tasks.clone();
+    fixture.open(other).await;
+
+    let reader = fixture.store.reader().unwrap();
+    let batched = |base| reader.tasks_ever_batched(fixture.project.id, base).unwrap();
+    assert_eq!(batched("main"), expected);
+    assert_eq!(batched("release"), on_release);
+    assert!(batched("develop").is_empty());
+}
+
+#[tokio::test]
 async fn an_answered_card_keeps_its_batch_until_the_answer_is_carried_out() {
     let fixture = Fixture::new().await;
     let batch = fixture.open(fixture.joined(2, "combined")).await;
@@ -496,4 +527,128 @@ async fn a_task_that_moves_or_moved_is_never_offered_on_a_shared_card() {
     assert!(card.body_html.contains("moved to another computer"));
     assert!(offer(fixture.joined(3, "third")).await.is_none());
     assert!(offer(fixture.joined(2, "fourth")).await.is_some());
+}
+
+async fn pressed_for_pull_requests(fixture: &Fixture) -> (MergeBatch, Card, Vec<Card>) {
+    let writer = fixture.store.writer();
+    let decision = || CardShape::Decision {
+        options: vec![DecisionOption {
+            id: "merge".to_owned(),
+            label: "Merge".to_owned(),
+            recommended: true,
+        }],
+        answer: None,
+        expired_at_ms: None,
+    };
+    let mut own = Vec::new();
+    for task_id in &fixture.tasks {
+        let card = writer
+            .emit_card_without_resume(*task_id, "Merge?", "<p>one</p>", decision())
+            .await
+            .unwrap();
+        own.push(card);
+    }
+    let batch = fixture
+        .open(NewMergeBatch {
+            finish_mode: FinishMode::PullRequest,
+            ..fixture.joined(2, "combined")
+        })
+        .await;
+    let card = writer
+        .post_merge_batch_card(batch.id, "Merge together?", "<p>all</p>", decision())
+        .await
+        .unwrap()
+        .unwrap();
+    (batch, card, own)
+}
+
+#[tokio::test]
+async fn one_press_answers_only_the_cards_of_the_joined_tasks_and_tells_the_assistant_once() {
+    let fixture = Fixture::new().await;
+    let (batch, shared, own) = pressed_for_pull_requests(&fixture).await;
+    let writer = fixture.store.writer();
+    let early = writer.answer_card_in_batch(batch.id, own[0].id, "merge");
+    assert!(
+        matches!(early.await, Err(Error::Invalid(_))),
+        "no press yet"
+    );
+
+    writer
+        .answer_decision(shared.id, "merge", None)
+        .await
+        .unwrap();
+    let told = fixture.waiting_for_the_assistant();
+    for card in &own[..2] {
+        let answered = writer
+            .answer_card_in_batch(batch.id, card.id, "merge")
+            .await
+            .unwrap();
+        assert!(matches!(
+            answered.shape,
+            CardShape::Decision {
+                answer: Some(_),
+                ..
+            }
+        ));
+    }
+    let outside = writer.answer_card_in_batch(batch.id, own[2].id, "merge");
+    assert!(matches!(outside.await, Err(Error::Invalid(_))));
+    assert_eq!(told, 1);
+    assert_eq!(fixture.waiting_for_the_assistant(), told);
+}
+
+#[tokio::test]
+async fn a_pressed_batch_of_pull_requests_stays_while_its_first_tasks_finish() {
+    let fixture = Fixture::new().await;
+    let (batch, shared, _) = pressed_for_pull_requests(&fixture).await;
+    let writer = fixture.store.writer();
+    writer
+        .answer_decision(shared.id, "merge", None)
+        .await
+        .unwrap();
+    writer
+        .transition_task(fixture.tasks[0], TaskState::Cancelled, None)
+        .await
+        .unwrap();
+
+    assert!(!writer.close_merge_batch(batch.id, "not now").await.unwrap());
+    assert_eq!(fixture.on_card(&shared).state, BatchState::Open);
+}
+
+#[tokio::test]
+async fn a_batch_of_pull_requests_ends_once_together_with_its_note() {
+    for (all_merged, state) in [(true, BatchState::Landed), (false, BatchState::Refused)] {
+        let fixture = Fixture::new().await;
+        let (batch, shared, _) = pressed_for_pull_requests(&fixture).await;
+        let note = ClosingNote {
+            task_id: fixture.tasks[1],
+            title: "1 of 2 merged".to_owned(),
+            body_html: "<p>why</p>".to_owned(),
+        };
+        let writer = fixture.store.writer();
+        for _ in 0..2 {
+            writer
+                .end_pull_request_batch(batch.id, all_merged, Some(note.clone()))
+                .await
+                .unwrap();
+        }
+        assert_eq!(fixture.on_card(&shared).state, state);
+        let cards = fixture
+            .store
+            .reader()
+            .unwrap()
+            .cards(fixture.tasks[1])
+            .unwrap();
+        let notes = cards
+            .iter()
+            .filter(|card| card.title == note.title && card.shape == CardShape::Note)
+            .count();
+        assert_eq!(notes, 1);
+    }
+
+    let fixture = Fixture::new().await;
+    let batch = fixture.open(fixture.joined(2, "combined")).await;
+    let writer = fixture.store.writer();
+    let landing = writer.end_pull_request_batch(batch.id, true, None);
+    assert!(matches!(landing.await, Err(Error::Invalid(_))));
 }

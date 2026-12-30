@@ -1773,6 +1773,7 @@ async fn a_task_that_moves_takes_its_shared_card_and_its_joined_commit_away() {
     writer
         .open_merge_batch(
             NewMergeBatch {
+                finish_mode: crewdeck_types::FinishMode::Land,
                 change: CommitIntoTarget {
                     project_id: task.project_id,
                     base: "main".to_owned(),

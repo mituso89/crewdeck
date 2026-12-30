@@ -311,6 +311,10 @@ impl Error {
         }
     }
 
+    pub(crate) fn says_target_just_moved(&self) -> bool {
+        matches!(self, Self::Gh { stderr, .. } if says_base_moved(&stderr.to_ascii_lowercase()))
+    }
+
     pub(crate) fn proves_merge_was_not_applied(&self) -> bool {
         match self {
             Self::GhMissing { .. } | Self::GhNotStarted { .. } => true,
@@ -318,6 +322,10 @@ impl Error {
             _ => false,
         }
     }
+}
+
+fn says_base_moved(lower: &str) -> bool {
+    lower.contains("base branch was modified")
 }
 
 fn is_known_refusal(stderr: &str) -> bool {
@@ -337,6 +345,7 @@ fn is_known_refusal(stderr: &str) -> bool {
         && has(&["expected", "failing", "failed", "pending", "in progress"]);
     !unclear
         && (required_check
+            || says_base_moved(&lower)
             || has(&[
                 "is not mergeable",
                 "head branch was modified",

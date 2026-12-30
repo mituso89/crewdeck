@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::error_chain;
+use crewdeck_forge::{HostWords, MERGE_OPTION_ID, OfferedMerge};
 use crewdeck_git::{Combined, Git, JoinOutcome, Joining, TaskWorktree};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
@@ -22,24 +23,129 @@ use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::prompt::batch_reviewer_brief;
 use crate::review::{GateOutcome, ReviewGate, ReviewSubject};
 
-const CHANGED_REASON: &str =
-    "the tasks that can land together, or their target branch, changed after this card was posted";
-const NOT_TOGETHER_REASON: &str =
-    "fewer than two of these tasks can land together now; each task has its own card";
+pub(crate) const CHANGED_REASON: &str =
+    "the tasks that can go together, or their target branch, changed after this card was posted";
+pub(crate) const NOT_TOGETHER_REASON: &str =
+    "fewer than two of these tasks can go together now; each task has its own card";
 
-struct Candidate {
-    state: LocalState,
+pub(crate) struct Candidate {
+    pub(crate) state: LocalState,
     record: LocalMergeCard,
     base_head: String,
     worktree: TaskWorktree,
+    request: Option<u64>,
 }
 
-struct LeftOut {
+pub(crate) struct LeftOut {
     candidate: Candidate,
     reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Together {
+    Land,
+    Merge(HostWords),
+}
+
+impl Together {
+    fn finish_mode(self) -> FinishMode {
+        match self {
+            Self::Land => FinishMode::Land,
+            Self::Merge(_) => FinishMode::PullRequest,
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::Merge(_) => "merge",
+        }
+    }
+
+    fn option_id(self) -> &'static str {
+        match self {
+            Self::Land => LAND_OPTION,
+            Self::Merge(_) => MERGE_OPTION_ID,
+        }
+    }
+
+    fn title(self, count: usize) -> String {
+        match self {
+            Self::Land => format!("Land these {count} tasks together?"),
+            Self::Merge(words) => format!("Merge these {count} {}s?", words.request),
+        }
+    }
+
+    fn label(self, count: usize) -> String {
+        match self {
+            Self::Land => format!("Land {count} tasks"),
+            Self::Merge(words) => format!("Merge {count} {}s", words.request),
+        }
+    }
+}
+
 impl Candidate {
+    pub(crate) fn of_request(
+        state: LocalState,
+        worktree: TaskWorktree,
+        offer: &OfferedMerge,
+        target: &str,
+    ) -> Self {
+        Self {
+            record: LocalMergeCard {
+                card_id: offer.card_id,
+                posted_seq: 0,
+                branch: worktree.branch.clone(),
+                base: offer.base.clone(),
+                base_head: Some(target.to_owned()),
+                head: offer.head.clone(),
+            },
+            base_head: target.to_owned(),
+            worktree,
+            request: Some(offer.number),
+            state,
+        }
+    }
+
+    pub(crate) fn are_all_of(candidates: &[Self], batch: &MergeBatch) -> bool {
+        candidates.len() == batch.tasks.len()
+            && candidates.iter().all(|one| {
+                one.base_head == batch.change.base_head
+                    && batch.tasks.iter().any(|task| one.is_on(task))
+            })
+    }
+
+    pub(crate) fn change(&self) -> CommitIntoTarget {
+        CommitIntoTarget {
+            project_id: self.state.project.id,
+            base: self.record.base.clone(),
+            base_head: self.base_head.clone(),
+            head: self.record.head.clone(),
+        }
+    }
+
+    pub(crate) fn split_as(
+        candidates: Vec<Self>,
+        batch: &MergeBatch,
+    ) -> Result<(Vec<Self>, Vec<LeftOut>), Vec<Self>> {
+        if !Self::are_all_of(&candidates, batch) {
+            return Err(candidates);
+        }
+        let known = |candidate: &Self| batch.tasks.iter().find(|task| candidate.is_on(task));
+        let (mut joined, mut left_out) = (Vec::new(), Vec::new());
+        for candidate in candidates {
+            match known(&candidate).and_then(|task| task.left_out.clone()) {
+                Some(reason) => left_out.push(LeftOut { candidate, reason }),
+                None => joined.push(candidate),
+            }
+        }
+        Ok((joined, left_out))
+    }
+
+    pub(crate) fn is_on(&self, task: &BatchTask) -> bool {
+        task.task_id == self.state.task.id && task.head == self.record.head
+    }
+
     fn key(&self) -> String {
         key_of(&self.state)
     }
@@ -54,11 +160,11 @@ impl Candidate {
     }
 }
 
-fn key_of(state: &LocalState) -> String {
+pub(crate) fn key_of(state: &LocalState) -> String {
     state.project.task_key(state.task.number)
 }
 
-fn listed(items: &[String]) -> String {
+pub(crate) fn listed(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
@@ -88,6 +194,7 @@ where
         };
         let git = self.git(&project);
         let mut waiting = BTreeMap::<String, Vec<Candidate>>::new();
+        let open = batches_of(open, FinishMode::Land);
         if project.finish_mode == FinishMode::Land {
             for task in tasks {
                 let state = self.state(task.id).await?;
@@ -111,36 +218,43 @@ where
         let mut news = Vec::new();
         for (base, candidates) in waiting {
             let current = open.iter().find(|batch| batch.change.base == base);
-            news.extend(
-                self.offer_batch(&project, &git, candidates, current)
-                    .await?,
-            );
+            let mut joining = Vec::new();
+            let mut left_out = Vec::new();
+            for candidate in candidates {
+                match git
+                    .check_landable(&candidate.worktree, &candidate.record.head)
+                    .await
+                {
+                    Ok(()) => joining.push(candidate),
+                    Err(error) => left_out.push(LeftOut {
+                        candidate,
+                        reason: error_chain(&error),
+                    }),
+                }
+            }
+            match self
+                .offer_batch(&project, &git, Together::Land, joining, left_out, current)
+                .await
+            {
+                Ok(offered) => news.extend(offered),
+                Err(error) => {
+                    tracing::warn!(?error, %project_id, base, "offering finished tasks to land together failed");
+                }
+            }
         }
         Ok(news)
     }
 
-    async fn offer_batch(
+    pub(crate) async fn offer_batch(
         &self,
         project: &Project,
         git: &Git,
-        candidates: Vec<Candidate>,
+        together: Together,
+        joining: Vec<Candidate>,
+        mut left_out: Vec<LeftOut>,
         current: Option<&MergeBatch>,
     ) -> Result<Option<String>, AssistantToolError> {
-        let mut joining = Vec::new();
-        let mut left_out = Vec::new();
-        for candidate in candidates {
-            match git
-                .check_landable(&candidate.worktree, &candidate.record.head)
-                .await
-            {
-                Ok(()) => joining.push(candidate),
-                Err(error) => left_out.push(LeftOut {
-                    candidate,
-                    reason: error_chain(&error),
-                }),
-            }
-        }
-        let combined = match combine(git, &joining).await {
+        let combined = match combine(git, together, &joining).await {
             Ok(combined) => combined,
             Err(error) => {
                 self.withdraw_any(git, current).await?;
@@ -169,6 +283,7 @@ where
             return Ok(None);
         };
         let new = NewMergeBatch {
+            finish_mode: together.finish_mode(),
             change: CommitIntoTarget {
                 project_id: project.id,
                 base: lead.record.base.clone(),
@@ -212,20 +327,23 @@ where
                 batch
             }
         };
-        self.advance(project, git, &batch, &joined, &left_out)
+        self.advance(project, git, together, &batch, &joined, &left_out)
             .await
             .map(Some)
     }
 
-    async fn advance(
+    pub(crate) async fn advance(
         &self,
         project: &Project,
         git: &Git,
+        together: Together,
         batch: &MergeBatch,
         joined: &[Candidate],
         left_out: &[LeftOut],
     ) -> Result<String, AssistantToolError> {
         let keys = listed(&joined.iter().map(Candidate::key).collect::<Vec<_>>());
+        let verb = together.verb();
+        let offers = |card: &Card| card.offers(together.option_id());
         let [lead, ..] = joined else {
             return Err(AssistantToolError::Internal(
                 "a merge batch without tasks cannot be offered".to_owned(),
@@ -234,10 +352,10 @@ where
         let offered = match batch.card_id {
             Some(card_id) => read_store(&self.store, move |reader| reader.card(card_id))
                 .await?
-                .filter(|card| offers_land(card) || is_open_decision(card)),
+                .filter(|card| offers(card) || is_open_decision(card)),
             None => None,
         };
-        let needs_card = !offered.as_ref().is_some_and(offers_land);
+        let needs_card = !offered.as_ref().is_some_and(offers);
         let mut checks_html = String::new();
         if needs_card {
             let (checks, _) = self
@@ -250,11 +368,11 @@ where
                 CheckStanding::Passed => checks_html = checks.html(),
                 CheckStanding::Missing | CheckStanding::Waiting => {
                     return Ok(format!(
-                        "crewdeck now runs the required checks of this project on {keys} joined into one commit. When they pass, it goes on to offer one card that lands them together. Each task keeps its own merge card. You need to do nothing for this."
+                        "crewdeck now runs the required checks of this project on {keys} joined into one commit. When they pass, it goes on to offer one card to {verb} them together. Each task keeps its own merge card. You need to do nothing for this."
                     ));
                 }
                 CheckStanding::Failed => {
-                    let body = failed_batch_body(batch, joined, &checks);
+                    let body = failed_batch_body(verb, batch, joined, &checks);
                     if offered.is_none_or(|card| card.body_html != body) {
                         self.store
                             .writer()
@@ -268,7 +386,7 @@ where
                             .map_err(map_store_error)?;
                     }
                     return Ok(format!(
-                        "The required checks did not pass on {keys} joined into one commit, so these tasks cannot land together now. A card tells the user. Each task keeps its own merge card. You need to do nothing for this."
+                        "The required checks did not pass on {keys} joined into one commit, so these tasks cannot {verb} together now. A card tells the user. Each task keeps its own merge card. You need to do nothing for this."
                     ));
                 }
             }
@@ -311,12 +429,12 @@ where
                 Ok(GateOutcome::Pass) => {}
                 Ok(GateOutcome::Waiting(_)) => {
                     return Ok(format!(
-                        "An independent review now looks at {keys} joined into one commit. When it reports, crewdeck posts one card that lands them together. Each task keeps its own merge card. You need to do nothing for this."
+                        "An independent review now looks at {keys} joined into one commit. When it reports, crewdeck posts one card to {verb} them together. Each task keeps its own merge card. You need to do nothing for this."
                     ));
                 }
                 Err(AssistantToolError::Refused(reason) | AssistantToolError::Internal(reason)) => {
                     return Ok(format!(
-                        "{keys} could land together, but crewdeck does not offer that yet: {reason}. Each task keeps its own merge card."
+                        "{keys} could {verb} together, but crewdeck does not offer that yet: {reason}. Each task keeps its own merge card."
                     ));
                 }
             }
@@ -326,7 +444,7 @@ where
         if needs_card {
             let shown = review.as_ref().map(|(html, _)| html.as_str());
             let lead_html = format!("{}{checks_html}", shown.unwrap_or_default());
-            let body = batch_card_body(git, batch, joined, left_out, &lead_html).await?;
+            let body = batch_card_body(git, together, batch, joined, left_out, &lead_html).await?;
             let recommended = review
                 .as_ref()
                 .is_none_or(|(_, verdict)| *verdict == ReviewVerdict::LooksGood);
@@ -334,19 +452,19 @@ where
                 .writer()
                 .post_merge_batch_card(
                     batch.id,
-                    format!("Land these {} tasks together?", joined.len()),
+                    together.title(joined.len()),
                     body,
-                    batch_card_shape(joined.len(), recommended),
+                    batch_card_shape(together, joined.len(), recommended),
                 )
                 .await
                 .map_err(map_store_error)?;
         }
         Ok(format!(
-            "One card offers to land {keys} together. Each task also keeps its own merge card, and the user picks. You need to do nothing for this."
+            "One card offers to {verb} {keys} together. Each task also keeps its own merge card, and the user picks. You need to do nothing for this."
         ))
     }
 
-    async fn withdraw_any(
+    pub(crate) async fn withdraw_any(
         &self,
         git: &Git,
         batch: Option<&MergeBatch>,
@@ -357,7 +475,7 @@ where
         }
     }
 
-    async fn withdraw(
+    pub(crate) async fn withdraw(
         &self,
         git: &Git,
         batch: &MergeBatch,
@@ -387,13 +505,16 @@ where
         })
         .await?;
         let git = self.git(project);
-        for batch in open.iter().filter(|batch| batch.change.base == base) {
+        for batch in batches_of(open, FinishMode::Land)
+            .iter()
+            .filter(|batch| batch.change.base == base)
+        {
             self.withdraw(&git, batch, reason).await?;
         }
         Ok(())
     }
 
-    async fn let_go(&self, git: &Git, batch: &MergeBatch, still_used: Option<&str>) {
+    pub(crate) async fn let_go(&self, git: &Git, batch: &MergeBatch, still_used: Option<&str>) {
         if still_used == Some(batch.change.head.as_str()) {
             return;
         }
@@ -712,7 +833,17 @@ where
     }
 }
 
-fn failed_batch_body(batch: &MergeBatch, joined: &[Candidate], checks: &RequiredChecks) -> String {
+pub(crate) fn batches_of(mut open: Vec<MergeBatch>, mode: FinishMode) -> Vec<MergeBatch> {
+    open.retain(|batch| batch.finish_mode == mode);
+    open
+}
+
+fn failed_batch_body(
+    verb: &str,
+    batch: &MergeBatch,
+    joined: &[Candidate],
+    checks: &RequiredChecks,
+) -> String {
     let tasks = joined
         .iter()
         .map(|candidate| {
@@ -725,14 +856,14 @@ fn failed_batch_body(batch: &MergeBatch, joined: &[Candidate], checks: &Required
         .collect::<String>();
     let base = escape_html(&batch.change.base);
     format!(
-        "<p>Each of these finished tasks is ready on its own card, but joined into one commit they do not pass every required check, so they cannot land together:</p><ul>{tasks}</ul>{}<p class=\"faint\">combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Check again runs the checks that did not pass once more. Or land one task on its own card first; the next one is then checked together with it.</p>",
+        "<p>Each of these finished tasks is ready on its own card, but joined into one commit they do not pass every required check, so they cannot {verb} together:</p><ul>{tasks}</ul>{}<p class=\"faint\">combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Check again runs the checks that did not pass once more. Or {verb} one task on its own card first; the next one is then checked together with it.</p>",
         checks.html(),
         escape_html(&short(&batch.change.head)),
         escape_html(&short(&batch.change.base_head)),
     )
 }
 
-fn answered_at(events: &[TaskEvent], card_id: CardId) -> Option<i64> {
+pub(crate) fn answered_at(events: &[TaskEvent], card_id: CardId) -> Option<i64> {
     events.iter().find_map(|event| match &event.kind {
         TaskEventKind::DecisionAnswered {
             card_id: answered, ..
@@ -774,10 +905,15 @@ async fn candidate(git: &Git, state: LocalState) -> crewdeck_git::Result<Option<
         record,
         base_head: inspection.base_head,
         worktree,
+        request: None,
     }))
 }
 
-async fn combine(git: &Git, joining: &[Candidate]) -> crewdeck_git::Result<Option<Combined>> {
+async fn combine(
+    git: &Git,
+    together: Together,
+    joining: &[Candidate],
+) -> crewdeck_git::Result<Option<Combined>> {
     let [first, _, ..] = joining else {
         return Ok(None);
     };
@@ -795,7 +931,11 @@ async fn combine(git: &Git, joining: &[Candidate]) -> crewdeck_git::Result<Optio
             }
         })
         .collect::<Vec<_>>();
-    git.combine(&first.base_head, &tasks).await.map(Some)
+    match together {
+        Together::Land => git.combine(&first.base_head, &tasks).await,
+        Together::Merge(_) => git.combine_squashed(&first.base_head, &tasks).await,
+    }
+    .map(Some)
 }
 
 fn conflict_reason(files: &[String]) -> String {
@@ -817,15 +957,15 @@ fn conflict_reason(files: &[String]) -> String {
     }
 }
 
-fn short(commit: &str) -> String {
+pub(crate) fn short(commit: &str) -> String {
     commit.chars().take(SHORT_HEAD_CHARS).collect()
 }
 
-fn batch_card_shape(count: usize, recommended: bool) -> CardShape {
+fn batch_card_shape(together: Together, count: usize, recommended: bool) -> CardShape {
     CardShape::Decision {
         options: vec![DecisionOption {
-            id: LAND_OPTION.to_owned(),
-            label: format!("Land {count} tasks"),
+            id: together.option_id().to_owned(),
+            label: together.label(count),
             recommended,
         }],
         answer: None,
@@ -835,6 +975,7 @@ fn batch_card_shape(count: usize, recommended: bool) -> CardShape {
 
 async fn batch_card_body(
     git: &Git,
+    together: Together,
     batch: &MergeBatch,
     joined: &[Candidate],
     left_out: &[LeftOut],
@@ -857,9 +998,14 @@ async fn batch_card_body(
             })
             .collect::<String>();
         tasks.push_str(&format!(
-            "<li><b>{}</b> {}<ul>{commits}</ul></li>",
+            "<li><b>{}</b> {}{}<ul>{commits}</ul></li>",
             escape_html(&candidate.key()),
             escape_html(&candidate.state.task.title),
+            match (together, candidate.request) {
+                (Together::Merge(words), Some(number)) =>
+                    format!(" · {} {}{number}", words.request, words.number_mark),
+                _ => String::new(),
+            },
         ));
     }
     let left_out = if left_out.is_empty() {
@@ -889,8 +1035,26 @@ async fn batch_card_body(
             .fold(0, u64::saturating_add)
     };
     let base = escape_html(&batch.change.base);
+    let (lead, end) = match together {
+        Together::Land => (
+            format!(
+                "These finished tasks fit together. Landing puts exactly these commits into <code>{base}</code>:"
+            ),
+            format!(
+                "Each task gets one merge commit, and its own commits land unchanged. <code>{base}</code> moves forward on this machine, and every task then finishes with its own record. If anything on this card moved, nothing lands. To land or discard one task alone, use its own card."
+            ),
+        ),
+        Together::Merge(HostWords { host, request, .. }) => (
+            format!(
+                "These {request}s fit together. One press merges exactly these commits into <code>{base}</code> on {host}, one {request} after another:"
+            ),
+            format!(
+                "Each {request} becomes one squashed commit, in this order. If anything on this card moved before you press, nothing is merged. crewdeck stops at the first {request} that cannot be merged; the ones before it stay merged, and the rest keep their own cards. Your own checkout is not changed; pull to get the merged work. After its merge, each task's worktree and branch on this computer are removed, with any ignored files in them. To merge or discard one task alone, use its own card."
+            ),
+        ),
+    };
     Ok(format!(
-        "{lead_html}<p>These finished tasks fit together. Landing puts exactly these commits into <code>{base}</code>:</p><ul>{tasks}</ul>{left_out}<p class=\"faint\">{} {} · +{} -{} · combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>Each task gets one merge commit, and its own commits land unchanged. <code>{base}</code> moves forward on this machine, and every task then finishes with its own record. If anything on this card moved, nothing lands. To land or discard one task alone, use its own card.</p>",
+        "{lead_html}<p>{lead}</p><ul>{tasks}</ul>{left_out}<p class=\"faint\">{} {} · +{} -{} · combined commit <code>{}</code> · onto <code>{base}</code> at <code>{}</code></p><p>{end}</p>",
         changed.len(),
         plural(changed.len(), "file", "files"),
         lines(|counts| counts.added),

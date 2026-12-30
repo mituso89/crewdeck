@@ -2,7 +2,7 @@ mod batches;
 mod checks;
 mod moving;
 
-pub use batches::LANDED_TOGETHER_REASON;
+pub use batches::{ClosingNote, LANDED_TOGETHER_REASON};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -1449,7 +1449,9 @@ impl Writer {
         let cards_version = self.cards_version.clone();
         let inbox_version = self.inbox_version.clone();
         self.write_with_hook(
-            move |tx, now| answer_decision_in_tx(tx, card_id, option_id, None, note, now),
+            move |tx, now| {
+                answer_decision_in_tx(tx, card_id, option_id, AnswerFrom::Button, note, now)
+            },
             move |_| {
                 cards_version.send_modify(|version| *version += 1);
                 inbox_version.send_modify(|version| *version += 1);
@@ -1478,7 +1480,7 @@ impl Writer {
                     tx,
                     card_id,
                     PERMISSION_ALLOW.to_owned(),
-                    Some(ALLOW_AND_REMEMBER_LABEL.to_owned()),
+                    AnswerFrom::Labelled(ALLOW_AND_REMEMBER_LABEL.to_owned()),
                     None,
                     now,
                 )?;
@@ -3082,11 +3084,17 @@ fn remember_command_in_tx(
     Ok(())
 }
 
+enum AnswerFrom {
+    Button,
+    Labelled(String),
+    SharedCard,
+}
+
 fn answer_decision_in_tx(
     tx: &Transaction<'_>,
     card_id: CardId,
     option_id: String,
-    shown_label: Option<String>,
+    from: AnswerFrom,
     note: Option<String>,
     now: i64,
 ) -> Result<Card> {
@@ -3123,14 +3131,19 @@ fn answer_decision_in_tx(
             "card {card_id} has no option {option_id}"
         )));
     };
-    let label = shown_label.unwrap_or(option_label);
+    let tells_assistant = !matches!(from, AnswerFrom::SharedCard);
+    let label = match from {
+        AnswerFrom::Labelled(label) => label,
+        AnswerFrom::Button | AnswerFrom::SharedCard => option_label,
+    };
     tx.execute(
         "UPDATE cards SET answer = ?1, resolved_at_ms = ?2 WHERE id = ?3",
         params![option_id, now, card_id.to_string()],
     )?;
     *answer = Some(option_id.clone());
     card.resolved_at_ms = Some(now);
-    if queries::card_origin(tx, card_id)?.is_some_and(CardOrigin::wants_answers) {
+    if tells_assistant && queries::card_origin(tx, card_id)?.is_some_and(CardOrigin::wants_answers)
+    {
         queries::insert_inbox_message(
             tx,
             &InboxRecipient::Assistant,

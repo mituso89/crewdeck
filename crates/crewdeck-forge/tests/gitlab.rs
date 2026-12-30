@@ -259,9 +259,10 @@ async fn an_existing_request_is_used_again_but_never_one_from_a_fork() {
 
     let other = Fixture::new().await;
     let (task, _, head) = other.finished_task().await;
-    other.gitlab.script().request = Some(json!({
-        "iid": 7, "state": "opened", "source_project_id": 99, "target_project_id": 5
-    }));
+    other.gitlab.script().requests = vec![json!({
+        "iid": 7, "state": "opened", "source_branch": Git::branch_name(task),
+        "source_project_id": 99, "target_project_id": 5
+    })];
     let error = other.forge.open_pr(task, &head).await.unwrap_err();
     assert!(
         error
@@ -338,12 +339,7 @@ async fn only_the_pipeline_of_the_shown_commit_counts() {
     let (_, problem) = fixture.card(task).await;
     assert_eq!(problem.as_deref(), Some("These checks failed: pipeline."));
 
-    fixture
-        .gitlab
-        .script()
-        .request
-        .as_mut()
-        .unwrap()
+    fixture.gitlab.script().requests[0]
         .as_object_mut()
         .unwrap()
         .remove("head_pipeline");
@@ -393,7 +389,7 @@ async fn a_failed_pipeline_blocks_the_merge_even_when_gitlab_would_allow_it() {
 async fn every_reason_not_to_merge_is_told_in_plain_words() {
     let fixture = Fixture::new().await;
     let (task, _, _) = fixture.opened().await;
-    let ready = fixture.gitlab.script().request.clone().unwrap();
+    let ready = fixture.gitlab.script().requests[0].clone();
     let cases: [(&str, Value, &str); 8] = [
         ("draft", json!(true), "The merge request is a draft."),
         ("has_conflicts", json!(true), "conflicts with main"),
@@ -429,14 +425,14 @@ async fn every_reason_not_to_merge_is_told_in_plain_words() {
         ),
     ];
     for (field, value, expected) in cases {
-        fixture.gitlab.script().request = Some(ready.clone());
+        fixture.gitlab.script().requests = vec![ready.clone()];
         fixture.gitlab.set(field, value);
         let (card, problem) = fixture.card(task).await;
         let problem = problem.unwrap();
         assert!(problem.contains(expected), "{expected}: {problem}");
         assert!(!options(&card).contains(&MERGE_OPTION_ID.to_owned()));
     }
-    fixture.gitlab.script().request = Some(ready);
+    fixture.gitlab.script().requests = vec![ready];
     for (field, value, expected) in [
         ("squash_option", json!("never"), "does not allow squash"),
         ("merge_trains_enabled", json!(true), "uses a merge queue"),

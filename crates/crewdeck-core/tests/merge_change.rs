@@ -512,6 +512,7 @@ async fn a_shared_card_shows_the_combined_change_and_the_review_of_it() {
         .id;
     let findings = vec![finding(Some(3), "the two tasks disagree")];
     let new = NewMergeBatch {
+        finish_mode: crewdeck_types::FinishMode::Land,
         change: CommitIntoTarget {
             project_id,
             base: "main".to_owned(),

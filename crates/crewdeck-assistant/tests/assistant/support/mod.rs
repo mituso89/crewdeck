@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_assistant::{Assistant, AssistantConfig};
@@ -210,11 +210,17 @@ impl Fixture {
         self.read(|reader| reader.sessions(task_id))
     }
 
-    pub async fn wait_for_assistant_log(
-        &self,
-        predicate: impl Fn(&[Value]) -> bool + Send + 'static,
-    ) -> Vec<Value> {
-        wait_for_log(&self.assistant_log, predicate).await
+    pub async fn wait_for_assistant_log(&self, predicate: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let mut lines = Vec::new();
+        self.wait_through_steps(
+            || {
+                lines = read_log_lines(&self.assistant_log);
+                predicate(&lines)
+            },
+            "the assistant log",
+        )
+        .await;
+        lines
     }
 
     pub async fn wait_for_crew_log(
@@ -249,16 +255,39 @@ impl Fixture {
     }
 
     pub async fn wait_for_assistant_empty(&self) {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                if self.assistant_messages().is_empty() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(2)).await;
+        self.wait_through_steps(
+            || self.assistant_messages().is_empty(),
+            "the assistant inbox to empty",
+        )
+        .await;
+    }
+
+    pub async fn wait_through_steps(&self, mut check: impl FnMut() -> bool, what: &str) {
+        let mut progress = self.progress();
+        let mut last_step = Instant::now();
+        while !check() {
+            let now = self.progress();
+            if now != progress {
+                progress = now;
+                last_step = Instant::now();
             }
-        })
-        .await
-        .expect("timed out waiting for the assistant inbox to empty");
+            assert!(
+                last_step.elapsed() < WAIT,
+                "timed out waiting for {what}: nothing happened for {WAIT:?}; assistant log so far:\n{}",
+                std::fs::read_to_string(&self.assistant_log).unwrap_or_default()
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    fn progress(&self) -> (usize, usize, u64) {
+        let events = self
+            .tasks()
+            .iter()
+            .map(|task| self.read(|reader| reader.events(task.id)).len())
+            .sum();
+        let logged = std::fs::metadata(&self.assistant_log).map_or(0, |log| log.len());
+        (events, self.assistant_messages().len(), logged)
     }
 
     pub async fn stop(self, assistant: Assistant, crew: CrewSupervisor<AcpRuntime>) {
@@ -600,15 +629,21 @@ impl FakeGh {
             .count()
     }
 
+    fn save(&self, state: &Value) {
+        let next = self.state.with_extension("next");
+        std::fs::write(&next, state.to_string()).expect("next gh state");
+        std::fs::rename(next, &self.state).expect("gh state");
+    }
+
     pub fn set(&self, field: &str, value: Value) {
         let mut state = self.state();
         state[field] = value;
-        std::fs::write(&self.state, state.to_string()).expect("gh state");
+        self.save(&state);
     }
 
     pub fn set_pr(&self, field: &str, value: Value) {
         let mut state = self.state();
         state["prs"][0][field] = value;
-        std::fs::write(&self.state, state.to_string()).expect("gh state");
+        self.save(&state);
     }
 }

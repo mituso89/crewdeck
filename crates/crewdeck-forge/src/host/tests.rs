@@ -7,15 +7,16 @@ use std::time::Duration;
 use crewdeck_git::Git;
 use crewdeck_store::Store;
 use crewdeck_types::{
-    Card, CardShape, CareLevel, MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON, TaskId,
+    Card, CardShape, CareLevel, CommitIntoTarget, MERGE_REQUEST_CLOSED_REASON,
+    MERGE_REQUEST_MERGED_REASON, Project, TaskId,
 };
 use tempfile::TempDir;
 
-use super::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use super::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
 use crate::{
     CHECK_AGAIN_OPTION_ID, CheckResult, CheckState, DISCARD_OPTION_ID, EndingKind, Error, Forge,
-    MERGE_OPTION_ID, MergeAnswer, MergeCardOutcome, MergeOutcome, MergeReadiness, PullRequest,
-    PullRequestState, Result, ReviewDecision,
+    JointMerge, MERGE_OPTION_ID, MergeAnswer, MergeCardOutcome, MergeOutcome, MergeReadiness,
+    OfferedMerge, PullRequest, PullRequestState, Result, ReviewDecision, offered_merge,
 };
 
 const URL: &str = "https://code.example.test/acme/demo/-/merge_requests/7";
@@ -41,6 +42,7 @@ struct Script {
     remote: PathBuf,
     request: Option<PullRequest>,
     on_merge: OnMerge,
+    rule: BranchRule,
     lose_create_answer: bool,
     created: usize,
     merged_heads: Vec<String>,
@@ -104,6 +106,14 @@ impl CodeHost for ScriptedHost {
         })
     }
 
+    fn branch_rule<'a>(
+        &'a self,
+        _dir: &'a Path,
+        _url: &'a str,
+    ) -> HostCall<'a, Result<BranchRule>> {
+        Box::pin(async move { Ok(self.script().rule) })
+    }
+
     fn read<'a>(&'a self, _dir: &'a Path, _url: &'a str) -> HostCall<'a, Result<PullRequest>> {
         Box::pin(async move { self.script().request.clone().ok_or_else(lost_answer) })
     }
@@ -128,6 +138,19 @@ impl CodeHost for ScriptedHost {
                 OnMerge::LoseTheAnswer => MergeReply::Unclear,
             }
         })
+    }
+}
+
+fn joint(fixture: &Fixture, base_head: &str, merged: usize) -> JointMerge {
+    JointMerge {
+        change: CommitIntoTarget {
+            project_id: fixture.project().id,
+            base: "main".to_owned(),
+            base_head: base_head.to_owned(),
+            head: fixture.head.clone(),
+        },
+        merged,
+        total: 2,
     }
 }
 
@@ -215,6 +238,7 @@ impl Fixture {
             remote,
             request: None,
             on_merge: OnMerge::Merge,
+            rule: BranchRule::MayBeBehind,
             lose_create_answer: false,
             created: 0,
             merged_heads: Vec::new(),
@@ -230,6 +254,23 @@ impl Fixture {
             task,
             head,
         }
+    }
+
+    fn project(&self) -> Project {
+        self.store.reader().unwrap().projects().unwrap().remove(0)
+    }
+
+    fn target(&self) -> String {
+        git(
+            &self.host.script().remote,
+            &["rev-parse", "refs/heads/main"],
+        )
+    }
+
+    fn offer(&self) -> OfferedMerge {
+        let reader = self.store.reader().unwrap();
+        let events = reader.events(self.task).unwrap();
+        offered_merge(&events, &reader.cards(self.task).unwrap()).unwrap()
     }
 
     async fn card(&self) -> Card {
@@ -304,6 +345,81 @@ async fn another_host_gets_the_shared_card_in_its_own_words_and_one_pinned_merge
         [fixture.head.as_str()],
         "one merge, for exactly the commit on the card"
     );
+}
+
+#[tokio::test]
+async fn another_host_merges_jointly_with_the_same_rules_and_its_own_words() {
+    let fixture = Fixture::new().await;
+    fixture
+        .forge
+        .open_pr(fixture.task, &fixture.head)
+        .await
+        .unwrap();
+    let card = fixture.card().await;
+    let (offer, target) = (fixture.offer(), fixture.target());
+    assert_eq!((offer.card_id, offer.answered), (card.id, false));
+
+    let moved = joint(&fixture, &fixture.head, 0);
+    let problem = fixture.forge.joint_merge_problem(card.id, &moved).await;
+    let problem = problem.unwrap().unwrap();
+    assert_eq!(
+        problem,
+        "Nothing was merged. main on ExampleHub moved after the card was shown."
+    );
+    let current = joint(&fixture, &target, 0);
+    let problem = fixture.forge.joint_merge_problem(card.id, &current).await;
+    assert_eq!(problem.unwrap(), None);
+    assert!(fixture.host.script().merged_heads.is_empty());
+
+    fixture
+        .store
+        .writer()
+        .answer_decision(card.id, MERGE_OPTION_ID, None)
+        .await
+        .unwrap();
+    assert!(fixture.offer().answered);
+    let outcome = fixture.forge.merge_jointly(card.id, &current).await;
+    assert!(matches!(outcome.unwrap(), MergeOutcome::Merged { .. }));
+    assert_eq!(fixture.host.script().merged_heads, [fixture.head.as_str()]);
+}
+
+#[tokio::test]
+async fn a_host_that_may_want_current_branches_keeps_requests_apart_and_says_what_is_known() {
+    let fixture = Fixture::new().await;
+    fixture
+        .forge
+        .open_pr(fixture.task, &fixture.head)
+        .await
+        .unwrap();
+    fixture.card().await;
+    let (offers, project) = ([fixture.offer()], fixture.project());
+    for (rule, expected) in [
+        (BranchRule::MayBeBehind, None),
+        (
+            BranchRule::MustBeCurrent,
+            Some("only when its branch is up to date with main"),
+        ),
+        (
+            BranchRule::Hidden,
+            Some("ExampleHub does not show your account"),
+        ),
+        (
+            BranchRule::Unknown,
+            Some("crewdeck does not know whether ExampleHub merges a merge request into main"),
+        ),
+    ] {
+        fixture.host.script().rule = rule;
+        let reason = fixture
+            .forge
+            .keeps_apart(&project, &offers, &fixture.target())
+            .await
+            .unwrap();
+        assert_eq!(reason.is_some(), expected.is_some(), "{reason:?}");
+        if let (Some(reason), Some(expected)) = (reason, expected) {
+            assert!(reason.contains(expected), "{reason}");
+            assert_only_own_words(&reason);
+        }
+    }
 }
 
 #[tokio::test]

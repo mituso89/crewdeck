@@ -646,6 +646,7 @@ where
         let mut local_merge_failure = None;
         let mut local_merge_outcome = None;
         let mut pull_request_answer = None;
+        let mut joint_outcome = None;
         let mut overtaken_tasks = Vec::new();
         let mut cloud_reload_answer = None;
         let mut checks_news = None;
@@ -682,13 +683,34 @@ where
             let answered = if pull_request_answer.is_some() {
                 Ok(LocalMergeAnswer::NotLocal)
             } else {
-                on_heap(|| backend.answer_local_merge(*card_id)).await
+                on_heap(|| backend.answer_local_merge(*card_id, &shutdown)).await
             };
+            if matches!(answered, Ok(LocalMergeAnswer::RequestsPaused)) {
+                if let Err(error) = store.writer().return_inbox_delivery(message.id).await {
+                    tracing::warn!(%error, message_id = %message.id, "paused merge delivery could not be returned");
+                }
+                finish_session(running, &mcp, false).await;
+                return None;
+            }
             overtaken_tasks = backend.tasks_overtaken_by(*card_id).await;
             match answered {
                 Ok(answer) => {
                     let outcome = match answer {
                         LocalMergeAnswer::LandedTogether => Some(LocalMergeOutcome::LandedTogether),
+                        LocalMergeAnswer::Requests(outcome)
+                            if !has_note && !outcome.needs_attention() =>
+                        {
+                            if let Err(error) = inbox.acknowledge(message.id).await {
+                                return Some(
+                                    fatal_stop(running, &mcp, &events, error.into()).await,
+                                );
+                            }
+                            continue;
+                        }
+                        LocalMergeAnswer::Requests(outcome) => {
+                            joint_outcome = Some(outcome);
+                            None
+                        }
                         LocalMergeAnswer::Landed => Some(LocalMergeOutcome::Landed {
                             kept_ref: crewdeck_git::Git::kept_ref(*task_id),
                         }),
@@ -711,7 +733,9 @@ where
                             });
                             None
                         }
-                        LocalMergeAnswer::NotLocal | LocalMergeAnswer::Refused => None,
+                        LocalMergeAnswer::NotLocal
+                        | LocalMergeAnswer::Refused
+                        | LocalMergeAnswer::RequestsPaused => None,
                     };
                     if let Some(outcome) = outcome {
                         if has_note || !overtaken_tasks.is_empty() {
@@ -799,6 +823,7 @@ where
         context.local_merge_failure = local_merge_failure;
         context.local_merge_outcome = local_merge_outcome;
         context.pull_request_answer = pull_request_answer;
+        context.joint_outcome = joint_outcome;
         context.overtaken_tasks = overtaken_tasks;
         context.cloud_reload_answer = cloud_reload_answer;
         context.checks_news = checks_news;
@@ -1348,6 +1373,7 @@ async fn gather_context(
             local_merge_failure: None,
             local_merge_outcome: None,
             pull_request_answer: None,
+            joint_outcome: None,
             overtaken_tasks: Vec::new(),
             cloud_reload_answer: None,
             checks_news: None,

@@ -6,7 +6,7 @@ use crewdeck_git::Git;
 use crewdeck_types::{PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, RepoVisibility};
 use serde::Deserialize;
 
-use crate::host::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use crate::host::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
 use crate::pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
@@ -19,6 +19,8 @@ const PR_FIELDS: &str = "number,url,title,state,isDraft,mergeable,mergeStateStat
 const GIST_HOST: &str = "github.com";
 
 const RULES_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on PullRequest { isInMergeQueue isMergeQueueEnabled autoMergeRequest { enabledAt } reviewDecision baseRepository { viewerPermission squashMergeAllowed } } } }";
+
+const BRANCH_RULE_QUERY: &str = "query($url: URI!) { resource(url: $url) { ... on PullRequest { baseRef { branchProtectionRule { requiresStatusChecks requiresStrictStatusChecks } refUpdateRule { requiredStatusCheckContexts } rules(first: 100) { nodes { parameters { ... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy } } } } } } } }";
 
 impl HostWords {
     pub const GITHUB: Self = Self {
@@ -79,6 +81,17 @@ impl CodeHost for Gh {
                 Err(error) if error.proves_merge_was_not_applied() => MergeReply::Refused(error),
                 Err(_) => MergeReply::Unclear,
             }
+        })
+    }
+
+    fn branch_rule<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<BranchRule>> {
+        Box::pin(async move {
+            let raw: RawBranchRules = self.ask(dir, BRANCH_RULE_QUERY, url).await?;
+            Ok(raw
+                .data
+                .resource
+                .and_then(|found| found.base_ref)
+                .map_or(BranchRule::Unknown, |target| target.branch_rule()))
         })
     }
 }
@@ -205,7 +218,12 @@ impl Gh {
         })
     }
 
-    async fn rules(&self, dir: &Path, pr: &str) -> Result<MergeRules> {
+    async fn ask<T: serde::de::DeserializeOwned>(
+        &self,
+        dir: &Path,
+        query: &str,
+        pr: &str,
+    ) -> Result<T> {
         let output = self
             .execute(
                 dir,
@@ -215,14 +233,17 @@ impl Gh {
                     "--hostname",
                     url_host(pr)?.to_owned(),
                     "-f",
-                    format!("query={RULES_QUERY}"),
+                    format!("query={query}"),
                     "-f",
                     format!("url={pr}"),
                 ],
             )
             .await?;
-        let raw: RawRules = serde_json::from_slice(&output.stdout)
-            .map_err(|error| Error::MalformedOutput(format!("merge rules JSON: {error}")))?;
+        parse(&output, "merge rules")
+    }
+
+    async fn rules(&self, dir: &Path, pr: &str) -> Result<MergeRules> {
+        let raw: RawRules = self.ask(dir, RULES_QUERY, pr).await?;
         let resource = raw.data.resource.ok_or_else(|| {
             Error::MalformedOutput(format!("GitHub found no pull request at {pr}"))
         })?;
@@ -469,6 +490,84 @@ struct RawRulesRepository {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawBranchRules {
+    data: RawBranchRulesData,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawBranchRulesData {
+    resource: Option<RawBranchRulesResource>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawBranchRulesResource {
+    base_ref: Option<RawTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTarget {
+    branch_protection_rule: Option<RawProtection>,
+    ref_update_rule: Option<RawUpdateRule>,
+    rules: Option<RawRuleList>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawProtection {
+    requires_status_checks: bool,
+    requires_strict_status_checks: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawUpdateRule {
+    required_status_check_contexts: Option<Vec<Option<String>>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRuleList {
+    nodes: Vec<RawRule>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawRule {
+    parameters: Option<RawRuleParameters>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRuleParameters {
+    strict_required_status_checks_policy: Option<bool>,
+}
+
+impl RawTarget {
+    fn branch_rule(self) -> BranchRule {
+        let Some(rules) = self.rules else {
+            return BranchRule::Unknown;
+        };
+        let strict_ruleset = rules
+            .nodes
+            .into_iter()
+            .filter_map(|rule| rule.parameters)
+            .any(|rule| rule.strict_required_status_checks_policy == Some(true));
+        let hides_protection = self
+            .ref_update_rule
+            .and_then(|rule| rule.required_status_check_contexts)
+            .is_some_and(|checks| !checks.is_empty());
+        match self.branch_protection_rule {
+            _ if strict_ruleset => BranchRule::MustBeCurrent,
+            Some(rule) if rule.requires_status_checks && rule.requires_strict_status_checks => {
+                BranchRule::MustBeCurrent
+            }
+            None if hides_protection => BranchRule::Hidden,
+            _ => BranchRule::MayBeBehind,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct RawCheck {
     #[serde(rename = "__typename")]
     typename: Option<String>,
@@ -665,7 +764,66 @@ fn check_result(raw: RawCheck) -> CheckResult {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
+
+    #[test]
+    fn a_branch_may_be_behind_only_when_no_rule_forbids_or_hides_it() {
+        let rules =
+            |strict: Value| json!({"nodes": [{"parameters": null}, {"parameters": {}}, strict]});
+        let none = || rules(json!({"parameters": {"strictRequiredStatusChecksPolicy": false}}));
+        let protection = |checks: bool, strict: bool| json!({"requiresStatusChecks": checks, "requiresStrictStatusChecks": strict});
+        let needs = |checks: Value| json!({"requiredStatusCheckContexts": checks});
+        for (rule, update, rules, expected) in [
+            (Value::Null, Value::Null, none(), BranchRule::MayBeBehind),
+            (
+                Value::Null,
+                Value::Null,
+                rules(json!({"parameters": {"strictRequiredStatusChecksPolicy": true}})),
+                BranchRule::MustBeCurrent,
+            ),
+            (
+                protection(true, true),
+                needs(json!(["test"])),
+                none(),
+                BranchRule::MustBeCurrent,
+            ),
+            (
+                protection(true, false),
+                needs(json!(["test"])),
+                none(),
+                BranchRule::MayBeBehind,
+            ),
+            (
+                protection(false, true),
+                needs(json!([])),
+                none(),
+                BranchRule::MayBeBehind,
+            ),
+            (
+                Value::Null,
+                needs(json!(["test"])),
+                none(),
+                BranchRule::Hidden,
+            ),
+            (
+                Value::Null,
+                needs(json!([])),
+                none(),
+                BranchRule::MayBeBehind,
+            ),
+            (Value::Null, Value::Null, Value::Null, BranchRule::Unknown),
+        ] {
+            let answer = json!({
+                "branchProtectionRule": rule,
+                "refUpdateRule": update,
+                "rules": rules,
+            });
+            let target: RawTarget = serde_json::from_value(answer.clone()).unwrap();
+            assert_eq!(target.branch_rule(), expected, "{answer}");
+        }
+    }
 
     #[test]
     fn only_a_clean_and_mergeable_pull_request_is_ready() {
