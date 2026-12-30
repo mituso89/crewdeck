@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
 use crewdeck_assistant::{Assistant, AssistantConfig};
@@ -249,16 +249,38 @@ impl Fixture {
     }
 
     pub async fn wait_for_assistant_empty(&self) {
-        tokio::time::timeout(WAIT, async {
-            loop {
-                if self.assistant_messages().is_empty() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(2)).await;
+        self.wait_through_steps(
+            || self.assistant_messages().is_empty(),
+            "the assistant inbox to empty",
+        )
+        .await;
+    }
+
+    pub async fn wait_through_steps(&self, mut check: impl FnMut() -> bool, what: &str) {
+        let mut progress = self.progress();
+        let mut last_step = Instant::now();
+        while !check() {
+            let now = self.progress();
+            if now != progress {
+                progress = now;
+                last_step = Instant::now();
             }
-        })
-        .await
-        .expect("timed out waiting for the assistant inbox to empty");
+            assert!(
+                last_step.elapsed() < WAIT,
+                "timed out waiting for {what}: nothing happened for {WAIT:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    fn progress(&self) -> (usize, usize, u64) {
+        let events = self
+            .tasks()
+            .iter()
+            .map(|task| self.read(|reader| reader.events(task.id)).len())
+            .sum();
+        let logged = std::fs::metadata(&self.assistant_log).map_or(0, |log| log.len());
+        (events, self.assistant_messages().len(), logged)
     }
 
     pub async fn stop(self, assistant: Assistant, crew: CrewSupervisor<AcpRuntime>) {

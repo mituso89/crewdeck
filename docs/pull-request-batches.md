@@ -94,6 +94,7 @@ The end of the checks is news, so there a new combined review can follow without
 - **crewdeck cannot see that rule.**
   GitHub shows a classic branch protection rule only to administrators of the repository.
   When GitHub shows that such a rule exists but not what it says, crewdeck looks for a pull request that is behind the target branch and may still merge.
+  crewdeck does not read this rule on GitLab, so there it always looks for that proof.
   Without that proof, it offers no shared card and says why.
 - **Fewer than two tasks fit together.**
 - **Your Git is older than 2.41.**

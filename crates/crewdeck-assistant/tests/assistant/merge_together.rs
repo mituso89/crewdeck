@@ -101,7 +101,10 @@ impl Requests {
     }
 
     async fn wait_for_note(&self, title: &str) -> Card {
-        wait_until(|| !self.notes(title).is_empty(), title).await;
+        self.shelf
+            .fixture
+            .wait_through_steps(|| !self.notes(title).is_empty(), title)
+            .await;
         self.notes(title).remove(0)
     }
 
@@ -187,11 +190,14 @@ impl Requests {
         self.shelf.script(&turns);
         let running = self.start().await;
         running.shelf().fixture.post_user("settle them").await;
-        wait_until(
-            || settle_results(&running.shelf().fixture).len() == tasks.len(),
-            "the settles",
-        )
-        .await;
+        running
+            .shelf()
+            .fixture
+            .wait_through_steps(
+                || settle_results(&running.shelf().fixture).len() == tasks.len(),
+                "the settles",
+            )
+            .await;
         running
     }
 }
@@ -811,11 +817,14 @@ async fn a_merged_task_that_stays_open_is_named_when_a_settle_finished_the_share
     requests.merge_slowly();
     answer(&shelf.fixture, &card, "merge").await;
     shelf.give_signal("pressed");
-    wait_until(
-        || requests.squashed_since(&base) == "Add one\nAdd two",
-        "both merges",
-    )
-    .await;
+    requests
+        .shelf
+        .fixture
+        .wait_through_steps(
+            || requests.squashed_since(&base) == "Add one\nAdd two",
+            "both merges",
+        )
+        .await;
     std::fs::write(two.worktree.join("draft.txt"), "draft\n").expect("uncommitted file");
     let told = wait_for_prompt(&shelf.fixture, "it could not finish every task").await;
     assert!(told.contains(&format!("- {}: ", two.key)), "{told}");
@@ -912,15 +921,17 @@ async fn a_target_that_cannot_be_fetched_leaves_the_other_targets_their_shared_c
     for index in [0, 1] {
         requests.set_pr(index, "baseRefName", Value::from("absent"));
     }
-    wait_until(
-        || {
-            shelf
-                .open_batch_card()
-                .is_some_and(|card| card.together == [three.id, four.id])
-        },
-        "a card for the target that can be fetched",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || {
+                shelf
+                    .open_batch_card()
+                    .is_some_and(|card| card.together == [three.id, four.id])
+            },
+            "a card for the target that can be fetched",
+        )
+        .await;
     running.stop().await;
 }
 
@@ -1162,11 +1173,14 @@ fn pull_requests_that_become_ready_after_the_settle_are_reviewed_once_and_offere
         requests.shelf.script(&[settle("done", &[&one, &two])]);
         let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
         requests.shelf.fixture.post_user("settle them").await;
-        wait_until(
-            || settle_results(&requests.shelf.fixture).len() == 2,
-            "the settles",
-        )
-        .await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(
+                || settle_results(&requests.shelf.fixture).len() == 2,
+                "the settles",
+            )
+            .await;
         requests.two_more_looks().await;
         for done in [&one, &two] {
             requests.assert_own_card_waits(done);
@@ -1249,7 +1263,11 @@ fn a_merge_batches_the_others_only_after_their_checks_pass_for_the_new_target() 
                 .open_batch_card()
                 .filter(|open| open.together == [one.id, two.id, three.id])
         };
-        wait_until(|| all().is_some(), "one card for all three").await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(|| all().is_some(), "one card for all three")
+            .await;
         let card = all().expect("card for all three");
         requests.shelf.fixture.wait_for_assistant_empty().await;
         while settle_results(&requests.shelf.fixture).len() < turns.len() * 3 {
@@ -1331,11 +1349,14 @@ fn a_third_pull_request_that_becomes_ready_later_joins_the_shared_card() {
             .gh
             .set("checkTemplate", host_check("IN_PROGRESS", ""));
         requests.shelf.fixture.post_user("settle the third").await;
-        wait_until(
-            || settle_results(&requests.shelf.fixture).len() == 3,
-            "the third settle",
-        )
-        .await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(
+                || settle_results(&requests.shelf.fixture).len() == 3,
+                "the third settle",
+            )
+            .await;
         requests.two_more_looks().await;
         requests.assert_own_card_waits(&three);
         assert_eq!(
@@ -1394,11 +1415,14 @@ fn a_review_that_ends_after_a_foreign_merge_starts_no_other_review() {
         ]);
         let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
         requests.shelf.fixture.post_user("settle them").await;
-        wait_until(
-            || requests.combined_reviews(&one) == 1,
-            "the combined review",
-        )
-        .await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(
+                || requests.combined_reviews(&one) == 1,
+                "the combined review",
+            )
+            .await;
 
         push_foreign_work(&requests);
         requests.shelf.give_signal("report");
@@ -1441,16 +1465,18 @@ async fn a_pull_request_that_goes_to_another_target_leaves_the_shared_card() {
     assert_eq!(card.together, [one.id, two.id, three.id]);
 
     requests.gh.set_pr("baseRefName", Value::from("release"));
-    wait_until(
-        || {
-            shelf
-                .batch_cards()
-                .iter()
-                .any(|card| is_open(card) && card.together == [two.id, three.id])
-        },
-        "a card for the pull requests that still share a target",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || {
+                shelf
+                    .batch_cards()
+                    .iter()
+                    .any(|card| is_open(card) && card.together == [two.id, three.id])
+            },
+            "a card for the pull requests that still share a target",
+        )
+        .await;
     assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Replaced);
     let own = requests.own_card(one.id).expect("own card");
     assert!(own.body_html.contains("release"), "{}", own.body_html);
