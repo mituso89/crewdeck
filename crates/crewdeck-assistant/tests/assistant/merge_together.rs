@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crewdeck_acp::AcpRuntime;
-use crewdeck_assistant::Assistant;
+use crewdeck_assistant::{Assistant, MAX_TURN_ATTEMPTS};
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_store::BatchState;
 use crewdeck_types::{Card, CardShape, CareLevel, FinishMode, TaskEventKind, TaskId, TaskState};
@@ -605,6 +605,57 @@ async fn quitting_between_two_merges_waits_for_no_more_and_the_next_start_goes_o
     requests.shelf.script(&[]);
     let running = requests.start().await;
     both_merge_once(running, &base, &card, &one, &two).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_press_outlives_more_quits_than_a_message_has_delivery_attempts() {
+    let requests = Requests::new(CareLevel::Quick).await;
+    let mut tasks = Vec::new();
+    for number in 0..=MAX_TURN_ATTEMPTS {
+        let done = requests
+            .shelf
+            .finished(
+                &format!("Add {number}"),
+                &format!("{number}.txt"),
+                &format!("{number}\n"),
+            )
+            .await;
+        tasks.push(done);
+    }
+    let all = tasks.iter().collect::<Vec<_>>();
+    let base = requests.target();
+    requests.merge_slowly();
+    let mut running = requests.settled(&all, &[]).await;
+    let card = running.shelf().wait_for_batch_card().await;
+    assert_eq!(card.together.len(), all.len());
+    answer(&running.shelf().fixture, &card, "merge").await;
+
+    let mut merged = Vec::new();
+    for number in 0..MAX_TURN_ATTEMPTS {
+        merged.push(format!("Add {number}"));
+        wait_until(
+            || running.requests.squashed_since(&base) == merged.join("\n"),
+            "the next merge",
+        )
+        .await;
+        let requests = running.quit().await;
+        assert_eq!(requests.squashed_since(&base), merged.join("\n"));
+        assert_eq!(
+            batch_state(&requests.shelf.fixture, &card),
+            BatchState::Open
+        );
+        requests.shelf.script(&[]);
+        running = requests.start().await;
+    }
+
+    running.shelf().wait_for_done(&all).await;
+    running.shelf().fixture.wait_for_assistant_empty().await;
+    assert_eq!(running.requests.gh.commands("merge"), all.len());
+    assert_eq!(
+        batch_state(&running.shelf().fixture, &card),
+        BatchState::Landed
+    );
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

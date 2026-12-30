@@ -686,6 +686,9 @@ where
                 on_heap(|| backend.answer_local_merge(*card_id, &shutdown)).await
             };
             if matches!(answered, Ok(LocalMergeAnswer::RequestsPaused)) {
+                if let Err(error) = store.writer().return_inbox_delivery(message.id).await {
+                    tracing::warn!(%error, message_id = %message.id, "paused merge delivery could not be returned");
+                }
                 finish_session(running, &mcp, false).await;
                 return None;
             }
