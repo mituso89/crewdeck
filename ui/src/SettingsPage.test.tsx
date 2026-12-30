@@ -215,7 +215,6 @@ beforeEach(async () => {
     stayAwake: true,
     notificationProblem: null,
     insideWsl: false,
-    keysInMemory: false,
   };
   refuse = false;
   settleOnCheck = null;

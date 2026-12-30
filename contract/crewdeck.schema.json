@@ -3217,9 +3217,6 @@
         },
         "insideWsl": {
           "type": "boolean"
-        },
-        "keysInMemory": {
-          "type": "boolean"
         }
       },
       "required": [
@@ -3230,8 +3227,7 @@
         "crewModels",
         "notifyCards",
         "stayAwake",
-        "insideWsl",
-        "keysInMemory"
+        "insideWsl"
       ]
     },
     "ShareCard": {

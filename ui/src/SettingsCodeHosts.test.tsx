@@ -52,7 +52,7 @@ async function backend(command: string, args: Args) {
 }
 
 function Section() {
-  return <CodeHostsSection actions={useCodeHosts()} keysInMemory={false} />;
+  return <CodeHostsSection actions={useCodeHosts()} />;
 }
 
 function field(label: string): HTMLInputElement {

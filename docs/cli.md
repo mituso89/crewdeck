@@ -574,7 +574,7 @@ Release builds do not contain the hook.
 
 `CREWDECK_TEST_KEYS_IN_MEMORY` is for tests and trials too, but every build of the CLI and the desktop app honors it.
 When it is set, to any value, service keys, code host tokens and hook secrets stay in the memory of that process and are gone when it stops; the key store of the computer is never used.
-`crewdeck-cli run` and the app say so once on stderr when they start, and the app also shows it in Settings > Service keys and Settings > Code hosts.
+`crewdeck-cli run` and the app say so once on stderr when they start.
 Set it on the process that runs the core: the other commands only talk to that core.
 See [the rule for trials](development.md#trials-that-add-a-key).
 

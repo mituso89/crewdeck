@@ -452,9 +452,9 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
-              {section === "codeHosts" && <CodeHostsSection actions={codeHosts} keysInMemory={view.keysInMemory} />}
+              {section === "codeHosts" && <CodeHostsSection actions={codeHosts} />}
               {section === "hooks" && <HooksSection projects={view.projects} actions={hooks} />}
-              {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} keysInMemory={view.keysInMemory} />}
+              {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}
             </div>
           )}
         </div>

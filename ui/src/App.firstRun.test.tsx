@@ -49,7 +49,6 @@ const settingsView: SettingsView = {
   stayAwake: true,
   notificationProblem: null,
   insideWsl: false,
-  keysInMemory: false,
 };
 
 let root: Root | null = null;

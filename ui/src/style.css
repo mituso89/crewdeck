@@ -1631,7 +1631,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   line-height: 1.42;
   overflow-wrap: anywhere;
 }
-.service-key-note.keys-in-memory { margin: 0 0 12px; }
 
 .hook-title { overflow-wrap: anywhere; }
 .hook-command {

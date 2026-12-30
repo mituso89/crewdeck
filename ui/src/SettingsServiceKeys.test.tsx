@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
-import { keysInMemoryNote, serviceKeysIntro } from "./settingsState";
+import { serviceKeysIntro } from "./settingsState";
 
 const view: SettingsView = {
   anthropicKey: null,
@@ -25,7 +25,6 @@ const view: SettingsView = {
   stayAwake: true,
   notificationProblem: null,
   insideWsl: false,
-  keysInMemory: false,
 };
 
 const saved = new Date(2026, 11, 26, 9, 5).getTime();
@@ -36,7 +35,6 @@ interface Args {
 }
 
 let kept: ServiceKey[];
-let keysInMemory: boolean;
 let refusal: string | null;
 let container: HTMLElement;
 let root: Root;
@@ -47,7 +45,7 @@ function serviceKey(id: string, name: string, onlyInMemory: string | null = null
 
 async function backend(command: string, args: Args) {
   if (command === "settings") {
-    return { ...view, keysInMemory };
+    return view;
   }
   if (command === "check_agents" || command === "directions") {
     return [];
@@ -141,7 +139,6 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   kept = [serviceKey("k1", "Outreach"), serviceKey("k2", "Personal", "no secret service")];
   refusal = null;
-  keysInMemory = false;
   invokeMock.mockReset();
   invokeMock.mockImplementation(backend);
   listenMock.mockReset();
@@ -172,19 +169,6 @@ describe("service keys in settings", () => {
     expect(notes[0]).toContain("Kept only until crewdeck quits");
     expect(notes[0]).toContain("no secret service");
     expect(container.textContent).toContain("Added 2026-12-26 09:05");
-  });
-
-  it("says in Service keys and Code hosts that a test keeps keys in memory, and only then", async () => {
-    expect(container.textContent).not.toContain(keysInMemoryNote);
-    keysInMemory = true;
-    act(() => root.unmount());
-    root = createRoot(container);
-    await act(async () => root.render(<SettingsPage initialSection="serviceKeys" onClose={() => {}} />));
-    expect(container.textContent).toContain(keysInMemoryNote);
-    await click("Code hosts");
-    expect(container.textContent).toContain(keysInMemoryNote);
-    await click("Hooks");
-    expect(container.textContent).not.toContain(keysInMemoryNote);
   });
 
   it("adds a key from a hidden field and clears the form", async () => {

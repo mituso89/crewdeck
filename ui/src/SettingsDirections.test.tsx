@@ -38,7 +38,6 @@ const view: SettingsView = {
   stayAwake: true,
   notificationProblem: null,
   insideWsl: false,
-  keysInMemory: false,
 };
 
 interface Args {

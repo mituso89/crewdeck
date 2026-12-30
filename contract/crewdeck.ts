@@ -709,7 +709,6 @@ export interface SettingsView {
   stayAwake: boolean;
   notificationProblem?: NotificationProblem | null;
   insideWsl: boolean;
-  keysInMemory: boolean;
 }
 
 export interface ShareCard {

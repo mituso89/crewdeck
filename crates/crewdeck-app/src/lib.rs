@@ -277,7 +277,6 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         stay_awake: stored.stay_awake,
         notification_problem: state.notices.problem(),
         inside_wsl: state.inside_wsl,
-        keys_in_memory: keys_stay_in_memory(),
     })
 }
 
