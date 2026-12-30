@@ -45,7 +45,7 @@ pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
 pub use secrets::{
-    KeyringSecretStore, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
+    KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
     WindowsSecretStore, system_secret_store,
 };
 pub use service_keys::{

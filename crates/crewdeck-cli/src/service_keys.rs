@@ -1,13 +1,11 @@
 use std::io::{IsTerminal, Read};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use crewdeck_core::{MemorySecretStore, SecretStore, inside_wsl, system_secret_store};
-use crewdeck_types::{AddServiceKey, SecretText, ServiceKey, ServiceKeyId, keys_stay_in_memory};
+use crewdeck_types::{AddServiceKey, SecretText, ServiceKey, ServiceKeyId};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -21,14 +19,6 @@ const INPUT_MAX_BYTES: u64 = 64 * 1024;
 #[serde(rename_all = "camelCase")]
 pub(crate) struct KeyRequest {
     id: ServiceKeyId,
-}
-
-pub(crate) fn key_store() -> Arc<dyn SecretStore> {
-    if keys_stay_in_memory() {
-        Arc::new(MemorySecretStore::default())
-    } else {
-        system_secret_store(inside_wsl())
-    }
 }
 
 pub(crate) async fn list_handler(

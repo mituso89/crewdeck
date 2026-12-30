@@ -93,6 +93,7 @@ const settingsView: SettingsView = {
   stayAwake: true,
   notificationProblem: null,
   insideWsl: false,
+  keysInMemory: false,
 };
 
 function claude(status: AgentStatus, more: Partial<AgentStatusView> = {}): AgentStatusView {

@@ -4,7 +4,7 @@ import type { CodeHostKind, CodeHostView } from "@contract";
 
 import { codeHostKindList, codeHostKinds, codeHostNote, codeHostSentence, codeHostsIntro } from "./codeHosts";
 import { SettingsRow } from "./SettingsControls";
-import { SecretField } from "./SettingsServiceKeys";
+import { KeysInMemoryNote, SecretField } from "./SettingsServiceKeys";
 import { useBusyAction } from "./useBusyAction";
 import type { CodeHostActions } from "./useCodeHosts";
 
@@ -146,11 +146,12 @@ export function AddCodeHostRow({ kind, actions }: { kind: CodeHostKind; actions:
   );
 }
 
-export function CodeHostsSection({ actions }: { actions: CodeHostActions }) {
+export function CodeHostsSection({ actions, keysInMemory }: { actions: CodeHostActions; keysInMemory: boolean }) {
   const { list, error } = actions;
   return (
     <>
       <p className="settings-intro">{codeHostsIntro}</p>
+      {keysInMemory && <KeysInMemoryNote />}
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No servers added yet</div>}
       {list?.map((host) => (

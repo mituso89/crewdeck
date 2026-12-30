@@ -36,6 +36,7 @@ pub struct SettingsView {
     pub stay_awake: bool,
     pub notification_problem: Option<NotificationProblem>,
     pub inside_wsl: bool,
+    pub keys_in_memory: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

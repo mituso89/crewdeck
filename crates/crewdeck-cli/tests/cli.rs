@@ -1275,6 +1275,13 @@ fn service_keys_are_added_from_standard_input_listed_and_deleted() {
         printed(&data, &["service-key", "list"]),
         "No service keys.\n"
     );
+    let notice = crewdeck_core::KEYS_IN_MEMORY_NOTICE;
+    assert_eq!(
+        core.stderr().matches(notice).count(),
+        1,
+        "{}",
+        core.stderr()
+    );
 
     let added = add_key(&data, "work\tplace", format!("{value}\n").as_bytes());
     let added_text = String::from_utf8_lossy(&added.stdout).into_owned();

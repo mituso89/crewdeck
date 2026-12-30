@@ -37,6 +37,7 @@ const view: SettingsView = {
   stayAwake: true,
   notificationProblem: null,
   insideWsl: false,
+  keysInMemory: false,
 };
 
 const at = new Date(2026, 11, 26, 9, 5).getTime();

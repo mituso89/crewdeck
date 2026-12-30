@@ -87,12 +87,26 @@ npm run build
 CI also runs the release script tests; see [Update signing](#update-signing).
 
 `cargo test` skips the test of the real key store, because it writes to the key store of your computer and then deletes what it wrote.
-The CLI tests keep service keys in memory for the same reason.
+The CLI tests keep service keys in memory for the same reason; see [Trials that add a key](#trials-that-add-a-key).
 CI runs that test by name on Linux, macOS and Windows; run it yourself after changing how crewdeck talks to a key store:
 
 ```sh
 cargo test --locked -p crewdeck-core --test secret_stores -- --ignored --exact the_key_store_of_this_computer_keeps_replaces_and_deletes_a_value
 ```
+
+## Trials that add a key
+
+Set `CREWDECK_TEST_KEYS_IN_MEMORY=1` for any trial that adds a code host, a webhook or a service key.
+Every build of the app and of `crewdeck-cli run` then keeps those keys in memory and never uses the key store of your computer.
+Without it, a made-up key goes into your real key store; inside WSL that is the Windows Credential Manager.
+
+```sh
+cd ui && CREWDECK_TEST_KEYS_IN_MEMORY=1 npm run app -- --data-dir /tmp/crewdeck-x
+CREWDECK_TEST_KEYS_IN_MEMORY=1 crewdeck-cli --data-dir /tmp/crewdeck-x run
+```
+
+Both say so once on stderr when they start: check for that line before you add a key.
+Use a data folder of its own for the trial, because the data folder still lists the keys after their values are gone.
 
 ## Run the app
 

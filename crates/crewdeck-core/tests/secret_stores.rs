@@ -1,7 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use crewdeck_core::{SecretStore, inside_wsl, system_secret_store};
-use crewdeck_types::{SecretText, ServiceKeyId};
+use crewdeck_types::{SecretText, ServiceKeyId, keys_stay_in_memory};
 
 fn secret(value: &str) -> SecretText {
     SecretText::new(value.to_owned())
@@ -23,7 +23,44 @@ fn assert_keeps_replaces_and_deletes(store: &dyn SecretStore) {
 #[test]
 #[ignore = "writes to the real key store of this computer; run it by name"]
 fn the_key_store_of_this_computer_keeps_replaces_and_deletes_a_value() {
+    assert!(
+        !keys_stay_in_memory(),
+        "CREWDECK_TEST_KEYS_IN_MEMORY is set, so this would not test the key store"
+    );
     assert_keeps_replaces_and_deletes(system_secret_store(inside_wsl()).as_ref());
+}
+
+#[cfg(target_os = "linux")]
+#[path = "support/key_store_trap.rs"]
+mod key_store_trap;
+
+#[cfg(target_os = "linux")]
+mod keys_in_memory {
+    use super::key_store_trap::{assert_runs_alone, run_alone};
+    use super::*;
+
+    const KEEPS_A_VALUE: &str = "keys_in_memory::a_store_keeps_a_value";
+
+    #[test]
+    #[ignore = "started by the other tests of this module, in a process of its own"]
+    fn a_store_keeps_a_value() {
+        assert_runs_alone();
+        assert_keeps_replaces_and_deletes(system_secret_store(false).as_ref());
+    }
+
+    #[test]
+    fn a_store_in_memory_keeps_a_value_and_never_asks_the_key_store() {
+        let outcome = run_alone(KEEPS_A_VALUE, true);
+        assert!(outcome.passed, "{}", outcome.output);
+        assert!(!outcome.key_store_was_asked, "{}", outcome.output);
+    }
+
+    #[test]
+    fn a_store_without_the_variable_asks_the_key_store() {
+        let outcome = run_alone(KEEPS_A_VALUE, false);
+        assert!(!outcome.passed, "{}", outcome.output);
+        assert!(outcome.key_store_was_asked, "{}", outcome.output);
+    }
 }
 
 #[cfg(target_os = "linux")]

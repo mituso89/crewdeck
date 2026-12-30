@@ -183,6 +183,9 @@ export function directionRowSpecs(directions: Direction[], projects: Project[]):
 export const serviceKeysIntro =
   "Keys for services that crewdeck will connect to for you. crewdeck keeps them in this computer's own key store and uses them itself: no agent, card, log or task record gets one, and a saved key is never shown again. The access tokens of your code hosts are in this list too; add those under Code hosts. The addresses and signing keys of your hooks are kept here too.";
 
+export const keysInMemoryNote =
+  "Test mode: CREWDECK_TEST_KEYS_IN_MEMORY is set. Keys and access tokens stay in memory and are gone when crewdeck quits. This computer's key store is not used.";
+
 export const addServiceKeyCopy: RowCopy = {
   title: "Add a key",
   sentence: "The service it is for, a name you will recognise, and the key itself.",

@@ -23,7 +23,7 @@ use crewdeck_acp::{
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{
-    AgentProfiles, CodeHosts, DataDirLock, Forge, HookDriver, Hooks, KeyringSecretStore,
+    AgentProfiles, CodeHosts, DataDirLock, Forge, HookDriver, Hooks, KEYS_IN_MEMORY_NOTICE,
     LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys, TaskMover, command_error, inside_wsl,
     open_forge, read, system_secret_store,
 };
@@ -37,7 +37,7 @@ use crewdeck_types::{
     SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
     SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView,
     Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, TaskId, TaskRecord,
-    TaskStartedAgain,
+    TaskStartedAgain, keys_stay_in_memory,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -91,7 +91,7 @@ impl AppState {
         let inside_wsl = inside_wsl();
         Self::build(
             path,
-            Arc::new(KeyringSecretStore),
+            system_secret_store(false),
             system_secret_store(inside_wsl),
             default_agent_profiles(),
             check_root,
@@ -277,6 +277,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         stay_awake: stored.stay_awake,
         notification_problem: state.notices.problem(),
         inside_wsl: state.inside_wsl,
+        keys_in_memory: keys_stay_in_memory(),
     })
 }
 
@@ -1442,6 +1443,9 @@ pub fn run() -> Result<(), StartupError> {
         }
     };
     let profiles = AgentProfiles::from_env().map_err(StartupError::App)?;
+    if keys_stay_in_memory() {
+        eprintln!("crewdeck: {KEYS_IN_MEMORY_NOTICE}");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())

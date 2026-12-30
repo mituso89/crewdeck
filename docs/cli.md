@@ -572,7 +572,11 @@ They exist only in test builds of the CLI: when `CREWDECK_CRASH_POINT` names a c
 The named points are `git.worktree.before-marker`, `git.discard.before-remove`, `crew.spawn.before-record`, `crew.spawn.after-record`, `crew.turn.before-ack`, `assistant.interrupt.before-confirm`, `assistant.settle.after-card`, `assistant.land.after-merge`, `assistant.turn.before-ack`, `assistant.answer.before-act`, `assistant.pull-request.after-cleanup`, `forge.open.after-push`, `forge.open.after-create`, `forge.merge.after-intent`, `forge.merge.after-send`, `forge.merge.after-record`, `forge.move.after-lock`, `forge.move.after-push`, and `forge.open-moved.after-claim`.
 Release builds do not contain the hook.
 
-`CREWDECK_TEST_KEYS_IN_MEMORY` is a test-only hook as well: when it is set, a test build of the CLI keeps service keys in memory, so that tests never touch the key store of the computer.
+`CREWDECK_TEST_KEYS_IN_MEMORY` is for tests and trials too, but every build of the CLI and the desktop app honors it.
+When it is set, to any value, service keys, code host tokens and hook secrets stay in the memory of that process and are gone when it stops; the key store of the computer is never used.
+`crewdeck-cli run` and the app say so once on stderr when they start, and the app also shows it in Settings > Service keys and Settings > Code hosts.
+Set it on the process that runs the core: the other commands only talk to that core.
+See [the rule for trials](development.md#trials-that-add-a-key).
 
 ## Restart recovery
 

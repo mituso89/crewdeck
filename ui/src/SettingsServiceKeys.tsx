@@ -5,6 +5,7 @@ import type { ServiceKey } from "@contract";
 import { SettingsRow } from "./SettingsControls";
 import {
   addServiceKeyCopy,
+  keysInMemoryNote,
   serviceKeyMemoryNote,
   serviceKeySaved,
   serviceKeysIntro,
@@ -176,11 +177,16 @@ export function AddServiceKeyRow({ actions }: { actions: ServiceKeyActions }) {
   );
 }
 
-export function ServiceKeysSection({ actions }: { actions: ServiceKeyActions }) {
+export function KeysInMemoryNote() {
+  return <p className="service-key-note keys-in-memory">{keysInMemoryNote}</p>;
+}
+
+export function ServiceKeysSection({ actions, keysInMemory }: { actions: ServiceKeyActions; keysInMemory: boolean }) {
   const { list, error } = actions;
   return (
     <>
       <p className="settings-intro">{serviceKeysIntro}</p>
+      {keysInMemory && <KeysInMemoryNote />}
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No keys saved yet</div>}
       {list?.map((serviceKey) => (
