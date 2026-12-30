@@ -140,6 +140,22 @@ export interface ClipboardPicture {
   base64?: string | null;
 }
 
+export type CodeHostId = string;
+
+export type CodeHostKind = "gitLab";
+
+export type CodeHostToken =
+  | { kind: "saved"; updatedAtMs: number }
+  | { kind: "onlyInMemory"; reason: string }
+  | { kind: "missing" };
+
+export interface CodeHostView {
+  id: CodeHostId;
+  address: string;
+  kind: CodeHostKind;
+  token: CodeHostToken;
+}
+
 export interface CommandError {
   message: string;
 }
@@ -561,6 +577,12 @@ export interface ReviewRequest {
 }
 
 export type ReviewVerdict = "looksGood" | "needsChanges";
+
+export interface SaveCodeHost {
+  kind: CodeHostKind;
+  address: string;
+  token: string;
+}
 
 export interface SavedStart {
   fromTaskId: TaskId;

@@ -951,6 +951,7 @@ dependencies = [
 name = "crewdeck-assistant"
 version = "0.5.0"
 dependencies = [
+ "axum",
  "crewdeck-acp",
  "crewdeck-crew",
  "crewdeck-forge",
@@ -995,6 +996,7 @@ dependencies = [
 name = "crewdeck-core"
 version = "0.5.0"
 dependencies = [
+ "axum",
  "base64 0.23.1",
  "crewdeck-acp",
  "crewdeck-assistant",
@@ -1044,10 +1046,12 @@ dependencies = [
 name = "crewdeck-forge"
 version = "0.5.0"
 dependencies = [
+ "axum",
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
  "dom_query",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

@@ -217,6 +217,9 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["schedule", "pause", id],
         &["schedule", "resume", id],
         &["schedule", "delete", id],
+        &["code-host", "list"],
+        &["code-host", "add", "--kind", "gitlab", "--address", "a"],
+        &["code-host", "delete", id],
         &["service-key", "list"],
         &["service-key", "add", "--service", "GitLab", "--name", "a"],
         &["service-key", "delete", id],
@@ -1446,6 +1449,95 @@ fn a_service_key_never_goes_through_a_proxy() {
     );
     assert!(output.status.success(), "{output:?}");
     assert!(printed(&data, &["service-key", "list"]).contains("  GitLab  work  saved 20"));
+}
+
+fn gitlab_that_knows(token: &'static str) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("server");
+    let address = format!("http://{}", listener.local_addr().expect("address"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("connection");
+            let mut request = Vec::new();
+            let mut part = [0; 1024];
+            while !request.ends_with(b"\r\n\r\n") {
+                let read = std::io::Read::read(&mut stream, &mut part).expect("request");
+                request.extend_from_slice(&part[..read]);
+            }
+            let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+            let known = request.starts_with("get /api/v4/user ")
+                && request.contains(&format!("private-token: {token}\r\n"));
+            let (status, body) = if known {
+                ("200 OK", r#"{"username":"tester"}"#)
+            } else {
+                ("401 Unauthorized", r#"{"message":"401 Unauthorized"}"#)
+            };
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            std::io::Write::write_all(&mut stream, answer.as_bytes()).expect("answer");
+        }
+    });
+    address
+}
+
+fn add_host(data: &std::path::Path, address: &str, token: &str) -> std::process::Output {
+    let file = data.with_file_name("token");
+    std::fs::write(&file, token).expect("write the token");
+    support::cli_command(data)
+        .args(["code-host", "add", "--kind", "gitlab", "--address", address])
+        .stdin(std::fs::File::open(&file).expect("open the token"))
+        .output()
+        .expect("add the host")
+}
+
+#[test]
+fn a_gitlab_server_is_added_from_standard_input_listed_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let turns = json!([immediate_turn()]);
+    let core = start_core(dir.path(), &data, &turns, &turns);
+    let address = gitlab_that_knows("a-good-token");
+    let list = || printed(&data, &["code-host", "list"]);
+    assert_eq!(list(), "No code hosts.\n");
+
+    let refused = add_host(&data, &address, "a-bad-token");
+    assert_eq!(refused.status.code(), Some(1));
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        reason.contains("does not accept this access token; nothing was saved"),
+        "{reason}"
+    );
+    assert_eq!(list(), "No code hosts.\n");
+
+    let added = add_host(&data, &address, "a-good-token\n");
+    assert!(added.status.success(), "{added:?}");
+    let listed = list();
+    assert_eq!(
+        String::from_utf8_lossy(&added.stdout),
+        format!("saved\n{listed}")
+    );
+    assert!(
+        listed.contains(&format!("  GitLab  {address}  token saved 20")),
+        "{listed}"
+    );
+    assert!(printed(&data, &["service-key", "list"]).contains(&format!("  GitLab  {address}  ")));
+
+    let json = printed(&data, &["code-host", "list", "--json"]);
+    let hosts: Vec<crewdeck_types::CodeHostView> = serde_json::from_str(&json).expect("hosts");
+    let id = hosts[0].id.to_string();
+    for shown in [&listed, &json, &core.stdout(), &core.stderr()] {
+        assert!(!shown.contains("a-good-token"), "{shown}");
+    }
+    assert_eq!(
+        printed(&data, &["code-host", "delete", &id]),
+        format!("deleted code host {id} and its access token\n")
+    );
+    assert_eq!(list(), "No code hosts.\n");
+    assert_eq!(
+        printed(&data, &["service-key", "list"]),
+        "No service keys.\n"
+    );
 }
 
 #[test]

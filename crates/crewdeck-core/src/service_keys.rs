@@ -10,7 +10,8 @@ use crate::secrets::{SecretError, SecretStore};
 use crate::{command_error, read};
 
 pub const SERVICE_KEY_MAX_CHARS: usize = 1280;
-pub const SERVICE_KEY_NAME_MAX_CHARS: usize = 60;
+pub const SERVICE_KEY_NAME_MAX_CHARS: usize = 100;
+const _: () = assert!(crewdeck_forge::CODE_HOST_ADDRESS_MAX_CHARS <= SERVICE_KEY_NAME_MAX_CHARS);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceKeyError {
@@ -181,6 +182,37 @@ impl ServiceKeys {
             only_in_memory: None,
         };
         self.keep(key, value).await
+    }
+
+    pub(crate) async fn save_linked(
+        &self,
+        link: &KeyLink,
+        value: SecretText,
+    ) -> Result<(), ServiceKeyError> {
+        match self.labelled(&link.service, &link.name).await? {
+            Some(key) => {
+                self.replace(ReplaceServiceKey {
+                    service_key_id: key.id,
+                    value,
+                })
+                .await
+            }
+            None => self
+                .add(AddServiceKey {
+                    service: link.service.clone(),
+                    name: link.name.clone(),
+                    value,
+                })
+                .await
+                .map(|_| ()),
+        }
+    }
+
+    pub(crate) async fn delete_linked(&self, link: &KeyLink) -> Result<(), ServiceKeyError> {
+        match self.labelled(&link.service, &link.name).await? {
+            Some(key) => self.delete(key.id).await,
+            None => Ok(()),
+        }
     }
 
     pub async fn replace(&self, input: ReplaceServiceKey) -> Result<(), ServiceKeyError> {

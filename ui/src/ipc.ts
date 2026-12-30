@@ -16,6 +16,7 @@ import type {
   Card,
   CardSharing,
   ClipboardPicture,
+  CodeHostView,
   DroppedFiles,
   FileDrag,
   Conversation,
@@ -37,6 +38,7 @@ import type {
   ProjectCommand,
   RemoveProject,
   ReplaceServiceKey,
+  SaveCodeHost,
   Schedule,
   ServiceKey,
   SetAppSwitch,
@@ -236,6 +238,18 @@ export function updateDirection(input: UpdateDirection): Promise<Direction[]> {
 
 export function deleteDirection(directionId: string): Promise<Direction[]> {
   return invoke<Direction[]>("delete_direction", { directionId });
+}
+
+export function codeHosts(): Promise<CodeHostView[]> {
+  return invoke<CodeHostView[]>("code_hosts");
+}
+
+export function saveCodeHost(input: SaveCodeHost): Promise<CodeHostView[]> {
+  return invoke<CodeHostView[]>("save_code_host", { input });
+}
+
+export function removeCodeHost(codeHostId: string): Promise<CodeHostView[]> {
+  return invoke<CodeHostView[]>("remove_code_host", { codeHostId });
 }
 
 export function hooks(): Promise<Hook[]> {

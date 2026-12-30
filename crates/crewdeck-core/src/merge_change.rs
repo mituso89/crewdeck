@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crewdeck_forge::HostWords;
 use crewdeck_git::{ChangedFile, DiffLimits, FileVersion, Git};
 use crewdeck_store::{MergeBatch, Store};
 use crewdeck_types::{
@@ -47,7 +48,7 @@ pub async fn merge_review(
 struct Offered<'a> {
     base_head: Option<&'a str>,
     head: &'a str,
-    pull_request: bool,
+    pull_request: Option<&'a str>,
 }
 
 fn offered_commits<'a>(
@@ -59,7 +60,7 @@ fn offered_commits<'a>(
         return Some(Offered {
             base_head: Some(&batch.change.base_head),
             head: &batch.change.head,
-            pull_request: false,
+            pull_request: None,
         });
     }
     events.iter().find_map(|event| match &event.kind {
@@ -71,18 +72,19 @@ fn offered_commits<'a>(
         } if *posted == card_id => Some(Offered {
             base_head: base_head.as_deref(),
             head,
-            pull_request: false,
+            pull_request: None,
         }),
         TaskEventKind::PullRequestMergeCardPosted {
             card_id: posted,
             base_head,
             head,
+            url,
             ended: None,
             ..
         } if *posted == card_id => Some(Offered {
             base_head: base_head.as_deref(),
             head,
-            pull_request: true,
+            pull_request: Some(url),
         }),
         _ => None,
     })
@@ -140,7 +142,7 @@ struct Offer {
     repo: PathBuf,
     base_head: Option<String>,
     head: String,
-    pull_request: bool,
+    seen_on: Option<&'static str>,
 }
 
 async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, CommandError> {
@@ -165,7 +167,7 @@ async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, Com
             repo: project.repo_path.into(),
             base_head: base_head.map(str::to_owned),
             head: head.to_owned(),
-            pull_request,
+            seen_on: pull_request.map(|url| HostWords::of_request(url).host),
         }))
     })
     .await
@@ -173,9 +175,9 @@ async fn offer(store: &Arc<Store>, card_id: CardId) -> Result<Option<Offer>, Com
 
 async fn changed_files(offer: &Offer) -> Result<(Git, Vec<ChangedFile>), CommandError> {
     let base_head = offer.base_head.as_deref().ok_or_else(|| CommandError {
-        message: if offer.pull_request {
+        message: if let Some(host) = offer.seen_on {
             format!(
-                "The change up to commit {} is not on this computer, so look at it on GitHub.",
+                "The change up to commit {} is not on this computer, so look at it on {host}.",
                 offer.head
             )
         } else {

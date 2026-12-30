@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_acp::{GITHUB_TOKEN_ENV, resolve_command};
+use crewdeck_acp::{CODE_HOST_TOKEN_ENV, resolve_command};
 use crewdeck_git::Git;
 use crewdeck_process::{Ended, KeptOutput, Limits, run_in_one_output};
 use crewdeck_store::{Store, WaitingCheck};
@@ -16,14 +16,8 @@ use crate::seat::{Stop, stop_requested};
 
 const KEPT_OUTPUT_BYTES: usize = 16 * 1024;
 const RETRY_DELAY: Duration = Duration::from_secs(5);
-const OTHER_HOST_TOKEN_ENV: [&str; 6] = [
-    "GITLAB_TOKEN",
-    "GITLAB_ACCESS_TOKEN",
-    "OAUTH_TOKEN",
-    "CI_JOB_TOKEN",
-    "AZURE_DEVOPS_EXT_PAT",
-    "SYSTEM_ACCESSTOKEN",
-];
+const OTHER_HOST_TOKEN_ENV: [&str; 3] =
+    ["CI_JOB_TOKEN", "AZURE_DEVOPS_EXT_PAT", "SYSTEM_ACCESSTOKEN"];
 
 pub(crate) async fn run_waiting_checks(
     store: Arc<Store>,
@@ -138,7 +132,7 @@ async fn command_in(folder: &Path, check: &CheckCommand) -> Result<Command, Stri
         .current_dir(folder)
         .env("PATH", found.path_env)
         .env(AGENT_SESSION_VAR, "1");
-    for token in GITHUB_TOKEN_ENV.into_iter().chain(OTHER_HOST_TOKEN_ENV) {
+    for token in CODE_HOST_TOKEN_ENV.into_iter().chain(OTHER_HOST_TOKEN_ENV) {
         command.env_remove(token);
     }
     Ok(command)
@@ -193,11 +187,10 @@ fn without_escapes(text: &str) -> String {
 mod tests {
     use std::ffi::OsStr;
 
-    use crewdeck_acp::GITHUB_TOKEN_ENV;
     use crewdeck_process::KeptOutput;
     use crewdeck_types::AGENT_SESSION_VAR;
 
-    use super::{OTHER_HOST_TOKEN_ENV, command_in, readable};
+    use super::{command_in, readable};
 
     fn shown(text: &str, cut: bool) -> String {
         readable(&KeptOutput {
@@ -223,7 +216,18 @@ mod tests {
                 .find(|(key, _)| *key == OsStr::new(name))
                 .map(|(_, value)| value)
         };
-        for token in GITHUB_TOKEN_ENV.into_iter().chain(OTHER_HOST_TOKEN_ENV) {
+        for token in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GITLAB_TOKEN",
+            "GITLAB_ACCESS_TOKEN",
+            "OAUTH_TOKEN",
+            "CI_JOB_TOKEN",
+            "AZURE_DEVOPS_EXT_PAT",
+            "SYSTEM_ACCESSTOKEN",
+        ] {
             assert_eq!(set_to(token), Some(None), "{token}");
         }
         assert_eq!(set_to(AGENT_SESSION_VAR), Some(Some(OsStr::new("1"))));

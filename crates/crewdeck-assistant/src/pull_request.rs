@@ -3,13 +3,15 @@ use std::sync::Arc;
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CrewSupervisor, error_chain};
-use crewdeck_forge::{Ending, EndingKind, Forge, MergeCardOutcome, MergeOutcome, address_html};
+use crewdeck_forge::{
+    Ending, EndingKind, Forge, HostWords, MergeCardOutcome, MergeOutcome, address_html,
+};
 use crewdeck_git::{DirtyFile, DiscardUncommitted, Git};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, Store};
 use crewdeck_types::{
-    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, PULL_REQUEST_CLOSED_REASON,
-    PULL_REQUEST_MERGED_REASON, Task, TaskEvent, TaskEventKind, TaskId, TaskState, unsettled_move,
+    CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, FinishMode, Keys, Task, TaskEvent,
+    TaskEventKind, TaskId, TaskState, unsettled_move,
 };
 use tokio::sync::{Mutex, MutexGuard, watch};
 
@@ -30,6 +32,7 @@ pub(crate) enum PreparePullRequest {
         card: Box<Card>,
         posted: bool,
         problem: Option<String>,
+        host: &'static str,
     },
     Held {
         task: Task,
@@ -69,6 +72,7 @@ pub(crate) struct PullRequestFinish<C: AgentRuntime> {
     store: Arc<Store>,
     crew: CrewSupervisor<C>,
     gh_search_path: Option<OsString>,
+    keys: Keys,
     turn: Mutex<()>,
 }
 
@@ -80,11 +84,13 @@ where
         store: Arc<Store>,
         crew: CrewSupervisor<C>,
         gh_search_path: Option<OsString>,
+        keys: Keys,
     ) -> Self {
         Self {
             store,
             crew,
             gh_search_path,
+            keys,
             turn: Mutex::new(()),
         }
     }
@@ -202,7 +208,7 @@ where
         if let Some(reason) = local.held_back_from_push(&state, &inspection).await? {
             return Err(AssistantToolError::Refused(reason));
         }
-        forge
+        let opened = forge
             .open_pr(task_id, &inspection.head)
             .await
             .map_err(|error| not_opened(&error))?;
@@ -224,6 +230,7 @@ where
                     card: Box::new(card),
                     posted,
                     problem,
+                    host: opened.words.host,
                 })
             }
             MergeCardOutcome::Waiting { ended: true, .. } | MergeCardOutcome::Finish(_) => {
@@ -509,9 +516,9 @@ where
                 task_id,
                 ending.label(),
                 if ending.kind == EndingKind::Closed {
-                    PULL_REQUEST_CLOSED_REASON
+                    ending.words.closed_reason
                 } else {
-                    PULL_REQUEST_MERGED_REASON
+                    ending.words.merged_reason
                 },
                 receipt_body(&git, task_id, &ending, cleanup),
             )
@@ -568,10 +575,12 @@ where
                 posted,
                 reason,
             }),
-            EndedFinish::StillOpen => Err(AssistantToolError::Refused(
-                "the pull request was reopened on GitHub just now; call settle_task with outcome done again"
-                    .to_owned(),
-            )),
+            EndedFinish::StillOpen => {
+                let HostWords { host, request, .. } = self.words(task_id).await?;
+                Err(AssistantToolError::Refused(format!(
+                    "the {request} was reopened on {host} just now; call settle_task with outcome done again"
+                )))
+            }
         }
     }
 
@@ -588,8 +597,11 @@ where
                     .merge_card(task_id, None)
                     .await
                     .map_err(|error| map_forge_error(&error))?;
+                let HostWords { host, request, .. } = self.words(task_id).await?;
                 PullRequestAnswer::Refused {
-                    reason: "The pull request is open on GitHub again, so nothing was removed and the task stays open.".to_owned(),
+                    reason: format!(
+                        "The {request} is open on {host} again, so nothing was removed and the task stays open."
+                    ),
                 }
             }
         })
@@ -625,6 +637,11 @@ where
         })
     }
 
+    async fn words(&self, task_id: TaskId) -> Result<HostWords, AssistantToolError> {
+        let state = self.local().state(task_id).await?;
+        Ok(request_words(&state.events))
+    }
+
     async fn card(&self, card_id: CardId) -> Result<Card, AssistantToolError> {
         read_store(&self.store, move |reader| {
             reader
@@ -650,6 +667,7 @@ where
             Arc::clone(&self.store),
             self.crew.worktrees_dir().to_path_buf(),
         )
+        .with_keys(self.keys.clone())
     }
 
     async fn forge(&self) -> Forge {
@@ -688,6 +706,17 @@ pub(crate) fn uses_pull_request(state: &LocalState) -> bool {
 
 pub(crate) fn has_opened_pull_request(state: &LocalState) -> bool {
     uses_pull_request(state) && has_pull_request(&state.events)
+}
+
+fn request_words(events: &[TaskEvent]) -> HostWords {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match &event.kind {
+            TaskEventKind::PullRequestOpened { url, .. } => Some(HostWords::of_request(url)),
+            _ => None,
+        })
+        .unwrap_or(HostWords::GITHUB)
 }
 
 pub(crate) fn has_pull_request(events: &[TaskEvent]) -> bool {
@@ -742,11 +771,12 @@ fn receipt_body(git: &Git, task_id: TaskId, ending: &Ending, cleanup: LandedClea
         "Your own checkout was not changed; pull to get the merged work."
     };
     format!(
-        "<p>{}</p>{}<p>{folder}</p><p>{checkout}</p><p>The task's commits, up to <code>{}</code>, are kept at <code>{}</code>. The branch on GitHub was not deleted by crewdeck.</p>",
+        "<p>{}</p>{}<p>{folder}</p><p>{checkout}</p><p>The task's commits, up to <code>{}</code>, are kept at <code>{}</code>. The branch on {} was not deleted by crewdeck.</p>",
         escape_html(&ending.summary()),
         address_html(&ending.url),
         escape_html(&ending.task_head),
         escape_html(&Git::kept_ref(task_id)),
+        ending.words.host,
     )
 }
 

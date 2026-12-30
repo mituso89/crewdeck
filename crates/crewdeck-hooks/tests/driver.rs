@@ -8,6 +8,7 @@ mod support;
 
 use std::time::Duration;
 
+use crewdeck_forge::HostWords;
 use crewdeck_hooks::{SigningKey, signing_key_link};
 use crewdeck_store::{
     BatchTask, HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, NewMergeBatch,
@@ -736,6 +737,35 @@ async fn a_finished_task_says_how_it_ended() {
                 Value::Null
             }
         );
+        driver.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_finished_by_a_gitlab_merge_request_says_how_it_ended() {
+    let url = "https://gitlab.com/me/free-qr/-/merge_requests/8";
+    for (reason, result) in [
+        (HostWords::GITLAB.closed_reason, "closed"),
+        (HostWords::GITLAB.merged_reason, "merged"),
+    ] {
+        let fixture = Fixture::new().await;
+        let mut service = Service::answering(&[]).await;
+        let finished = [HookEvent::TaskFinished];
+        fixture
+            .webhook(HookKind::Webhook, &finished, &service.address)
+            .await;
+        let driver = fixture.driver();
+        fixture.start_session(SessionRole::Builder).await;
+        fixture
+            .store
+            .writer()
+            .record_pull_request_opened(fixture.task.id, url, "head", 8, "crewdeck/work")
+            .await
+            .unwrap();
+        settle(&fixture, TaskState::Done, reason).await;
+        let message = service.next().await.json();
+        assert_eq!(message["data"]["result"], result);
+        assert_eq!(message["data"]["url"], url);
         driver.shutdown().await;
     }
 }

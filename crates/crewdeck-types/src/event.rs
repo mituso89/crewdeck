@@ -8,6 +8,8 @@ use crate::{
 
 pub const PULL_REQUEST_CLOSED_REASON: &str = "the pull request was closed";
 pub const PULL_REQUEST_MERGED_REASON: &str = "the pull request was merged";
+pub const MERGE_REQUEST_CLOSED_REASON: &str = "the merge request was closed";
+pub const MERGE_REQUEST_MERGED_REASON: &str = "the merge request was merged";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -151,7 +151,7 @@ impl Started {
     }
 }
 
-async fn set_mode(fixture: &Fixture, mode: FinishMode) {
+pub(crate) async fn set_mode(fixture: &Fixture, mode: FinishMode) {
     fixture
         .store
         .writer()
@@ -234,7 +234,7 @@ async fn start_in_cloud(poll: Duration) -> Started {
     started(fixture, gh).await
 }
 
-fn note(fixture: &Fixture, task_id: TaskId, title: &str) -> Option<Card> {
+pub(crate) fn note(fixture: &Fixture, task_id: TaskId, title: &str) -> Option<Card> {
     cards(fixture, task_id)
         .into_iter()
         .find(|card| card.title.starts_with(title) && card.shape == CardShape::Note)

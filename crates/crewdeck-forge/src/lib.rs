@@ -1,7 +1,9 @@
 mod card;
+mod connection;
 mod ending;
 mod error;
 mod gh;
+mod gitlab;
 mod host;
 mod markdown;
 mod moving;
@@ -9,6 +11,7 @@ mod pr;
 mod process;
 mod share;
 mod text;
+mod web;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -19,16 +22,18 @@ use std::time::Duration;
 use crewdeck_git::{Git, TaskWorktree};
 use crewdeck_store::{AssistantAction, PullRequestCardDetails, Store};
 use crewdeck_types::{
-    Card, CardId, CommitIntoTarget, Project, RequiredChecks, Task, TaskEvent, TaskEventKind,
-    TaskId, crash_point, unsettled_move, unsettled_pull_request_merge,
+    Card, CardId, CodeHostKind, CommitIntoTarget, Keys, Project, RequiredChecks, SecretText, Task,
+    TaskEvent, TaskEventKind, TaskId, crash_point, unsettled_move, unsettled_pull_request_merge,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
 use card::{CardDraft, MergeCardRecord, PullRequestRecord};
+use connection::Connections;
 use ending::{Ended, Standing, TaskWork};
 use host::{CodeHost, MergeReply, NewPullRequest};
 
 pub use card::{address_html, shown_target};
+pub use connection::{CODE_HOST_ADDRESS_MAX_CHARS, code_host_address};
 pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
 pub use host::HostWords;
@@ -45,6 +50,7 @@ pub const DISCARD_OPTION_ID: &str = "discard";
 pub const FINISH_OPTION_ID: &str = "finish";
 
 const READ_ATTEMPTS: u32 = 4;
+const CREATE_ATTEMPTS: u32 = 10;
 const READ_DELAY: Duration = Duration::from_secs(1);
 
 type TaskLocks = LazyLock<std::sync::Mutex<HashMap<TaskId, Arc<Mutex<()>>>>>;
@@ -67,7 +73,10 @@ pub struct Forge {
     store: Arc<Store>,
     worktrees_dir: PathBuf,
     gh: gh::Gh,
-    host: Arc<dyn CodeHost>,
+    connections: Connections,
+    gitlab: gitlab::GitLab,
+    #[cfg(test)]
+    scripted: Option<Arc<dyn CodeHost>>,
     read_delay: Duration,
     sharing: Arc<Mutex<()>>,
     creating: Arc<watch::Sender<Option<CardId>>>,
@@ -110,9 +119,13 @@ impl Forge {
     pub fn new(store: Arc<Store>, worktrees_dir: impl Into<PathBuf>) -> Self {
         let worktrees_dir: PathBuf = worktrees_dir.into();
         let gh = gh::Gh::new(worktrees_dir.clone());
+        let connections = Connections::new(Arc::clone(&store));
         Self {
+            gitlab: gitlab::GitLab::new(connections.clone()),
+            connections,
+            #[cfg(test)]
+            scripted: None,
             store,
-            host: Arc::new(gh.clone()),
             gh,
             worktrees_dir,
             read_delay: READ_DELAY,
@@ -124,7 +137,7 @@ impl Forge {
     #[must_use]
     pub fn with_gh_search_path(mut self, search_path: impl Into<OsString>) -> Self {
         self.gh.search_path = Some(search_path.into());
-        self.with_current_gh()
+        self
     }
 
     #[must_use]
@@ -141,12 +154,49 @@ impl Forge {
     #[must_use]
     pub fn with_gh_timeout(mut self, timeout: Duration) -> Self {
         self.gh.timeout = timeout;
-        self.with_current_gh()
+        self
     }
 
-    fn with_current_gh(mut self) -> Self {
-        self.host = Arc::new(self.gh.clone());
+    #[must_use]
+    pub fn with_keys(mut self, keys: Keys) -> Self {
+        self.connections.keys = keys;
+        self.gitlab.connections = self.connections.clone();
         self
+    }
+
+    #[must_use]
+    pub fn with_answer_timeout(mut self, timeout: Duration) -> Self {
+        self.gitlab.timeout = timeout;
+        self
+    }
+
+    fn host_of(&self, url: &str) -> &dyn CodeHost {
+        #[cfg(test)]
+        if let Some(scripted) = &self.scripted {
+            return scripted.as_ref();
+        }
+        if gitlab::is_request_url(url) {
+            &self.gitlab
+        } else {
+            &self.gh
+        }
+    }
+
+    async fn host_of_origin(&self, git: &Git) -> Result<(&dyn CodeHost, String)> {
+        let no_origin = |source| Error::NoGitHubOrigin { source };
+        let origin = git.origin_address().await.map_err(no_origin)?;
+        if origin.host != "github.com" {
+            let (kind, repo) = self.connections.project_at(&origin).await?;
+            return Ok(match kind {
+                CodeHostKind::GitLab => (&self.gitlab, repo),
+            });
+        }
+        let repo = git.remote_repo_id().await.map_err(no_origin)?;
+        #[cfg(test)]
+        if let Some(scripted) = &self.scripted {
+            return Ok((scripted.as_ref(), repo));
+        }
+        Ok((&self.gh, repo))
     }
 
     #[must_use]
@@ -175,15 +225,15 @@ impl Forge {
         let dir = git.repo().to_path_buf();
         let recorded = card::latest_pull_request(&state.events);
         if let Some(recorded) = &recorded {
-            let status = self.host.read(&dir, &recorded.url).await?;
+            let status = self
+                .host_of(&recorded.url)
+                .read(&dir, &recorded.url)
+                .await?;
             if status.state != PullRequestState::Open || recorded.head == reviewed_head {
                 return Ok(status);
             }
         }
-        let repo = git
-            .remote_repo_id()
-            .await
-            .map_err(|source| Error::NoGitHubOrigin { source })?;
+        let (host, repo) = self.host_of_origin(&git).await?;
         let (worktree, head) = self.committed_head(&git, task_id).await?;
         if head != reviewed_head {
             return Err(Error::Worktree(crewdeck_git::Error::HeadMoved {
@@ -193,12 +243,12 @@ impl Forge {
         }
         git.push_task_branch(&worktree, &head)
             .await
-            .map_err(Error::from_origin)?;
+            .map_err(|error| Error::from_origin_on(error, host.words()))?;
         crash_point("forge.open.after-push");
         let url = match recorded {
             Some(recorded) => recorded.url,
             None => {
-                self.find_or_create(&state, &git, &worktree, &repo, &head)
+                self.find_or_create(host, &repo, &state, &git, &worktree, &head)
                     .await?
             }
         };
@@ -365,7 +415,7 @@ impl Forge {
             return self.merged(card.task_id, record).await;
         }
         if status.state == PullRequestState::Merged {
-            return self.merged_elsewhere(card.task_id, &status.head).await;
+            return self.merged_elsewhere(card.task_id, &status).await;
         }
         if let Some(reason) = self.press_problem(&state, record, &status).await? {
             return self
@@ -382,7 +432,10 @@ impl Forge {
             )
             .await?;
         crash_point("forge.merge.after-intent");
-        let sent = self.host.merge(&dir, &record.url, &record.head).await;
+        let sent = self
+            .host_of(&record.url)
+            .merge(&dir, &record.url, &record.head)
+            .await;
         crash_point("forge.merge.after-send");
         self.settle_sent(card, record, Some(sent)).await
     }
@@ -405,7 +458,7 @@ impl Forge {
             if attempt > 0 {
                 tokio::time::sleep(self.read_delay).await;
             }
-            last = Some(self.host.read(&dir, &record.url).await);
+            last = Some(self.host_of(&record.url).read(&dir, &record.url).await);
             match &last {
                 Some(Ok(status))
                     if status.state == PullRequestState::Merged && status.head == record.head =>
@@ -419,7 +472,7 @@ impl Forge {
         if let Some(Ok(status)) = &last
             && status.state == PullRequestState::Merged
         {
-            return self.merged_elsewhere(card.task_id, &status.head).await;
+            return self.merged_elsewhere(card.task_id, status).await;
         }
         if let Some(reason) = refused {
             return self
@@ -429,7 +482,7 @@ impl Forge {
                     None,
                     format!(
                         "{} refused the merge, and nothing was merged. {reason}",
-                        self.host.words().host
+                        self.host_of(&record.url).words().host
                     ),
                 )
                 .await;
@@ -539,11 +592,15 @@ impl Forge {
         })
     }
 
-    async fn merged_elsewhere(&self, task_id: TaskId, head: &str) -> Result<MergeOutcome> {
-        let HostWords { host, request, .. } = self.host.words();
+    async fn merged_elsewhere(
+        &self,
+        task_id: TaskId,
+        status: &PullRequest,
+    ) -> Result<MergeOutcome> {
+        let HostWords { host, request, .. } = status.words;
         let reason = format!(
             "The {request} was merged on {host} at commit {}, not at the commit the card showed.",
-            card::short_head(head)
+            card::short_head(&status.head)
         );
         self.repost(task_id, MergeOutcome::MergedElsewhere { reason })
             .await
@@ -686,52 +743,60 @@ impl Forge {
 
     async fn find_or_create(
         &self,
+        host: &dyn CodeHost,
+        repo: &str,
         state: &TaskState,
         git: &Git,
         worktree: &TaskWorktree,
-        repo: &str,
         head: &str,
     ) -> Result<String> {
         let dir = git.repo();
-        if let Some(url) = self.host.find(dir, repo, &worktree.branch).await? {
+        if let Some(url) = host.find(dir, repo, &worktree.branch).await? {
             return Ok(url);
         }
         let base_head = git.require_base_head(&worktree.base).await?;
         let summary = git.change_summary(worktree, &base_head, head).await?;
-        let created = self
-            .host
-            .create(
-                dir,
-                repo,
-                NewPullRequest {
-                    base: &worktree.base,
-                    branch: &worktree.branch,
-                    title: &text::pull_request_title(&state.task.title),
-                    body: &text::pull_request_body(
-                        &state.project.task_key(state.task.number),
-                        summary.subjects.len(),
-                        summary.files.len(),
-                    ),
-                },
-            )
-            .await;
-        match created {
-            Ok(url) => Ok(url),
-            Err(error) => match self.host.find(dir, repo, &worktree.branch).await {
-                Ok(Some(url)) => Ok(url),
-                _ => Err(error),
-            },
+        let new = NewPullRequest {
+            base: &worktree.base,
+            branch: &worktree.branch,
+            title: &text::pull_request_title(&state.task.title),
+            body: &text::pull_request_body(
+                host.words().request,
+                &state.project.task_key(state.task.number),
+                summary.subjects.len(),
+                summary.files.len(),
+            ),
+        };
+        let mut attempt = 1;
+        loop {
+            let error = match host.create(dir, repo, new).await {
+                Ok(url) => return Ok(url),
+                Err(error) => error,
+            };
+            let try_again =
+                attempt < CREATE_ATTEMPTS && matches!(error, Error::BranchNotShown { .. });
+            if try_again {
+                tokio::time::sleep(self.read_delay).await;
+            }
+            if let Ok(Some(url)) = host.find(dir, repo, &worktree.branch).await {
+                return Ok(url);
+            }
+            if !try_again {
+                return Err(error);
+            }
+            attempt += 1;
         }
     }
 
     async fn view_at(&self, dir: &std::path::Path, url: &str, head: &str) -> Result<PullRequest> {
-        let mut status = self.host.read(dir, url).await?;
+        let host = self.host_of(url);
+        let mut status = host.read(dir, url).await?;
         for _ in 1..READ_ATTEMPTS {
             if status.head == head {
                 break;
             }
             tokio::time::sleep(self.read_delay).await;
-            status = self.host.read(dir, url).await?;
+            status = host.read(dir, url).await?;
         }
         Ok(status)
     }
@@ -741,7 +806,7 @@ impl Forge {
             return Ok(Standing::Ended(ended));
         }
         let dir = PathBuf::from(&state.project.repo_path);
-        self.host.read(&dir, url).await.map(Standing::new)
+        self.host_of(url).read(&dir, url).await.map(Standing::new)
     }
 
     async fn checked_work(
@@ -777,7 +842,7 @@ impl Forge {
             .git(&state.project)
             .target_on_origin(base)
             .await
-            .map_err(Error::from_origin)?;
+            .map_err(|error| Error::from_origin_on(error, state.words))?;
         let change = CommitIntoTarget {
             project_id,
             base: base.to_owned(),
@@ -828,13 +893,14 @@ impl Forge {
     }
 
     async fn settled_status(&self, dir: &std::path::Path, url: &str) -> Result<PullRequest> {
-        let mut status = self.host.read(dir, url).await?;
+        let host = self.host_of(url);
+        let mut status = host.read(dir, url).await?;
         for _ in 1..READ_ATTEMPTS {
             if !status.is_undecided() {
                 break;
             }
             tokio::time::sleep(self.read_delay).await;
-            status = self.host.read(dir, url).await?;
+            status = host.read(dir, url).await?;
         }
         Ok(status)
     }
@@ -878,35 +944,40 @@ impl Forge {
     }
 
     async fn state(&self, task_id: TaskId) -> Result<TaskState> {
-        let words = self.host.words();
-        self.read_store(move |reader| {
-            let task = reader
-                .task(task_id)?
-                .ok_or_else(|| crewdeck_store::Error::NotFound {
-                    kind: "task",
-                    id: task_id.to_string(),
+        let (task, project, events, cards, review_html) = self
+            .read_store(move |reader| {
+                let task =
+                    reader
+                        .task(task_id)?
+                        .ok_or_else(|| crewdeck_store::Error::NotFound {
+                            kind: "task",
+                            id: task_id.to_string(),
+                        })?;
+                let project = reader.project(task.project_id)?.ok_or_else(|| {
+                    crewdeck_store::Error::NotFound {
+                        kind: "project",
+                        id: task.project_id.to_string(),
+                    }
                 })?;
-            let project = reader.project(task.project_id)?.ok_or_else(|| {
-                crewdeck_store::Error::NotFound {
-                    kind: "project",
-                    id: task.project_id.to_string(),
-                }
-            })?;
-            let events = reader.events(task_id)?;
-            let review_html = match card::latest_pull_request(&events) {
-                Some(record) => review_html_at(&reader, task_id, &record.head)?,
-                None => None,
-            };
-            Ok(TaskState {
-                task,
-                project,
-                events,
-                cards: reader.cards(task_id)?,
-                review_html,
-                words,
+                let events = reader.events(task_id)?;
+                let review_html = match card::latest_pull_request(&events) {
+                    Some(record) => review_html_at(&reader, task_id, &record.head)?,
+                    None => None,
+                };
+                Ok((task, project, events, reader.cards(task_id)?, review_html))
             })
+            .await?;
+        let words = card::latest_pull_request(&events).map_or(HostWords::GITHUB, |record| {
+            self.host_of(&record.url).words()
+        });
+        Ok(TaskState {
+            task,
+            project,
+            events,
+            cards,
+            review_html,
+            words,
         })
-        .await
     }
 
     fn git(&self, project: &Project) -> Git {
@@ -923,6 +994,16 @@ impl Forge {
     {
         let store = Arc::clone(&self.store);
         Ok(tokio::task::spawn_blocking(move || read(store.reader()?)).await??)
+    }
+}
+
+pub async fn check_code_host_token(
+    kind: CodeHostKind,
+    address: &str,
+    token: &SecretText,
+) -> Result<String> {
+    match kind {
+        CodeHostKind::GitLab => gitlab::account(address, token, web::ANSWER_TIMEOUT).await,
     }
 }
 

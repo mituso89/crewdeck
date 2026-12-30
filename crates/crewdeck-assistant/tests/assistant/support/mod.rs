@@ -8,7 +8,9 @@ use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRuntime, CrewRuntimes, CrewSupervisor};
 use crewdeck_mcp::McpServer;
 use crewdeck_store::{Reader, Store};
-use crewdeck_types::{AgentKind, InboxMessage, InboxRecipient, ManualClock, Project, Task, TaskId};
+use crewdeck_types::{
+    AgentKind, InboxMessage, InboxRecipient, Keys, ManualClock, Project, Task, TaskId,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -26,6 +28,7 @@ pub struct Fixture {
     pub clock: ManualClock,
     pub pull_request_poll: Duration,
     pub gh_search_path: Option<std::ffi::OsString>,
+    pub keys: Keys,
     assistant_script: PathBuf,
     crew_script: PathBuf,
 }
@@ -67,6 +70,7 @@ impl Fixture {
             clock,
             pull_request_poll: Duration::from_secs(3600),
             gh_search_path: None,
+            keys: Keys::default(),
             assistant_script,
             crew_script,
         }
@@ -135,6 +139,7 @@ impl Fixture {
             restart_delay: Duration::from_millis(20),
             pull_request_poll: self.pull_request_poll,
             gh_search_path: self.gh_search_path.clone(),
+            keys: self.keys.clone(),
         }
     }
 

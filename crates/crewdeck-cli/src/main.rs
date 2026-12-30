@@ -1,4 +1,5 @@
 mod checks;
+mod code_hosts;
 mod hooks;
 mod moving;
 mod service_keys;
@@ -23,14 +24,15 @@ use axum::{Json, Router};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use crewdeck_core::{
-    AgentProfiles, AssistantEvent, AssistantSeat, DataDirLock, Hooks, ServiceKeys, TaskMover,
+    AgentProfiles, AssistantEvent, AssistantSeat, CodeHosts, DataDirLock, Hooks, ServiceKeys,
+    TaskMover,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, CHECK_MINUTES, Card, CardId, CardShape, CareLevel,
-    CommandError, CreateSchedule, FinishMode, HookEvent, HookKind, InboxMessage, Project, Schedule,
-    ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind, TaskId,
-    WorkerLocation, latest_review, latest_review_request,
+    CommandError, CreateSchedule, FinishMode, HookEvent, HookKind, InboxMessage, Keys, Project,
+    Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind,
+    TaskId, WorkerLocation, latest_review, latest_review_request,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -148,6 +150,10 @@ enum Command {
         #[command(subcommand)]
         command: HookCommand,
     },
+    CodeHost {
+        #[command(subcommand)]
+        command: CodeHostCommand,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -212,6 +218,23 @@ enum CheckCommand {
         check_id: String,
     },
     Clean,
+}
+
+#[derive(Subcommand)]
+enum CodeHostCommand {
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    Add {
+        #[arg(long)]
+        kind: code_hosts::KindChoice,
+        #[arg(long)]
+        address: String,
+    },
+    Delete {
+        host_id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -355,6 +378,7 @@ struct ControlState {
     crew: watch::Receiver<Option<Crew>>,
     data_dir: Arc<Path>,
     mover: TaskMover,
+    code_hosts: Arc<CodeHosts>,
     service_keys: Arc<ServiceKeys>,
     hooks: Arc<Hooks>,
     store: Arc<Store>,
@@ -430,6 +454,7 @@ impl Command {
             | Self::OpenMoved { .. }
             | Self::ServiceKey { .. }
             | Self::Hook { .. }
+            | Self::CodeHost { .. }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
@@ -498,6 +523,13 @@ async fn execute(cli: Cli) -> Result<(), String> {
             }
             CheckCommand::Delete { check_id } => checks::delete(&data_dir, &check_id).await,
             CheckCommand::Clean => checks::clean(&data_dir, cli.project).await,
+        },
+        Command::CodeHost { command } => match command {
+            CodeHostCommand::List { json } => code_hosts::list(&data_dir, json).await,
+            CodeHostCommand::Add { kind, address } => {
+                code_hosts::add(&data_dir, kind, &address).await
+            }
+            CodeHostCommand::Delete { host_id } => code_hosts::delete(&data_dir, &host_id).await,
         },
         Command::ServiceKey { command } => match command {
             ServiceKeyCommand::List { json } => service_keys::list(&data_dir, json).await,
@@ -605,6 +637,9 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/checks/time", post(checks::time_handler))
         .route("/checks/delete", post(checks::delete_handler))
         .route("/checks/clean", post(checks::clean_handler))
+        .route("/code-hosts", post(code_hosts::list_handler))
+        .route("/code-hosts/add", post(code_hosts::add_handler))
+        .route("/code-hosts/delete", post(code_hosts::delete_handler))
         .route("/service-keys", post(service_keys::list_handler))
         .route("/service-keys/add", post(service_keys::add_handler))
         .route("/service-keys/delete", post(service_keys::delete_handler))
@@ -620,8 +655,12 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             crew: crew_of_seat,
             data_dir: Arc::from(data_dir),
             mover: TaskMover::new(Arc::clone(&store), data_dir),
-            service_keys,
             hooks: Arc::clone(&hooks),
+            code_hosts: Arc::new(CodeHosts::new(
+                Arc::clone(&store),
+                Arc::clone(&service_keys),
+            )),
+            service_keys: Arc::clone(&service_keys),
             store: Arc::clone(&store),
             token: Arc::from(control.token.as_str()),
         });
@@ -645,6 +684,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         data_dir,
         profiles.assistant_runtime(agent),
         profiles.crew_runtimes(),
+        Keys::new(service_keys),
         async { interrupted = Some((&mut stop).await) },
     )
     .await;

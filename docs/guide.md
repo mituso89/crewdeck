@@ -93,7 +93,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request), for [sharing a card](#sharing-a-card-as-a-link), and by [Move](#moving-a-task-to-another-computer).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) on GitHub, for [sharing a card](#sharing-a-card-as-a-link), and by [Move](#moving-a-task-to-another-computer).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -229,7 +229,7 @@ A task keeps the agent of its first builder for every later builder, even if the
 
 The `Finish` choice on the row is `Land here` or `Pull request`.
 `Land here` is the default and pushes nothing.
-With `Pull request`, crewdeck pushes each finished task branch to GitHub and opens a pull request; read [Pull request](#pull-request) before you choose it.
+With `Pull request`, crewdeck pushes each finished task branch to GitHub or GitLab and opens a pull request; read [Pull request](#pull-request) before you choose it.
 
 `Share cards` is off for every project until you turn it on; see [Sharing a card as a link](#sharing-a-card-as-a-link).
 
@@ -444,6 +444,7 @@ They stay in crewdeck's data folder and come back if you add the same repository
 
 Settings > Service keys holds keys for services that crewdeck will connect to for you, for example a personal access token for GitLab or Azure DevOps.
 crewdeck uses a saved key itself and never gives one to the assistant or a crewmate.
+The access tokens of your [code hosts](code-hosts.md#gitlab) are kept here too.
 The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
@@ -845,7 +846,7 @@ The notification shows the kind of card, the task key, and the card's title cut 
 It never shows the command, file contents, or the text of the card, because it can appear on a lock screen.
 The title of a decision card is written by an agent.
 
-A pull request card notifies when it starts to need you, for example when Merge is offered, a check failed or there is a conflict; it stays quiet while it only waits for checks or for GitHub.
+A pull request card notifies when it starts to need you, for example when Merge is offered, a check failed or there is a conflict; it stays quiet while it only waits for checks or for the code host.
 Each card notifies at most once, also after a restart and after you put it aside and bring it back.
 A card that arrives while the window is in front, or while notifications are off, is not notified later.
 Cards that are already waiting when crewdeck starts are not notified either: the window that opens shows them.
@@ -1175,9 +1176,12 @@ Choose this per project: open Settings, open the Projects section, and set `Fini
 
 It needs three things:
 
-- an `origin` remote on github.com; GitHub Enterprise servers are not supported; see [Code hosts](code-hosts.md)
+- an `origin` remote on github.com, on gitlab.com or on your own GitLab server; GitHub Enterprise servers are not supported
 - the target branch, with every commit your task started from, already on `origin`
-- the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`
+- for GitHub, the [GitHub CLI](https://cli.github.com) `gh`, signed in with `gh auth login`; for GitLab, an access token in Settings > Code hosts
+
+On GitLab a pull request is called a merge request, and the cards say so.
+The rest of this section says GitHub, but it holds for GitLab as well; [Code hosts](code-hosts.md#gitlab) explains the setup and what is different there.
 
 **What is sent to GitHub, and when.**
 When a task is finished, has passed the project's [required checks](checks.md), and is reviewed when the project's care asks for a review, crewdeck pushes that task's branch, `crewdeck/task/<id>`, and opens a pull request into the target branch.
@@ -1419,16 +1423,16 @@ The files are now checked out on the recovery branch.
 You can inspect them, merge that branch, cherry-pick its commits, or copy what you need.
 Use a branch name you like; the example above is only a suggestion.
 
-### GitHub pull requests
+### Pull requests and sign-in
 
-A project can finish its tasks with a GitHub pull request instead of Land; see [Pull request](#pull-request).
+A project can finish its tasks with a pull request on GitHub or GitLab instead of Land; see [Pull request](#pull-request).
 
 A crewmate can also use `git` or the `gh` command as ordinary work when you ask for that and approve the permission cards.
 A pull request made that way is managed outside crewdeck's own merge cards.
 
-In a project set to `Pull request`, crewdeck does not pass GitHub tokens from its environment, such as `GH_TOKEN`, to the crewmates and reviewers it starts.
-It also refuses a builder command that plainly prints the `gh` sign-in, such as `gh auth token`, and tells the crewmate why.
-This is best effort: it recognizes a few common commands, and a crewmate can still use the stored `gh` sign-in in a command you approve.
+In a project set to `Pull request`, crewdeck does not pass GitHub or GitLab tokens from its environment, such as `GH_TOKEN` or `GITLAB_TOKEN`, to the crewmates and reviewers it starts.
+It also refuses a builder command that plainly prints the sign-in of `gh` or `glab`, such as `gh auth token`, and tells the crewmate why.
+This is best effort: it recognizes a few common commands, and a crewmate can still use the stored sign-in in a command you approve.
 A project set to `Land here` has neither limit; such a command shows the ordinary permission card.
 A crewmate that is already running when you change the setting keeps what it started with until it is started again.
 The assistant belongs to no single project, so it still gets the environment as it is; its built-in tools are off, so it cannot run commands.
@@ -1695,7 +1699,7 @@ Then keep the copy, and make a new clone of the project.
 ## Task branches
 
 In the project on your computer, the branch of a task is `crewdeck/work/<task id>/task`, so every task branch has its own ref folder.
-On GitHub, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
+On GitHub or GitLab, on cards and in messages to you, the same branch is called `crewdeck/task/<task id>`.
 Use the first name for Git commands in the project folder or a task folder, and the second name for the branch on `origin`.
 
 Version 0.5.0 and older used `crewdeck/task/<task id>` in both places.
@@ -1718,8 +1722,8 @@ A builder crewmate can read, grep, glob, and open a `file://` URL inside its own
 A file name search does not show file contents and can run inside the worktree.
 Reads outside the worktree ask you with a card that shows the exact resolved path, unless they are always refused under the rules below.
 
-Secret stores are always refused without a card: SSH, AWS, GitHub CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, Git's `git/credentials` file in the user config folder, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
-This holds even when an environment variable such as `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`, `DOCKER_CONFIG`, `NETRC`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME`, `APPDATA` or `LOCALAPPDATA` points such a store inside the task worktree.
+Secret stores are always refused without a card: SSH, AWS, GitHub CLI, GitLab CLI, Google Cloud, Azure and Docker credentials, the agent credential stores `~/.codex/auth.json`, `~/.claude/.credentials.json` and the Devin `credentials.toml`, Git's `git/credentials` file in the user config folder, the home-folder copies of `.netrc`, `_netrc`, `.git-credentials`, `.npmrc` and `.pypirc`, OS keychain stores, and crewdeck's own data folder outside the task worktree.
+This holds even when an environment variable such as `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`, `GH_CONFIG_DIR`, `GLAB_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`, `DOCKER_CONFIG`, `NETRC`, `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_DATA_HOME`, `APPDATA` or `LOCALAPPDATA` points such a store inside the task worktree.
 A content search over a folder that contains one is refused too.
 An environment variable that is set but empty is ignored, as if it were not set.
 A relative path in one of these variables, or in `HOME`, is read as relative to the task worktree, because that is the builder's working folder.
@@ -1839,7 +1843,8 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Rules in your user Codex configuration, such as `~/.codex/rules`, can run commands outside the Codex builder sandbox without asking crewdeck.
 - The model of the assistant and of Devin and Codex builders cannot be chosen.
 - If crewdeck does not know the model of an earlier builder of a task, for example a Devin cloud builder that never reported one, it cannot compare a reviewer with that builder and does not say so.
-- Pull request cards work with github.com only, merge only by squash, and do not add pull requests to a merge queue.
+- Pull request cards work with github.com and GitLab only, merge only by squash, and do not add pull requests to a merge queue.
+- What was tested with GitLab is listed under [Limits](code-hosts.md#limits) of Code hosts.
 - Pull request cards have been tested on github.com by hand once, on Linux, with HTTPS and Claude for the assistant, the crew and the reviewer: merge, a moved commit, a conflict, a failed check, a signed-out `gh`, squash merging switched off, a lost answer, Discard, and starting again.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
 - If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
@@ -1849,7 +1854,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
 - Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.
-- An access token that you save in [Service keys](#service-keys) is not used by any part of crewdeck yet; only the addresses and signing keys of hooks are.
+- Of the [service keys](#service-keys) you can save, crewdeck uses only the ones for its [code hosts](code-hosts.md) and [hooks](hooks.md).
 - Hooks have their own list of [known limits](hooks.md#known-limits).
 - A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.

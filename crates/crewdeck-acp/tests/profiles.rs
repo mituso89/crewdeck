@@ -960,7 +960,7 @@ async fn github_tokens_reach_an_agent_only_when_they_are_not_withheld() {
         ] {
             let fixture = FakeFixture::new(&base_script(&one_turn()));
             let mut runtime = fixture.runtime_for(profile.clone());
-            for name in GITHUB_TOKENS {
+            for name in CODE_HOST_TOKENS {
                 runtime = runtime.env(name, "stray");
             }
             let mut request =
@@ -969,18 +969,21 @@ async fn github_tokens_reach_an_agent_only_when_they_are_not_withheld() {
             let started = runtime.new_session(request).await.unwrap();
             close_session(started.session.clone()).await;
             let lines = fixture.log_lines();
-            for name in GITHUB_TOKENS {
+            for name in CODE_HOST_TOKENS {
                 assert_eq!(start_env(&lines, name).as_deref(), Some(expected), "{name}");
             }
         }
     }
 }
 
-const GITHUB_TOKENS: [&str; 4] = [
+const CODE_HOST_TOKENS: [&str; 7] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "GITLAB_ACCESS_TOKEN",
+    "OAUTH_TOKEN",
 ];
 
 struct ToolStartup {

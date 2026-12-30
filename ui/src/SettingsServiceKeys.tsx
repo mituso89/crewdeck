@@ -13,13 +13,15 @@ import {
 import { useBusyAction } from "./useBusyAction";
 import type { ServiceKeyActions } from "./useServiceKeys";
 
-function KeyField({
+export function SecretField({
   label,
+  placeholder,
   value,
   autoFocus,
   onChange,
 }: {
   label: string;
+  placeholder: string;
   value: string;
   autoFocus?: boolean;
   onChange: (value: string) => void;
@@ -29,7 +31,7 @@ function KeyField({
       type="password"
       className="settings-input service-key-value"
       value={value}
-      placeholder="Paste the key"
+      placeholder={placeholder}
       autoComplete="new-password"
       spellCheck={false}
       aria-label={label}
@@ -57,7 +59,7 @@ function ReplaceKeyForm({
   return (
     <form className="service-key-form" aria-label={`Replace ${title}`} onSubmit={submit}>
       <div className="service-key-fields">
-        <KeyField label={`New key for ${title}`} value={value} autoFocus onChange={setValue} />
+        <SecretField label={`New key for ${title}`} placeholder="Paste the key" value={value} autoFocus onChange={setValue} />
         <button type="button" className="btn ghost" disabled={busy} onClick={onDone}>
           Cancel
         </button>
@@ -159,7 +161,7 @@ export function AddServiceKeyRow({ actions }: { actions: ServiceKeyActions }) {
             aria-label="New key name"
             onChange={(event) => setName(event.target.value)}
           />
-          <KeyField label="New key value" value={value} onChange={setValue} />
+          <SecretField label="New key value" placeholder="Paste the key" value={value} onChange={setValue} />
           <button
             type="submit"
             className="btn primary"

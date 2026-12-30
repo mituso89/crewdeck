@@ -132,7 +132,7 @@ fn key_text(key: &ServiceKey) -> String {
     text
 }
 
-fn day(at_ms: i64) -> String {
+pub(crate) fn day(at_ms: i64) -> String {
     Timestamp::from_millisecond(at_ms).map_or_else(
         |_| at_ms.to_string(),
         |at| TimeZone::system().to_datetime(at).date().to_string(),

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -97,6 +98,29 @@ pub type KeyAnswer<'a> = Pin<Box<dyn Future<Output = Result<SecretText, KeyRefus
 
 pub trait KeySource: Send + Sync {
     fn key<'a>(&'a self, link: &'a KeyLink) -> KeyAnswer<'a>;
+}
+
+#[derive(Clone, Default)]
+pub struct Keys(Option<Arc<dyn KeySource>>);
+
+impl Keys {
+    #[must_use]
+    pub fn new(source: Arc<dyn KeySource>) -> Self {
+        Self(Some(source))
+    }
+
+    pub async fn key(&self, link: &KeyLink) -> Result<SecretText, KeyRefusal> {
+        match &self.0 {
+            Some(source) => source.key(link).await,
+            None => Err(KeyRefusal::Missing(link.clone())),
+        }
+    }
+}
+
+impl fmt::Debug for Keys {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Keys(hidden)")
+    }
 }
 
 #[cfg(test)]

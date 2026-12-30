@@ -8,10 +8,86 @@ This page says which hosts crewdeck knows, what crewdeck promises on each of the
 | Host | Pull requests | How crewdeck talks to it |
 | --- | --- | --- |
 | github.com | Yes | The [GitHub CLI](https://cli.github.com) `gh`, with your own sign-in |
+| gitlab.com and your own GitLab server | Yes, there called merge requests | The web API of GitLab, with an access token that you give crewdeck |
 
-No other host works yet.
+No other host works yet, and GitHub Enterprise servers do not work.
 A project on another host can still use `Land here`.
-How to set up a project is described in [Pull request](guide.md#pull-request).
+How a finished task becomes a pull request is described in [Pull request](guide.md#pull-request).
+
+crewdeck finds the host by the address of the project's `origin` remote.
+A pull request that is already open stays with the host it was opened on.
+
+## GitLab
+
+### What you need
+
+- An `origin` remote on gitlab.com or on your own GitLab server, over HTTPS or SSH.
+  crewdeck refuses an `origin` with a plain `http://` address, because your Git sign-in and your code could be read on the way, except for a server on this computer.
+  `git remote set-url origin <address>` changes it.
+- Git that can already push to it. crewdeck pushes with your own Git sign-in, not with the access token.
+- An access token with the `api` scope, for an account with at least the Developer role in the project.
+  If your target branch is protected, the account must be allowed to merge into it.
+
+The `api` scope is broad: a personal token with it can do almost everything you can do.
+Where your server offers project access tokens, make one for only this project instead.
+Give the token an end date, and replace it here before that day.
+
+### Connect a server
+
+In the desktop app, open Settings > Code hosts.
+Type the address, such as `gitlab.com` or `gitlab.example.com`, paste the token and press `Save`.
+crewdeck asks the server once whether the token works, and saves nothing when it does not.
+
+Without a desktop, use a second terminal while `crewdeck-cli run` is running:
+
+```sh
+crewdeck-cli code-host add --kind gitlab --address gitlab.com < token.txt
+```
+
+Then set the project's `Finish` choice to `Pull request`.
+
+To change a token, press `Replace token`, or run the same `add` command again.
+`Remove`, or `crewdeck-cli code-host delete <HOST_ID>`, forgets the server and deletes its token from this computer.
+Open merge requests stay on the server, but crewdeck can no longer read or merge them until you add the server again.
+This does not make the token invalid; to do that, revoke it on GitLab.
+
+### The address
+
+- A server in a folder works too, such as `example.com/gitlab`.
+- crewdeck uses HTTPS. It refuses a plain `http://` address, because the token could be read on the way, except for a server on this computer.
+- crewdeck does not follow a redirect, so that the token goes only to the address you typed.
+- A server with a certificate of your own organization works when this computer trusts that certificate.
+  Restart crewdeck after you add a certificate to the computer.
+
+### Where the token is kept
+
+The token is a [service key](service-keys.md) with the service `GitLab` and the address as its name.
+So the same rules hold: it is in the key store of your system, and no agent, card, log or task record gets it.
+When the key store does not work, the token is kept only until crewdeck stops, and you have to add it again.
+
+### What the card shows
+
+- **Checks:** the pipeline of exactly the commit on the card, and when it failed, the names of its failed jobs.
+  crewdeck reads the pipeline itself, because GitLab can call a merge request mergeable while its pipeline failed.
+  A job that is allowed to fail does not count as failed.
+  A pipeline that waits for a manual job, or that was skipped, does not count as passed: merge such a request on GitLab.
+- **The reason when it is not ready:** GitLab names only the first reason, so another one can appear after you solved it.
+
+### What Merge does
+
+crewdeck squashes the commit on the card into the target branch and tells GitLab the exact commit, so GitLab refuses when the branch moved.
+If the project uses merge commits, GitLab adds its merge commit on top of the squashed one.
+The branch on GitLab is kept, also when the project is set to delete merged branches.
+crewdeck does not merge when the project forbids squashing or uses merge trains; the card then says to merge on GitLab.
+
+### Limits
+
+- [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
+- The host name of an SSH `origin` must be the same as the host name of the server's web address.
+- If you rename or move the project on GitLab while a merge request is open, crewdeck cannot follow it.
+- Tested by hand on Linux with a local GitLab 19.7 Community Edition server and scripted agents: opening, a running, failed and passed pipeline, merge, a conflict, a moved commit, a wrong token, a certificate of a private authority, and a crash right after the merge was sent.
+  The tasks ran in `crewdeck-cli`; in the desktop app only Settings > Code hosts was tried by hand.
+  Not tested: gitlab.com itself, SSH, merge trains, required approvals, pipelines for merged results, and the app on macOS or Windows.
 
 ## What is the same on every host
 
@@ -29,6 +105,7 @@ Cards use the host's own name and its own word for a pull request.
 ## For developers: the interface
 
 All code for one host lives in `crates/crewdeck-forge`, behind the `CodeHost` trait in `src/host.rs`.
+`Forge::host_of_origin` picks the host for a new pull request, and `Forge::host_of` picks it by the address of an open one.
 A host answers four calls:
 
 | Call | Question | Answer |
@@ -64,14 +141,23 @@ Rules for a new host:
 - Report every check in `checks`, also when the host would merge without it.
 - Answer `Refused` only when it is certain that nothing was merged.
   Use `Unclear` for a timeout, a lost connection or an answer you do not know.
+- Answer `BranchNotShown` to `create` when the host took the push but does not show the new branch yet, because crewdeck then tries again for a few seconds.
 - Send the commit with the merge, so that the host refuses when the branch moved.
 
-The GitHub part is `src/gh.rs`.
+The GitHub part is `src/gh.rs`, and the GitLab part is `src/gitlab.rs`.
+
+A host that is reached through its web API uses two shared parts:
+
+- `src/connection.rs` finds the saved server for an origin or a pull request address, and asks for its token by service and name.
+- `src/web.rs` sends the requests: it limits time and size, follows no redirect, and says whether a failed request was sent at all.
+
+The saved servers are in the `code_hosts` table, and `CodeHosts` in `crewdeck-core` adds, lists and removes them for the app and the CLI.
+A new kind needs a `CodeHostKind`, its `HostWords` with a rule in `HostWords::of_request`, and an entry with its Settings texts and the same rule in `ui/src/codeHosts.ts`.
+
+`tests/gitlab.rs` runs the GitLab part against a scripted server.
 `src/host/tests.rs` runs the shared rules with a second, scripted host.
 
-These parts are still written for GitHub only, because no other host needs them yet:
+These parts are still written for GitHub only:
 
-- crewdeck does not choose a host: every project uses GitHub, and `origin` must be on github.com.
-- Some texts name GitHub or say pull request: the errors for sign-in, network and push problems, the assistant's receipts and prompts, the description of a new pull request, the message when a card's commit is not on this computer, and the app's own labels and Settings texts.
-- The rule that stops a builder from printing the [stored sign-in](guide.md#github-pull-requests) knows only `gh`.
+- Settings, the assistant's prompts and its short replies say pull request for every host. Cards, receipts and the activity history use the host's own word.
 - [Shared cards](guide.md#sharing-a-card-as-a-link) and [moved tasks](guide.md#moving-a-task-to-another-computer) do not use this interface.

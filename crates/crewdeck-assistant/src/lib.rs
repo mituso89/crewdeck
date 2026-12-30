@@ -20,7 +20,7 @@ use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_mcp::McpServer;
 use crewdeck_store::Store;
-use crewdeck_types::InboxMessageId;
+use crewdeck_types::{InboxMessageId, Keys};
 use tokio::sync::broadcast;
 
 use crate::seat::Stop;
@@ -38,6 +38,7 @@ pub struct AssistantConfig {
     pub restart_delay: Duration,
     pub pull_request_poll: Duration,
     pub gh_search_path: Option<OsString>,
+    pub keys: Keys,
 }
 
 pub struct Assistant {

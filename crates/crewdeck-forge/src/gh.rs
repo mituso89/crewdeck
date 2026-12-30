@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crewdeck_git::Git;
-use crewdeck_types::RepoVisibility;
+use crewdeck_types::{PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, RepoVisibility};
 use serde::Deserialize;
 
 use crate::host::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
@@ -26,6 +26,8 @@ impl HostWords {
         request: "pull request",
         request_title: "Pull request",
         number_mark: '#',
+        closed_reason: PULL_REQUEST_CLOSED_REASON,
+        merged_reason: PULL_REQUEST_MERGED_REASON,
     };
 }
 
@@ -354,7 +356,9 @@ impl Gh {
             .await
             .map_err(|source| match source.kind() {
                 std::io::ErrorKind::NotFound => Error::GhMissing { source },
-                std::io::ErrorKind::TimedOut => Error::TimedOut,
+                std::io::ErrorKind::TimedOut => Error::TimedOut {
+                    host: HostWords::GITHUB.host,
+                },
                 _ => Error::Process { source },
             })?;
         if output.status.success() {

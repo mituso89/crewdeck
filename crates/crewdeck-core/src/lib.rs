@@ -1,4 +1,5 @@
 mod checks;
+mod code_hosts;
 mod hooks;
 mod merge_change;
 mod moving;
@@ -18,6 +19,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 pub use checks::{
     add_project_check, clean_check_folder, delete_project_check, remove_project, set_check_minutes,
 };
+pub use code_hosts::CodeHosts;
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
@@ -34,9 +36,10 @@ use crewdeck_mcp::McpServer;
 use crewdeck_store::{AttachmentFile, Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AgentKind, AgentModel, AnswerCard, AttachmentContent, AttachmentId, Card, CardShape,
-    CommandError, Conversation, CreateSchedule, InboxMessage, NewAttachment, ProjectId, SavedStart,
-    Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot, SteerTask,
-    SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState, attachment_name,
+    CommandError, Conversation, CreateSchedule, InboxMessage, Keys, NewAttachment, ProjectId,
+    SavedStart, Schedule, ScheduleId, SessionRole, SessionState, SetSchedulePaused, Snapshot,
+    SteerTask, SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState,
+    attachment_name,
 };
 pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
@@ -246,6 +249,7 @@ pub struct AssistantSeat {
     crew: Option<CrewSupervisor<AcpRuntime>>,
     mcp: Option<Arc<McpServer>>,
     dir: Option<PathBuf>,
+    keys: Keys,
     down_reason: Option<String>,
     recovered: Vec<CrewRecovery>,
 }
@@ -388,9 +392,15 @@ impl AssistantSeat {
         };
         let agent = assistant_runtime.profile().agent;
         let (Some(crew), Some(mcp)) = (self.crew.clone(), self.mcp.clone()) else {
-            let started =
-                start_assistant_unless_quit(store, &dir, assistant_runtime, crew_runtimes, quit)
-                    .await;
+            let started = start_assistant_unless_quit(
+                store,
+                &dir,
+                assistant_runtime,
+                crew_runtimes,
+                self.keys.clone(),
+                quit,
+            )
+            .await;
             let Some(seat) = started else {
                 return false;
             };
@@ -401,7 +411,7 @@ impl AssistantSeat {
         let launched = tokio::select! {
             biased;
             () = &mut quit => None,
-            launched = launch_assistant(store, mcp, assistant_runtime, crew.clone(), &dir) => Some(launched),
+            launched = launch_assistant(store, mcp, assistant_runtime, crew.clone(), &dir, self.keys.clone()) => Some(launched),
         };
         let Some((assistant, down_reason)) = launched else {
             crew.stop_deliveries();
@@ -446,7 +456,15 @@ where
     M: AgentRuntime + 'static,
     M::Session: Clone + 'static,
 {
-    start_seat(store, dir, assistant_runtime, crew_runtimes, &mut None).await
+    start_seat(
+        store,
+        dir,
+        assistant_runtime,
+        crew_runtimes,
+        Keys::default(),
+        &mut None,
+    )
+    .await
 }
 
 pub async fn start_assistant_unless_quit<M>(
@@ -454,6 +472,7 @@ pub async fn start_assistant_unless_quit<M>(
     dir: &Path,
     assistant_runtime: M,
     crew_runtimes: CrewRuntimes<AcpRuntime>,
+    keys: Keys,
     quit: impl Future<Output = ()>,
 ) -> Option<AssistantSeat>
 where
@@ -465,7 +484,7 @@ where
     tokio::select! {
         biased;
         () = quit => {}
-        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, &mut running_crew) => {
+        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, keys, &mut running_crew) => {
             return Some(seat);
         }
     }
@@ -491,6 +510,7 @@ async fn start_seat<M>(
     dir: &Path,
     assistant_runtime: M,
     crew_runtimes: CrewRuntimes<AcpRuntime>,
+    keys: Keys,
     running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
 ) -> AssistantSeat
 where
@@ -511,6 +531,7 @@ where
                 crew: None,
                 mcp: None,
                 dir: Some(dir.to_path_buf()),
+                keys,
                 down_reason: Some(reason),
                 recovered: Vec::new(),
             };
@@ -538,6 +559,7 @@ where
             crew: None,
             mcp: None,
             dir: Some(dir.to_path_buf()),
+            keys,
             down_reason: Some(reason),
             recovered: Vec::new(),
         };
@@ -559,6 +581,7 @@ where
         assistant_runtime,
         crew.clone(),
         dir,
+        keys.clone(),
     )
     .await;
     AssistantSeat {
@@ -567,6 +590,7 @@ where
         crew: Some(crew),
         mcp: Some(mcp),
         dir: Some(dir.to_path_buf()),
+        keys,
         down_reason,
         recovered,
     }
@@ -578,6 +602,7 @@ async fn launch_assistant<M>(
     assistant_runtime: M,
     crew: CrewSupervisor<AcpRuntime>,
     dir: &Path,
+    keys: Keys,
 ) -> (Assistant, Option<String>)
 where
     M: AgentRuntime + 'static,
@@ -592,6 +617,7 @@ where
         restart_delay: ASSISTANT_RESTART_DELAY,
         pull_request_poll: PULL_REQUEST_POLL,
         gh_search_path: None,
+        keys,
     };
     match Assistant::start(Arc::clone(&store), mcp, assistant_runtime, crew, config).await {
         Ok(assistant) => (assistant, None),

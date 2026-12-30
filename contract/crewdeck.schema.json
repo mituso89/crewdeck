@@ -590,6 +590,88 @@
         }
       }
     },
+    "CodeHostId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "CodeHostKind": {
+      "type": "string",
+      "enum": [
+        "gitLab"
+      ]
+    },
+    "CodeHostToken": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "saved"
+            },
+            "updatedAtMs": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "required": [
+            "kind",
+            "updatedAtMs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "onlyInMemory"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "missing"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "CodeHostView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CodeHostId"
+        },
+        "address": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CodeHostKind"
+        },
+        "token": {
+          "$ref": "#/$defs/CodeHostToken"
+        }
+      },
+      "required": [
+        "id",
+        "address",
+        "kind",
+        "token"
+      ]
+    },
     "CommandError": {
       "type": "object",
       "properties": {
@@ -2642,6 +2724,25 @@
       "enum": [
         "looksGood",
         "needsChanges"
+      ]
+    },
+    "SaveCodeHost": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CodeHostKind"
+        },
+        "address": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "address",
+        "token"
       ]
     },
     "SavedStart": {
