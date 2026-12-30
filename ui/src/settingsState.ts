@@ -213,7 +213,7 @@ export function serviceKeyRowSpecs(keys: ServiceKey[]): SettingRowSpec[] {
       id: "add-service-key",
       section: "serviceKeys",
       ...addServiceKeyCopy,
-      keywords: ["key", "secret", "token", "password", "azure devops"],
+      keywords: ["key", "secret", "token", "password"],
     },
   ];
 }
