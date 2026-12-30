@@ -384,7 +384,7 @@ async fn another_host_merges_jointly_with_the_same_rules_and_its_own_words() {
 }
 
 #[tokio::test]
-async fn a_host_that_wants_current_branches_or_hides_it_keeps_requests_apart() {
+async fn a_host_that_may_want_current_branches_keeps_requests_apart_and_says_what_is_known() {
     let fixture = Fixture::new().await;
     fixture
         .forge
@@ -400,8 +400,12 @@ async fn a_host_that_wants_current_branches_or_hides_it_keeps_requests_apart() {
             Some("only when its branch is up to date with main"),
         ),
         (
-            BranchRule::Unknown,
+            BranchRule::Hidden,
             Some("ExampleHub does not show your account"),
+        ),
+        (
+            BranchRule::Unknown,
+            Some("crewdeck does not know whether ExampleHub merges a merge request into main"),
         ),
     ] {
         fixture.host.script().rule = rule;

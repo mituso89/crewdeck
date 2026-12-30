@@ -90,11 +90,12 @@ The end of the checks is news, so there a new combined review can follow without
   crewdeck already tried to join that commit with other pull requests for this target branch, so it waits for the next news.
 - **The repository wants up-to-date branches.**
   Some repositories merge a branch only when it is up to date with the target branch.
-  There each merge would block the next one, so crewdeck offers no shared card and says why once for each target branch.
-- **crewdeck cannot see that rule.**
-  GitHub shows a classic branch protection rule only to administrators of the repository.
-  When GitHub shows that such a rule exists but not what it says, crewdeck looks for a pull request that is behind the target branch and may still merge.
-  crewdeck does not read this rule on GitLab, so there it always looks for that proof.
+  On GitLab, this is so when the project's merge method is `Merge commit with semi-linear history` or `Fast-forward merge`.
+  In such a repository each merge would block the next one, so crewdeck offers no shared card and says why once for each target branch.
+- **crewdeck does not know that rule.**
+  GitHub shows a classic branch protection rule only to administrators of the repository, so your account may see that a rule exists but not what it says.
+  GitLab can leave out the project's merge method, or name one that crewdeck does not know.
+  crewdeck then looks for a pull request that is behind the target branch and may still merge.
   Without that proof, it offers no shared card and says why.
 - **Fewer than two tasks fit together.**
 - **Your Git is older than 2.41.**

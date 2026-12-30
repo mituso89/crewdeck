@@ -72,7 +72,7 @@ impl Forge {
         let dir = PathBuf::from(&project.repo_path);
         let code_host = self.host_of(&first.url);
         let mut rule = code_host.branch_rule(&dir, &first.url).await?;
-        if rule == BranchRule::Unknown {
+        if matches!(rule, BranchRule::Hidden | BranchRule::Unknown) {
             let git = self.git(project);
             for offer in offers {
                 if git.builds_on(&offer.head, target).await? {
@@ -96,8 +96,11 @@ impl Forge {
             BranchRule::MustBeCurrent => Some(format!(
                 "The repository on {host} merges a {request} into {base} only when its branch is up to date with {base}. Each merge makes the other branches out of date, so crewdeck cannot merge several {request}s one after another."
             )),
-            BranchRule::Unknown => Some(format!(
+            BranchRule::Hidden => Some(format!(
                 "{host} does not show your account whether a branch must be up to date with {base} before it merges. If it must, each merge would block the next one, so crewdeck does not merge several {request}s one after another here."
+            )),
+            BranchRule::Unknown => Some(format!(
+                "crewdeck does not know whether {host} merges a {request} into {base} when its branch is not up to date with {base}. If it does not, each merge would block the next one, so crewdeck does not merge several {request}s one after another here."
             )),
         })
     }

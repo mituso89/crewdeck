@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::json;
 
 use crate::connection::{Connection, Connections};
-use crate::host::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use crate::host::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
 use crate::pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
@@ -138,6 +138,13 @@ impl CodeHost for GitLab {
             }
         })
     }
+
+    fn branch_rule<'a>(&'a self, _dir: &'a Path, url: &'a str) -> HostCall<'a, Result<BranchRule>> {
+        Box::pin(async move {
+            let (project, _) = self.request(url).await?;
+            Ok(project.rules().await?.branch_rule())
+        })
+    }
 }
 
 impl GitLab {
@@ -181,7 +188,7 @@ impl GitLab {
             })?;
         let state = request_state(&raw.state);
         let (rules, checks) = if state == PullRequestState::Open {
-            let rules: RawProject = project.api.get(&project.path_only(), &[]).await?;
+            let rules = project.rules().await?;
             let checks = project.checks(&raw, &head).await?;
             (rules, checks)
         } else {
@@ -204,8 +211,11 @@ impl GitLab {
 }
 
 impl Project {
-    fn path_only(&self) -> String {
-        format!("projects/{}", self.path)
+    async fn rules(&self) -> Result<RawProject> {
+        Ok(self
+            .api
+            .get(&format!("projects/{}", self.path), &[])
+            .await?)
     }
 
     fn at(&self, what: &str) -> String {
@@ -461,6 +471,17 @@ struct RawRights {
 struct RawProject {
     squash_option: Option<String>,
     merge_trains_enabled: Option<bool>,
+    merge_method: Option<String>,
+}
+
+impl RawProject {
+    fn branch_rule(&self) -> BranchRule {
+        match self.merge_method.as_deref() {
+            Some("merge") => BranchRule::MayBeBehind,
+            Some("rebase_merge" | "ff") => BranchRule::MustBeCurrent,
+            _ => BranchRule::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

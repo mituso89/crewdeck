@@ -561,7 +561,7 @@ impl RawTarget {
             Some(rule) if rule.requires_status_checks && rule.requires_strict_status_checks => {
                 BranchRule::MustBeCurrent
             }
-            None if hides_protection => BranchRule::Unknown,
+            None if hides_protection => BranchRule::Hidden,
             _ => BranchRule::MayBeBehind,
         }
     }
@@ -805,7 +805,7 @@ mod tests {
                 Value::Null,
                 needs(json!(["test"])),
                 none(),
-                BranchRule::Unknown,
+                BranchRule::Hidden,
             ),
             (
                 Value::Null,

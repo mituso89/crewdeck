@@ -80,6 +80,9 @@ If the project uses merge commits, GitLab adds its merge commit on top of the sq
 The branch on GitLab is kept, also when the project is set to delete merged branches.
 crewdeck does not merge when the project forbids squashing or uses merge trains; the card then says to merge on GitLab.
 
+One press can merge several merge requests [together](pull-request-batches.md) when the project's merge method is `Merge commit`, which is GitLab's default.
+The two other methods want every branch to be up to date, so there each merge request keeps only its own card.
+
 ### Limits
 
 - [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
@@ -115,7 +118,7 @@ A host answers five calls:
 | `create` | Open a pull request for this branch | Its address |
 | `read` | What is its state now? | A `PullRequest` |
 | `merge` | Squash exactly this commit | `Accepted`, `Refused` or `Unclear` |
-| `branch_rule` | Must a branch be up to date with the target before it merges? | `MayBeBehind`, `MustBeCurrent` or `Unknown` |
+| `branch_rule` | Must a branch be up to date with the target before it merges? | `MayBeBehind`, `MustBeCurrent`, `Hidden` or `Unknown` |
 
 `words` gives the name of the host and its word for a pull request.
 
@@ -145,8 +148,10 @@ Rules for a new host:
   Use `Unclear` for a timeout, a lost connection or an answer you do not know.
 - Answer `BranchNotShown` to `create` when the host took the push but does not show the new branch yet, because crewdeck then tries again for a few seconds.
 - Send the commit with the merge, so that the host refuses when the branch moved.
-- Answer `MayBeBehind` only when you know it.
-  A host that does not answer `branch_rule` counts as `Unknown`; crewdeck then needs an open pull request that is behind its target and still `Ready` as proof.
+- Answer `branch_rule` from the host's own setting, and answer `MayBeBehind` only when you know it.
+  Use `Hidden` only when the host shows that a rule exists but not what it says to this account, because the user is told so.
+  Use `Unknown` when the host gives no answer, or one that you do not know.
+  After `Hidden` or `Unknown`, crewdeck needs an open pull request that is behind its target and still `Ready` as proof.
 
 The GitHub part is `src/gh.rs`, and the GitLab part is `src/gitlab.rs`.
 
