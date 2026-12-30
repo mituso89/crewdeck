@@ -59,6 +59,10 @@ impl CodeHost for AzureDevOps {
         HostWords::AZURE_DEVOPS
     }
 
+    fn merges_in_background(&self) -> bool {
+        true
+    }
+
     fn find<'a>(
         &'a self,
         _dir: &'a Path,
@@ -216,7 +220,6 @@ impl AzureDevOps {
             number,
             merge_failed: state == PullRequestState::Open
                 && is_current
-                && raw.completion_queue_time.is_none()
                 && raw.merge_status.as_deref().is_some_and(is_failure),
             url: url.to_owned(),
             readiness: MergeReadiness {
@@ -448,11 +451,10 @@ struct RawCompletion {
 impl RawCompletion {
     fn was_dropped(&self) -> bool {
         self.status == "active"
-            && self.completion_queue_time.is_none()
-            && self
-                .merge_status
-                .as_deref()
-                .is_some_and(|status| status == "succeeded" || is_failure(status))
+            && self.merge_status.as_deref().is_some_and(|status| {
+                is_failure(status)
+                    || (status == "succeeded" && self.completion_queue_time.is_none())
+            })
     }
 }
 
@@ -473,7 +475,6 @@ struct RawRequest {
     is_draft: bool,
     merge_status: Option<String>,
     merge_failure_message: Option<String>,
-    completion_queue_time: Option<String>,
     source_ref_name: String,
     target_ref_name: String,
     last_merge_source_commit: Option<RawCommit>,

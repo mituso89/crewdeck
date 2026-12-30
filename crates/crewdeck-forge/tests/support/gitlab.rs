@@ -24,6 +24,7 @@ pub enum OnMerge {
     Merge,
     Answer(u16),
     MergeAndLoseTheAnswer,
+    AcceptAndMove,
     Hang,
 }
 
@@ -272,6 +273,10 @@ impl Script {
         if call.body["sha"] != request["sha"] {
             let answer = json!({"message": "SHA does not match HEAD of source branch: other"});
             return (said(409, &answer), false);
+        }
+        if self.on_merge == OnMerge::AcceptAndMove {
+            request["sha"] = json!("e".repeat(40));
+            return (said(200, request), false);
         }
         squash_and_merge(&self.remote, request);
         request["state"] = json!("merged");

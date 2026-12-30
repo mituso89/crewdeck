@@ -51,6 +51,10 @@ impl CodeHost for GitLab {
         HostWords::GITLAB
     }
 
+    fn merges_in_background(&self) -> bool {
+        false
+    }
+
     fn find<'a>(
         &'a self,
         _dir: &'a Path,

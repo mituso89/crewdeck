@@ -112,6 +112,7 @@ enum MergeMode {
     MergesLate,
     MergesThenHangs,
     AcceptsWithoutMerging,
+    AcceptsAndMoves,
     HangsWithoutMerging,
     MergedElsewhereFirst,
 }
@@ -402,6 +403,10 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
             state.prs[index]["state"] = Value::from("MERGED");
         }
         MergeMode::MergesLate => state.prs[index]["landing"] = Value::from(true),
+        MergeMode::AcceptsAndMoves => {
+            state.prs[index]["headRefOid"] = Value::from("e".repeat(40));
+            state.prs[index]["pinnedHead"] = Value::from(true);
+        }
         MergeMode::AnswerIsLost
         | MergeMode::AcceptsWithoutMerging
         | MergeMode::HangsWithoutMerging
@@ -415,7 +420,10 @@ fn merge(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeRe
         MergeMode::MergesThenHangs | MergeMode::HangsWithoutMerging => {
             std::thread::sleep(std::time::Duration::from_secs(state.hang_seconds))
         }
-        MergeMode::Merges | MergeMode::AcceptsWithoutMerging | MergeMode::MergedElsewhereFirst => {}
+        MergeMode::Merges
+        | MergeMode::AcceptsWithoutMerging
+        | MergeMode::AcceptsAndMoves
+        | MergeMode::MergedElsewhereFirst => {}
     }
     println!("Merged {key}");
     Ok(0)

@@ -21,6 +21,7 @@ pub const TOKEN: &str = "example-token-1";
 const SIGN_IN: &str = "Basic OmV4YW1wbGUtdG9rZW4tMQ==";
 const PROJECT: &str = "My%20Shop";
 const REPOSITORY: &str = "/My%20Shop/_apis/git/repositories/web";
+const QUEUED_AT: &str = "2026-12-29T00:00:00Z";
 const PROJECT_ID: &str = "11111111-2222-3333-4444-555555555555";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub enum OnComplete {
     Merge,
     MergeLater { reads: u32 },
     FailLater { reads: u32, status: &'static str },
+    MergeLaterAfterPush { reads: u32 },
+    AnswerConflict,
     Drop,
     MergeThenFail,
     Fail,
@@ -154,6 +157,20 @@ impl Azure {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
+    fn push_main_to_the_branch(&self) {
+        let branch = self.request.as_ref().unwrap()["sourceRefName"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let updated = Command::new("git")
+            .arg("-C")
+            .arg(&self.remote)
+            .args(["update-ref", &branch, "refs/heads/main"])
+            .status()
+            .unwrap();
+        assert!(updated.success());
+    }
+
     fn complete(&mut self) {
         let request = self.request.as_mut().unwrap();
         request["status"] = json!("completed");
@@ -164,13 +181,12 @@ impl Azure {
         self.queued = Some((reads, failure));
         let request = self.request.as_mut().unwrap();
         request["mergeStatus"] = json!("queued");
-        request["completionQueueTime"] = json!("2026-12-29T00:00:00Z");
+        request["completionQueueTime"] = json!(QUEUED_AT);
     }
 
     fn end_queued(&mut self, failure: Option<&'static str>) {
         self.queued = None;
         let request = self.request.as_mut().unwrap();
-        request["completionQueueTime"] = Value::Null;
         match failure {
             None => self.complete(),
             Some(status) => request["mergeStatus"] = json!(status),
@@ -191,6 +207,16 @@ impl Azure {
             OnComplete::Merge | OnComplete::Move => self.complete(),
             OnComplete::MergeLater { reads } => self.queue(reads, None),
             OnComplete::FailLater { reads, status } => self.queue(reads, Some(status)),
+            OnComplete::MergeLaterAfterPush { reads } => {
+                self.queue(reads, None);
+                self.push_main_to_the_branch();
+            }
+            OnComplete::AnswerConflict => {
+                let mut answer = self.request.clone().unwrap();
+                answer["mergeStatus"] = json!("conflicts");
+                answer["completionQueueTime"] = json!(QUEUED_AT);
+                return axum::Json(answer).into_response();
+            }
             OnComplete::Drop => {}
             OnComplete::MergeThenFail => {
                 self.complete();

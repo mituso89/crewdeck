@@ -9,6 +9,8 @@ pub(crate) type HostCall<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub(crate) trait CodeHost: Debug + Send + Sync {
     fn words(&self) -> HostWords;
 
+    fn merges_in_background(&self) -> bool;
+
     fn find<'a>(
         &'a self,
         dir: &'a Path,

@@ -309,6 +309,7 @@ async fn a_policy_refusal_and_a_dropped_merge_can_be_pressed_again() {
     for (on_complete, expected) in [
         (OnComplete::Forbid, "explicit override to bypass policies"),
         (OnComplete::Drop, "did not start the merge"),
+        (OnComplete::AnswerConflict, "conflict"),
     ] {
         fixture.azure.lock().on_complete = on_complete;
         let outcome = fixture.press_merge().await;
@@ -425,17 +426,14 @@ async fn a_merge_that_may_still_be_running_is_not_taken_as_failed() {
         matches!(outcome, MergeOutcome::Unclear { .. }),
         "{outcome:?}"
     );
-    let queued_at = fixture.azure.lock().request.clone().unwrap()["completionQueueTime"].clone();
     let old = "b".repeat(40);
-    for (status, queued_at, merged_from) in [
-        ("conflicts", &queued_at, &fixture.head),
-        ("conflicts", &Value::Null, &old),
-        ("queued", &Value::Null, &fixture.head),
-        ("succeeded", &Value::Null, &fixture.head),
-        ("soon", &Value::Null, &fixture.head),
+    for (status, merged_from) in [
+        ("conflicts", &old),
+        ("queued", &fixture.head),
+        ("succeeded", &fixture.head),
+        ("soon", &fixture.head),
     ] {
         fixture.azure.set("mergeStatus", json!(status));
-        fixture.azure.set("completionQueueTime", queued_at.clone());
         fixture
             .azure
             .set("lastMergeSourceCommit", json!({ "commitId": merged_from }));
@@ -450,6 +448,37 @@ async fn a_merge_that_may_still_be_running_is_not_taken_as_failed() {
         );
         assert_eq!(offered(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
     }
+    assert_eq!(fixture.completions(), 1);
+}
+
+#[tokio::test]
+async fn a_push_while_azure_devops_still_merges_is_not_taken_as_nothing_merged() {
+    let fixture = Fixture::opened().await;
+    fixture.azure.lock().on_complete = OnComplete::MergeLaterAfterPush { reads: 12 };
+    let card = fixture.card().await;
+
+    let outcome = fixture.press(&card).await;
+
+    let MergeOutcome::Unclear { reason } = outcome else {
+        panic!("expected an unclear merge, got {outcome:?}");
+    };
+    assert!(
+        reason.contains("Azure DevOps accepted the merge"),
+        "{reason}"
+    );
+    let again = fixture.forge.merge_answered(card.id).await.unwrap();
+    assert!(matches!(again, MergeOutcome::Unclear { .. }), "{again:?}");
+    let mut last = None;
+    for _ in 0..12 {
+        last = fixture.forge.refresh(fixture.task).await.unwrap();
+    }
+    let Some(MergeCardOutcome::Finish(ending)) = last else {
+        panic!("expected the task to finish, got {last:?}");
+    };
+    assert_eq!(
+        (ending.kind, &ending.head),
+        (EndingKind::Merged, &fixture.head)
+    );
     assert_eq!(fixture.completions(), 1);
 }
 

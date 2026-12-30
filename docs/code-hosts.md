@@ -138,8 +138,10 @@ It never asks to bypass a policy, to delete the branch or to change linked work 
 - Azure DevOps merges in the background.
   crewdeck reads the pull request until it is completed; when that takes long, the card says so, and crewdeck finishes the task when it sees the merge.
 - The merge can still fail in the background, for example because the target branch got a conflicting change.
-  When Azure DevOps shows a failed merge of this commit and no merge in its queue, crewdeck counts that as a refusal: the card shows the reason, and you can press `Merge` again after it is solved.
-  Until Azure DevOps shows that, crewdeck does not send the merge again.
+  When Azure DevOps shows conflicts, a policy that rejects the merge, or a failed merge for this commit, crewdeck counts that as a refusal: the card shows the reason, and you can press `Merge` again after it is solved.
+  While Azure DevOps shows the merge as queued, or anything else, crewdeck does not send it again.
+- When someone pushes to the branch while Azure DevOps may still be merging, crewdeck does not say that nothing was merged.
+  It says that the result is not known yet, and finishes the task when it sees the merge.
 - Azure DevOps does not say beforehand whether your account may complete the pull request, so that refusal comes after the press.
 - crewdeck does not merge when a policy forbids squashing; the card then says to merge on Azure DevOps.
 
@@ -148,8 +150,11 @@ It never asks to bypass a policy, to delete the branch or to change linked work 
 - [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
 - If you rename the organization, the project or the repository while a pull request is open, crewdeck cannot follow it.
 - Tested only with a scripted server that answers like Azure DevOps, not with a real Azure DevOps project.
-  So one thing is not proven by crewdeck itself: that Azure DevOps refuses the merge when the branch moves in the moment between crewdeck's last read and the merge.
-  Other projects report that it does, with the message `TF401192`.
+  So two things are not proven until they are tried on a real project:
+  - That Azure DevOps refuses the merge when the branch moves in the moment between crewdeck's last read and the merge.
+    Other projects report that it does, with the message `TF401192`.
+  - What Azure DevOps shows after a merge failed in the background.
+    crewdeck expects the merge status `conflicts`, `rejectedByPolicy` or `failure`.
 
 ## What is the same on every host
 
@@ -180,6 +185,9 @@ A host answers five calls:
 | `branch_rule` | Must a branch be up to date with the target before it merges? | `MayBeBehind`, `MustBeCurrent`, `Hidden` or `Unknown` |
 
 `words` gives the name of the host and its word for a pull request.
+`merges_in_background` says whether the host can still be merging after it accepted a merge.
+It is true for Azure DevOps only.
+On such a host, an open pull request at another commit does not prove that a sent merge did nothing, so the merge stays unclear.
 
 `read` fills in `MergeReadiness`, which holds facts in crewdeck's own words:
 
@@ -194,7 +202,7 @@ A host answers five calls:
 | `review` | Whether a review is settled, still required, or asks for changes |
 | `answer` | The host's own verdict: `Ready`, `Undecided`, `Behind`, `Blocked`, or `Other` with the host's text |
 
-`read` also sets `merge_failed` when the host shows that it could not merge this commit and that no merge of it is running.
+`read` also sets `merge_failed` when the host shows that its merge of this commit failed.
 The shared code then takes a merge that it sent for this commit as refused.
 Only Azure DevOps sets it, because it merges in the background.
 

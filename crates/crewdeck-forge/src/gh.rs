@@ -45,6 +45,10 @@ impl CodeHost for Gh {
         HostWords::GITHUB
     }
 
+    fn merges_in_background(&self) -> bool {
+        false
+    }
+
     fn find<'a>(
         &'a self,
         dir: &'a Path,

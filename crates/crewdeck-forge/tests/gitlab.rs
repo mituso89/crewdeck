@@ -514,6 +514,25 @@ async fn a_lost_answer_is_settled_by_reading_and_never_by_a_second_merge() {
 }
 
 #[tokio::test]
+async fn a_commit_pushed_right_after_an_accepted_merge_means_nothing_was_merged() {
+    let fixture = Fixture::new().await;
+    let (task, head, _) = fixture.opened().await;
+    fixture.gitlab.script().on_merge = OnMerge::AcceptAndMove;
+
+    let outcome = fixture.press(task, MERGE_OPTION_ID).await;
+
+    let MergeOutcome::Refused { reason } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        reason.starts_with("Nothing was merged.")
+            && reason.contains(&format!("moved from commit {}", &head[..12])),
+        "{reason}"
+    );
+    assert_eq!(fixture.merges(), 1);
+}
+
+#[tokio::test]
 async fn a_commit_pushed_by_someone_else_is_never_merged() {
     let fixture = Fixture::new().await;
     let (task, head, _) = fixture.opened().await;

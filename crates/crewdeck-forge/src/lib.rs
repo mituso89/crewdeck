@@ -507,16 +507,18 @@ impl Forge {
         {
             return self.merged_elsewhere(card.task_id, status).await;
         }
-        let failed = || match &last {
+        let failed = match &last {
             Some(Ok(status)) if status.head == record.head => status.failed_merge(),
             _ => None,
         };
-        if let Some(reason) = refused.or_else(failed) {
-            let reason = refused_reason(self.host_of(&record.url).words(), &reason);
+        let host = self.host_of(&record.url);
+        if let Some(reason) = failed.or(refused) {
+            let reason = refused_reason(host.words(), &reason);
             return self.refuse(card, record, None, reason).await;
         }
         if let Some(Ok(status)) = &last
             && status.head != record.head
+            && !(host.merges_in_background() && status.state == PullRequestState::Open)
         {
             let reason = moved_reason(status, &record.head);
             return self
