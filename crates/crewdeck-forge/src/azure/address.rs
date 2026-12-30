@@ -2,7 +2,7 @@ use crewdeck_git::{OriginAddress, OriginScheme};
 use percent_encoding::percent_decode_str;
 use url::Url;
 
-use crate::connection::{is_this_computer, web_address};
+use crate::connection::web_address;
 use crate::web::encoded;
 
 const HOST: &str = "dev.azure.com";
@@ -40,11 +40,6 @@ impl Repository {
                     None => return None,
                 }
             }
-            OriginScheme::Http if is_this_computer(&origin.host) => {
-                let (organization, rest) = path.split_first()?;
-                let port = origin.port.filter(|port| *port != 80);
-                (local(&origin.host, port, organization)?, rest)
-            }
             _ => return None,
         };
         let path = match path {
@@ -52,12 +47,8 @@ impl Repository {
             path => path,
         };
         match path {
-            ["_git", name] | ["_git", "_optimized" | "_full", name] => {
-                Self::new(organization, name, name)
-            }
-            [project, "_git", name] | [project, "_git", "_optimized" | "_full", name] => {
-                Self::new(organization, project, name)
-            }
+            ["_git", name] => Self::new(organization, name, name),
+            [project, "_git", name] => Self::new(organization, project, name),
             _ => None,
         }
     }
@@ -97,14 +88,8 @@ pub(crate) fn organization_address(url: &Url) -> Option<String> {
     if let Some(organization) = host.strip_suffix(OLD_HOST) {
         return cloud(organization);
     }
-    let organization = url.path_segments()?.next()?;
-    if host == HOST {
-        cloud(organization)
-    } else if url.scheme() == "http" && is_this_computer(host) {
-        local(host, url.port(), organization)
-    } else {
-        None
-    }
+    (host == HOST).then_some(())?;
+    cloud(url.path_segments()?.next()?)
 }
 
 pub(crate) fn is_request_url(url: &str) -> bool {
@@ -122,23 +107,11 @@ pub(super) fn request_url(page: &str, number: u64) -> String {
 }
 
 fn cloud(organization: &str) -> Option<String> {
-    Some(format!("{HOST}/{}", organization_name(organization)?))
-}
-
-fn local(host: &str, port: Option<u16>, organization: &str) -> Option<String> {
-    let port = port.map(|port| format!(":{port}")).unwrap_or_default();
-    Some(format!(
-        "http://{host}{port}/{}",
-        organization_name(organization)?
-    ))
-}
-
-fn organization_name(name: &str) -> Option<String> {
-    let is_name = !name.is_empty()
-        && name
+    let is_name = !organization.is_empty()
+        && organization
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-');
-    is_name.then(|| name.to_ascii_lowercase())
+    is_name.then(|| format!("{HOST}/{}", organization.to_ascii_lowercase()))
 }
 
 fn segment(text: &str) -> Option<String> {
@@ -166,7 +139,6 @@ mod tests {
         for origin in [
             origin(Https, "dev.azure.com", None, "example/Shop/_git/web"),
             origin(Https, "dev.azure.com", Some(443), "Example/Shop/_git/web"),
-            origin(Https, "dev.azure.com", None, "example/Shop/_git/_full/web"),
             origin(Https, "example.visualstudio.com", None, "Shop/_git/web"),
             origin(
                 Https,
@@ -224,6 +196,7 @@ mod tests {
             origin(Https, "a.b.visualstudio.com", None, "Shop/_git/web"),
             origin(Https, "dev.azure.com", Some(8443), "example/Shop/_git/web"),
             origin(Http, "dev.azure.com", None, "example/Shop/_git/web"),
+            origin(Http, "127.0.0.1", Some(8080), "example/Shop/_git/web"),
             origin(Https, "dev.azure.com", None, "example/Shop"),
             origin(Https, "dev.azure.com", None, "example/%2e%2e/_git/web"),
             origin(Https, "dev.azure.com", None, "example/a%2Fb/_git/web"),

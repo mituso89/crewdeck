@@ -195,6 +195,10 @@ fn offered(card: &Card) -> Vec<&str> {
     }
 }
 
+fn escaped(text: &str) -> String {
+    text.replace('\'', "&#39;")
+}
+
 fn status(id: i64, name: &str, state: &str) -> Value {
     json!({ "id": id, "state": state, "context": { "name": name, "genre": "build" } })
 }
@@ -351,6 +355,102 @@ async fn a_merge_without_a_clear_end_is_never_sent_twice() {
         );
         assert_eq!(fixture.completions(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_queued_merge_that_fails_is_a_refusal_with_the_reason_of_azure_devops() {
+    for (status, expected) in [
+        ("conflicts", "The pull request conflicts with main."),
+        (
+            "rejectedByPolicy",
+            "The repository's rules on Azure DevOps block this merge.",
+        ),
+        ("failure", "merge state as failure"),
+    ] {
+        for reads in [1, 20] {
+            let fixture = Fixture::opened().await;
+            fixture.azure.lock().on_complete = OnComplete::FailLater { reads, status };
+
+            let outcome = fixture.press_merge().await;
+
+            if reads == 1 {
+                let MergeOutcome::Refused { reason } = outcome else {
+                    panic!("{status}: expected a refusal, got {outcome:?}");
+                };
+                assert!(
+                    reason.starts_with("Azure DevOps refused the merge, and nothing was merged."),
+                    "{reason}"
+                );
+                assert!(reason.contains(expected), "{reason}");
+            } else {
+                assert!(
+                    matches!(outcome, MergeOutcome::Unclear { .. }),
+                    "{status}: {outcome:?}"
+                );
+                for _ in 0..reads {
+                    fixture.forge.refresh(fixture.task).await.unwrap();
+                }
+            }
+            let card = fixture.card().await;
+            assert!(
+                card.body_html.contains(&escaped(expected)),
+                "{}",
+                card.body_html
+            );
+            assert!(
+                !card.body_html.contains("will not send the merge again"),
+                "{}",
+                card.body_html
+            );
+            assert_eq!(offered(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
+            assert_eq!(fixture.completions(), 1);
+
+            fixture.azure.set("mergeStatus", json!("succeeded"));
+            fixture.azure.lock().on_complete = OnComplete::Fail;
+            let MergeOutcome::Unclear { reason } = fixture.press_merge().await else {
+                panic!("{status}: expected an unclear merge");
+            };
+            assert!(reason.contains("the answer was lost"), "{reason}");
+            assert_eq!(fixture.completions(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_merge_that_may_still_be_running_is_not_taken_as_failed() {
+    let fixture = Fixture::opened().await;
+    fixture.azure.lock().on_complete = OnComplete::MergeLater { reads: 1000 };
+    let outcome = fixture.press_merge().await;
+    assert!(
+        matches!(outcome, MergeOutcome::Unclear { .. }),
+        "{outcome:?}"
+    );
+    let queued_at = fixture.azure.lock().request.clone().unwrap()["completionQueueTime"].clone();
+    let old = "b".repeat(40);
+    for (status, queued_at, merged_from) in [
+        ("conflicts", &queued_at, &fixture.head),
+        ("conflicts", &Value::Null, &old),
+        ("queued", &Value::Null, &fixture.head),
+        ("succeeded", &Value::Null, &fixture.head),
+        ("soon", &Value::Null, &fixture.head),
+    ] {
+        fixture.azure.set("mergeStatus", json!(status));
+        fixture.azure.set("completionQueueTime", queued_at.clone());
+        fixture
+            .azure
+            .set("lastMergeSourceCommit", json!({ "commitId": merged_from }));
+
+        fixture.forge.refresh(fixture.task).await.unwrap();
+        let card = fixture.card().await;
+
+        assert!(
+            card.body_html.contains("will not send the merge again"),
+            "{status}: {}",
+            card.body_html
+        );
+        assert_eq!(offered(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
+    }
+    assert_eq!(fixture.completions(), 1);
 }
 
 #[tokio::test]
@@ -647,7 +747,7 @@ async fn a_token_is_checked_with_one_read_before_it_is_saved() {
     check(TOKEN).await.unwrap();
     assert_eq!(
         fixture.azure.lock().calls,
-        ["GET /example/_apis/git/repositories?api-version=7.1"]
+        ["GET /_apis/git/repositories?api-version=7.1"]
     );
     let error = check("another-token").await.unwrap_err();
     assert!(matches!(error, Error::TokenRefused { .. }), "{error}");

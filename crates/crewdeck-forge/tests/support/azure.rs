@@ -20,13 +20,14 @@ use serde_json::{Value, json};
 pub const TOKEN: &str = "example-token-1";
 const SIGN_IN: &str = "Basic OmV4YW1wbGUtdG9rZW4tMQ==";
 const PROJECT: &str = "My%20Shop";
-const REPOSITORY: &str = "/example/My%20Shop/_apis/git/repositories/web";
+const REPOSITORY: &str = "/My%20Shop/_apis/git/repositories/web";
 const PROJECT_ID: &str = "11111111-2222-3333-4444-555555555555";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnComplete {
     Merge,
     MergeLater { reads: u32 },
+    FailLater { reads: u32, status: &'static str },
     Drop,
     MergeThenFail,
     Fail,
@@ -36,6 +37,7 @@ pub enum OnComplete {
 
 #[derive(Debug)]
 pub struct Azure {
+    organization: String,
     pub remote: PathBuf,
     pub request: Option<Value>,
     pub on_complete: OnComplete,
@@ -49,7 +51,7 @@ pub struct Azure {
     pub shows_sign_in_page: bool,
     pub completions: Vec<Value>,
     pub calls: Vec<String>,
-    queued_reads: Option<u32>,
+    queued: Option<(u32, Option<&'static str>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +62,13 @@ pub struct FakeAzure {
 
 impl FakeAzure {
     pub async fn start(remote: PathBuf) -> Self {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let organization = format!("scripted-{}", listener.local_addr().unwrap().port());
+        let address = format!("dev.azure.com/{organization}");
         let state = Arc::new(Mutex::new(Azure {
+            organization,
             remote,
             request: None,
             on_complete: OnComplete::Merge,
@@ -74,12 +82,8 @@ impl FakeAzure {
             shows_sign_in_page: false,
             completions: Vec::new(),
             calls: Vec::new(),
-            queued_reads: None,
+            queued: None,
         }));
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let address = format!("http://{}/example", listener.local_addr().unwrap());
         let app = Router::new()
             .fallback(answer)
             .with_state(Arc::clone(&state));
@@ -88,7 +92,7 @@ impl FakeAzure {
     }
 
     pub fn origin(&self) -> String {
-        format!("{}/{PROJECT}/_git/web", self.address)
+        format!("https://{}/{PROJECT}/_git/web", self.address)
     }
 
     pub fn request_url(&self) -> String {
@@ -156,6 +160,23 @@ impl Azure {
         request["mergeStatus"] = json!("succeeded");
     }
 
+    fn queue(&mut self, reads: u32, failure: Option<&'static str>) {
+        self.queued = Some((reads, failure));
+        let request = self.request.as_mut().unwrap();
+        request["mergeStatus"] = json!("queued");
+        request["completionQueueTime"] = json!("2026-12-29T00:00:00Z");
+    }
+
+    fn end_queued(&mut self, failure: Option<&'static str>) {
+        self.queued = None;
+        let request = self.request.as_mut().unwrap();
+        request["completionQueueTime"] = Value::Null;
+        match failure {
+            None => self.complete(),
+            Some(status) => request["mergeStatus"] = json!(status),
+        }
+    }
+
     fn patch(&mut self, body: Value) -> Response {
         let sent = body["lastMergeSourceCommit"]["commitId"].clone();
         self.completions.push(body);
@@ -168,13 +189,8 @@ impl Azure {
         }
         match self.on_complete {
             OnComplete::Merge | OnComplete::Move => self.complete(),
-            OnComplete::MergeLater { reads } => {
-                self.queued_reads = Some(reads);
-                let mut queued = self.request.clone().unwrap();
-                queued["mergeStatus"] = json!("queued");
-                queued["completionQueueTime"] = json!("2026-12-29T00:00:00Z");
-                return axum::Json(queued).into_response();
-            }
+            OnComplete::MergeLater { reads } => self.queue(reads, None),
+            OnComplete::FailLater { reads, status } => self.queue(reads, Some(status)),
             OnComplete::Drop => {}
             OnComplete::MergeThenFail => {
                 self.complete();
@@ -193,12 +209,9 @@ impl Azure {
     }
 
     fn read(&mut self) -> Value {
-        match self.queued_reads {
-            Some(0) => {
-                self.queued_reads = None;
-                self.complete();
-            }
-            Some(left) => self.queued_reads = Some(left - 1),
+        match self.queued {
+            Some((0, failure)) => self.end_queued(failure),
+            Some((left, failure)) => self.queued = Some((left - 1, failure)),
             None => {}
         }
         self.request.clone().unwrap()
@@ -265,7 +278,11 @@ async fn answer(
 ) -> Response {
     let mut azure = state.lock().unwrap();
     let query = uri.query().unwrap_or_default();
-    azure.calls.push(format!("{method} {}?{query}", uri.path()));
+    let path = uri
+        .path()
+        .strip_prefix(&format!("/{}", azure.organization))
+        .unwrap_or_else(|| panic!("another organization {uri}"));
+    azure.calls.push(format!("{method} {path}?{query}"));
     assert!(query.contains("api-version=7.1"), "{uri}");
     if azure.shows_sign_in_page {
         let page = "<html>Sign in</html>";
@@ -278,10 +295,10 @@ async fn answer(
             (StatusCode::FOUND, [(header::LOCATION, "/_signin")]).into_response()
         };
     }
-    if uri.path() == "/example/_apis/git/repositories" {
+    if path == "/_apis/git/repositories" {
         return list(&[]);
     }
-    if uri.path() == "/example/My%20Shop/_apis/policy/evaluations" {
+    if path == "/My%20Shop/_apis/policy/evaluations" {
         assert!(
             query.contains("vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2F")
                 && query.contains(PROJECT_ID),
@@ -289,8 +306,7 @@ async fn answer(
         );
         return list(&azure.evaluations);
     }
-    let path = uri
-        .path()
+    let path = path
         .strip_prefix(REPOSITORY)
         .unwrap_or_else(|| panic!("unexpected address {uri}"));
     let body = || serde_json::from_slice::<Value>(&body).unwrap();

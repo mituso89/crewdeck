@@ -164,6 +164,7 @@ fn ready_request() -> PullRequest {
         branch: "crewdeck/task/1".to_owned(),
         base: "main".to_owned(),
         cross_repository: false,
+        merge_failed: false,
         checks: vec![CheckResult {
             name: "test".to_owned(),
             state: CheckState::Passed,

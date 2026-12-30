@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+scripted-azure = []
+
 [dependencies]
 base64.workspace = true
 crewdeck-git.workspace = true
@@ -22,6 +25,7 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+crewdeck-forge = { path = ".", features = ["scripted-azure"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 

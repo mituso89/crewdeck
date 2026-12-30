@@ -300,10 +300,6 @@ mod tests {
                 "https://EXAMPLE.visualstudio.com/Shop",
                 "dev.azure.com/example",
             ),
-            (
-                "http://127.0.0.1:8080/example",
-                "http://127.0.0.1:8080/example",
-            ),
         ] {
             let address = code_host_address(CodeHostKind::AzureDevOps, text);
             assert_eq!(address.unwrap(), expected, "{text}");
@@ -316,6 +312,8 @@ mod tests {
             ("gitlab.com/acme", "write it like"),
             ("https://me:secret@dev.azure.com/example", "write it like"),
             ("http://dev.azure.com/example", "only over https"),
+            ("http://127.0.0.1:8080/example", "write it like"),
+            ("http://localhost/example", "write it like"),
             ("https://github.com/acme", "needs no token here"),
         ] {
             let error = code_host_address(CodeHostKind::AzureDevOps, text)

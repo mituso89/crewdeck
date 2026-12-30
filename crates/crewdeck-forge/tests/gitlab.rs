@@ -497,6 +497,19 @@ async fn a_lost_answer_is_settled_by_reading_and_never_by_a_second_merge() {
         "{problem}"
     );
     assert_eq!(options(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
+
+    hanging.gitlab.set("has_conflicts", json!(true));
+    hanging
+        .gitlab
+        .set("detailed_merge_status", json!("conflict"));
+    hanging.forge.refresh(task).await.unwrap();
+    let (card, problem) = hanging.card(task).await;
+    let problem = problem.unwrap();
+    assert!(
+        problem.contains("will not send the merge again"),
+        "{problem}"
+    );
+    assert_eq!(options(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
     assert_eq!(hanging.merges(), 1);
 }
 

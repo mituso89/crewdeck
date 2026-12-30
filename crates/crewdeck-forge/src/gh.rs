@@ -622,6 +622,7 @@ impl PullRequest {
             branch: raw.head_ref_name,
             base: raw.base_ref_name,
             cross_repository: raw.is_cross_repository,
+            merge_failed: false,
             checks,
             readiness: MergeReadiness {
                 draft: raw.is_draft,

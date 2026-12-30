@@ -137,6 +137,9 @@ It never asks to bypass a policy, to delete the branch or to change linked work 
 - Just before that, crewdeck reads the branch again and stops when it moved.
 - Azure DevOps merges in the background.
   crewdeck reads the pull request until it is completed; when that takes long, the card says so, and crewdeck finishes the task when it sees the merge.
+- The merge can still fail in the background, for example because the target branch got a conflicting change.
+  When Azure DevOps shows a failed merge of this commit and no merge in its queue, crewdeck counts that as a refusal: the card shows the reason, and you can press `Merge` again after it is solved.
+  Until Azure DevOps shows that, crewdeck does not send the merge again.
 - Azure DevOps does not say beforehand whether your account may complete the pull request, so that refusal comes after the press.
 - crewdeck does not merge when a policy forbids squashing; the card then says to merge on Azure DevOps.
 
@@ -154,8 +157,8 @@ These rules belong to crewdeck, not to the host:
 
 - crewdeck merges only the commit that the card shows, and only after you press `Merge`.
 - crewdeck stores that it is about to merge before it sends the merge.
-- A merge is sent again only when the host clearly refused the first one.
-  When the answer is lost, crewdeck reads the state and never sends that merge a second time.
+- A merge is sent again only when the host clearly refused the first one, or shows that it ended without merging.
+  When neither is certain, such as after a lost answer, crewdeck only reads the state and never sends that merge a second time.
 - A state that crewdeck does not know counts as not ready.
 - Several pull requests are merged [together](pull-request-batches.md) only when crewdeck knows that the host accepts a branch that is behind its target.
 - Pushing is plain Git with your own Git sign-in.
@@ -191,6 +194,10 @@ A host answers five calls:
 | `review` | Whether a review is settled, still required, or asks for changes |
 | `answer` | The host's own verdict: `Ready`, `Undecided`, `Behind`, `Blocked`, or `Other` with the host's text |
 
+`read` also sets `merge_failed` when the host shows that it could not merge this commit and that no merge of it is running.
+The shared code then takes a merge that it sent for this commit as refused.
+Only Azure DevOps sets it, because it merges in the background.
+
 The shared code decides from these facts whether `Merge` is offered, which reason comes first, and how it is written.
 The host never decides that itself.
 
@@ -203,6 +210,7 @@ Rules for a new host:
 - Answer `Refused` only when it is certain that nothing was merged.
   Use `Unclear` for a timeout, a lost connection or an answer you do not know.
 - Answer `BranchNotShown` to `create` when the host took the push but does not show the new branch yet, because crewdeck then tries again for a few seconds.
+- Set `merge_failed` only when it is certain that no merge of this commit can still be running.
 - Send the commit with the merge, so that the host refuses when the branch moved.
 - Answer `branch_rule` from the host's own setting, and answer `MayBeBehind` only when you know it.
   Use `Hidden` only when the host shows that a rule exists but not what it says to this account, because the user is told so.
@@ -220,7 +228,7 @@ The saved servers are in the `code_hosts` table, and `CodeHosts` in `crewdeck-co
 A new kind needs a `CodeHostKind`, its `HostWords` with a rule in `HostWords::of_request`, and an entry with its Settings texts and the same rule in `ui/src/codeHosts.ts`.
 
 `tests/gitlab.rs` and `tests/azure.rs` run the GitLab and the Azure DevOps part against a scripted server on this computer.
-For that, the address of an Azure DevOps organization may also be a plain `http://` address on this computer, such as `http://127.0.0.1:8080/example`.
+The Azure DevOps part reaches that server only with the `scripted-azure` feature of `crewdeck-forge`, which only tests turn on.
 `src/host/tests.rs` runs the shared rules with a second, scripted host.
 
 These parts are still written for GitHub only:

@@ -292,11 +292,11 @@ fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) 
 
 pub(crate) fn unsettled_reason(state: &TaskState, url: &str, head: &str) -> String {
     let HostWords { host, request, .. } = state.words;
+    let sent = unsettled_pull_request_merge(&state.events, url, head);
     let accepted = state.events.iter().any(|event| {
         matches!(
             &event.kind,
-            TaskEventKind::PullRequestMergeAccepted { url: accepted, head: accepted_head, .. }
-                if accepted == url && accepted_head == head
+            TaskEventKind::PullRequestMergeAccepted { card_id, .. } if Some(*card_id) == sent
         )
     });
     let what = if accepted {

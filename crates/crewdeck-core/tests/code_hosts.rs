@@ -150,36 +150,47 @@ async fn nothing_is_saved_when_the_server_or_the_token_is_wrong() {
 #[tokio::test]
 async fn an_azure_devops_organization_is_added_with_a_token_that_works() {
     let fixture = fixture();
-    let route = "/example/_apis/git/repositories";
-    let server = server(Router::new().route(route, get(repositories))).await;
-    let input = |organization: &str, token: &str| SaveCodeHost {
-        kind: CodeHostKind::AzureDevOps,
-        ..input(&format!("{server}/{organization}"), token)
+    let route = "/{organization}/_apis/git/repositories";
+    let server_address = server(Router::new().route(route, get(repositories))).await;
+    let organization = |server: &str| {
+        let port = server.rsplit(':').next().unwrap();
+        format!("dev.azure.com/scripted-{port}")
     };
-    for (organization, token, reason) in [
-        ("example", "wrong", "does not accept this access token"),
-        ("other", "first", "Azure DevOps has no organization at"),
-        ("", "first", "write it like dev.azure.com/my-organization"),
+    let known = organization(&server_address);
+    let unknown = organization(&server(Router::new()).await);
+    let on_this_computer = format!("{server_address}/example");
+    let input = |address: &str, token: &str| SaveCodeHost {
+        kind: CodeHostKind::AzureDevOps,
+        ..input(address, token)
+    };
+    let how = "write it like dev.azure.com/my-organization";
+    for (address, token, reason) in [
+        (known.as_str(), "wrong", "does not accept this access token"),
+        (&unknown, "first", "Azure DevOps has no organization at"),
+        ("dev.azure.com/", "first", how),
+        (&on_this_computer, "first", how),
     ] {
-        let error = fixture
-            .hosts
-            .save(input(organization, token))
-            .await
-            .unwrap_err();
+        let error = fixture.hosts.save(input(address, token)).await.unwrap_err();
         assert!(error.message.contains(reason), "{}", error.message);
     }
     assert!(fixture.hosts.list().await.unwrap().is_empty());
 
     fixture
         .hosts
-        .save(input("Example/Shop/_git/web", "first"))
+        .save(input(
+            &format!(
+                "https://{}/Shop/_git/web",
+                known.replace("scripted", "Scripted")
+            ),
+            "first",
+        ))
         .await
         .unwrap();
 
     let list = fixture.hosts.list().await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].kind, CodeHostKind::AzureDevOps);
-    assert_eq!(list[0].address, format!("{server}/example"));
+    assert_eq!(list[0].address, known);
     let link = KeyLink {
         service: "Azure DevOps".to_owned(),
         name: list[0].address.clone(),

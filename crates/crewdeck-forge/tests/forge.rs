@@ -1371,6 +1371,18 @@ async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_la
         );
         assert_eq!(fixture.merges_sent(), 1, "{mode}");
 
+        fixture.set_pr("mergeable", Value::from("CONFLICTING"));
+        fixture.forge.refresh(task.id).await.unwrap();
+        let conflicting = fixture.card(task.id).await;
+        assert!(
+            conflicting
+                .body_html
+                .contains("will not send the merge again"),
+            "{mode}: {}",
+            conflicting.body_html
+        );
+        assert_eq!(option_ids(&conflicting)[0], CHECK_AGAIN_OPTION_ID);
+
         fixture.set_pr("state", Value::from("MERGED"));
         assert_eq!(
             fixture.forge.refresh(task.id).await.unwrap(),

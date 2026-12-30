@@ -204,6 +204,7 @@ impl GitLab {
             branch: raw.source_branch,
             base: raw.target_branch,
             cross_repository: raw.source_project_id != Some(raw.target_project_id),
+            merge_failed: false,
             checks,
             words: HostWords::GITLAB,
         })

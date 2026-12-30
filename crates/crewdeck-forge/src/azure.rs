@@ -202,6 +202,7 @@ impl AzureDevOps {
         let head = branch_head
             .or_else(|| merged_from.clone())
             .ok_or_else(|| malformed("the pull request has no commit".to_owned()))?;
+        let is_current = merged_from.as_ref() == Some(&head);
         let rules = if state == PullRequestState::Open {
             project.rules(&raw, number, &head).await?
         } else {
@@ -213,6 +214,10 @@ impl AzureDevOps {
             .any(|reviewer| reviewer.vote <= WAITING_FOR_AUTHOR);
         Ok(PullRequest {
             number,
+            merge_failed: state == PullRequestState::Open
+                && is_current
+                && raw.completion_queue_time.is_none()
+                && raw.merge_status.as_deref().is_some_and(is_failure),
             url: url.to_owned(),
             readiness: MergeReadiness {
                 draft: raw.is_draft,
@@ -226,7 +231,7 @@ impl AzureDevOps {
                 } else {
                     policy::review(&rules.evaluations)
                 },
-                answer: merge_answer(&raw, merged_from.as_ref() == Some(&head)),
+                answer: merge_answer(&raw, is_current),
             },
             title: raw.title,
             state,
@@ -333,6 +338,8 @@ pub(crate) async fn check_token(
 }
 
 fn api(address: &str, folder: &str, token: &SecretText, timeout: Duration) -> Result<WebApi> {
+    #[cfg(feature = "scripted-azure")]
+    let address = &scripted_server(address);
     let sign_in = format!("Basic {}", BASE64.encode(format!(":{}", token.reveal())));
     Ok(WebApi::new(
         HOST,
@@ -343,6 +350,14 @@ fn api(address: &str, folder: &str, token: &SecretText, timeout: Duration) -> Re
         timeout,
     )?
     .with_header(NO_SIGN_IN_PAGE, HeaderValue::from_static("Suppress")))
+}
+
+#[cfg(feature = "scripted-azure")]
+fn scripted_server(address: &str) -> String {
+    address.strip_prefix("dev.azure.com/scripted-").map_or_else(
+        || address.to_owned(),
+        |port| format!("http://127.0.0.1:{port}/scripted-{port}"),
+    )
 }
 
 fn malformed(detail: String) -> Error {
@@ -396,6 +411,10 @@ fn merge_answer(raw: &RawRequest, is_current: bool) -> MergeAnswer {
     }
 }
 
+fn is_failure(merge_status: &str) -> bool {
+    matches!(merge_status, "conflicts" | "rejectedByPolicy" | "failure")
+}
+
 fn request_state(status: &str) -> PullRequestState {
     match status {
         "active" => PullRequestState::Open,
@@ -430,10 +449,10 @@ impl RawCompletion {
     fn was_dropped(&self) -> bool {
         self.status == "active"
             && self.completion_queue_time.is_none()
-            && matches!(
-                self.merge_status.as_deref(),
-                Some("succeeded" | "conflicts" | "rejectedByPolicy" | "failure")
-            )
+            && self
+                .merge_status
+                .as_deref()
+                .is_some_and(|status| status == "succeeded" || is_failure(status))
     }
 }
 
@@ -454,6 +473,7 @@ struct RawRequest {
     is_draft: bool,
     merge_status: Option<String>,
     merge_failure_message: Option<String>,
+    completion_queue_time: Option<String>,
     source_ref_name: String,
     target_ref_name: String,
     last_merge_source_commit: Option<RawCommit>,
