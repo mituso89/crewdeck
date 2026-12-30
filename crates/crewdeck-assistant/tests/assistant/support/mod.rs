@@ -210,11 +210,17 @@ impl Fixture {
         self.read(|reader| reader.sessions(task_id))
     }
 
-    pub async fn wait_for_assistant_log(
-        &self,
-        predicate: impl Fn(&[Value]) -> bool + Send + 'static,
-    ) -> Vec<Value> {
-        wait_for_log(&self.assistant_log, predicate).await
+    pub async fn wait_for_assistant_log(&self, predicate: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let mut lines = Vec::new();
+        self.wait_through_steps(
+            || {
+                lines = read_log_lines(&self.assistant_log);
+                predicate(&lines)
+            },
+            "the assistant log",
+        )
+        .await;
+        lines
     }
 
     pub async fn wait_for_crew_log(
@@ -267,7 +273,8 @@ impl Fixture {
             }
             assert!(
                 last_step.elapsed() < WAIT,
-                "timed out waiting for {what}: nothing happened for {WAIT:?}"
+                "timed out waiting for {what}: nothing happened for {WAIT:?}; assistant log so far:\n{}",
+                std::fs::read_to_string(&self.assistant_log).unwrap_or_default()
             );
             tokio::time::sleep(Duration::from_millis(2)).await;
         }

@@ -147,11 +147,13 @@ impl Requests {
         let open = self.shelf.fixture.tasks().len();
         for _ in 0..3 {
             let looked = self.gh.commands("view");
-            wait_until(
-                || self.gh.commands("view") >= looked + open,
-                "one more look at every pull request",
-            )
-            .await;
+            self.shelf
+                .fixture
+                .wait_through_steps(
+                    || self.gh.commands("view") >= looked + open,
+                    "one more look at every pull request",
+                )
+                .await;
         }
     }
 
@@ -568,11 +570,14 @@ async fn quit_after_the_first_merge(
 ) -> Requests {
     running.requests.merge_slowly();
     answer(&running.shelf().fixture, card, "merge").await;
-    wait_until(
-        || running.requests.squashed_since(base) == "Add one",
-        "the first merge",
-    )
-    .await;
+    running
+        .shelf()
+        .fixture
+        .wait_through_steps(
+            || running.requests.squashed_since(base) == "Add one",
+            "the first merge",
+        )
+        .await;
     let requests = running.quit().await;
     assert_eq!(requests.squashed_since(base), "Add one");
     assert_eq!(requests.state_of(one.id), TaskState::Done);
@@ -639,11 +644,14 @@ async fn one_press_outlives_more_quits_than_a_message_has_delivery_attempts() {
     let mut merged = Vec::new();
     for number in 0..MAX_TURN_ATTEMPTS {
         merged.push(format!("Add {number}"));
-        wait_until(
-            || running.requests.squashed_since(&base) == merged.join("\n"),
-            "the next merge",
-        )
-        .await;
+        running
+            .shelf()
+            .fixture
+            .wait_through_steps(
+                || running.requests.squashed_since(&base) == merged.join("\n"),
+                "the next merge",
+            )
+            .await;
         let requests = running.quit().await;
         assert_eq!(requests.squashed_since(&base), merged.join("\n"));
         assert_eq!(
@@ -700,7 +708,11 @@ async fn a_look_at_the_next_start_leaves_a_pressed_card_with_required_checks_alo
             .open_batch_card()
             .filter(|card| card.body_html.contains("Add clash"))
     };
-    wait_until(|| shown().is_some(), "the shared card for all the tasks").await;
+    running
+        .shelf()
+        .fixture
+        .wait_through_steps(|| shown().is_some(), "the shared card for all the tasks")
+        .await;
     let card = shown().expect("shared card");
     let requests = quit_after_the_first_merge(running, &base, &card, &one, &two).await;
 
@@ -848,11 +860,13 @@ async fn a_pull_request_closed_between_two_merges_is_named_once_in_the_note() {
     let card = shelf.wait_for_batch_card().await;
     requests.merge_slowly();
     answer(&shelf.fixture, &card, "merge").await;
-    wait_until(
-        || requests.gh.state()["prs"][0]["state"] == "MERGED",
-        "the first merge",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || requests.gh.state()["prs"][0]["state"] == "MERGED",
+            "the first merge",
+        )
+        .await;
     requests.set_pr(1, "state", Value::from("CLOSED"));
     let note = requests.wait_for_note("1 of 2 pull requests merged").await;
     assert!(
@@ -886,23 +900,30 @@ async fn a_task_without_its_folder_leaves_the_shared_card_to_the_others() {
             .open_batch_card()
             .filter(|card| card.together == [one.id, two.id])
     };
-    wait_until(|| pair().is_some(), "a card for the other two").await;
+    shelf
+        .fixture
+        .wait_through_steps(|| pair().is_some(), "a card for the other two")
+        .await;
     let card = pair().expect("shared card");
     assert!(card.offers("merge"));
     assert_eq!(batch_state(&shelf.fixture, &all), BatchState::Replaced);
 
     std::fs::remove_dir_all(&two.worktree).expect("remove the folder");
-    wait_until(
-        || shelf.open_batch_card().is_none(),
-        "the shared card of one task to go away",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || shelf.open_batch_card().is_none(),
+            "the shared card of one task to go away",
+        )
+        .await;
     assert_eq!(batch_state(&shelf.fixture, &card), BatchState::Replaced);
-    wait_until(
-        || batch_refs(shelf).is_empty(),
-        "the combined commit to be let go",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || batch_refs(shelf).is_empty(),
+            "the combined commit to be let go",
+        )
+        .await;
     running.stop().await;
 }
 
@@ -946,11 +967,13 @@ async fn a_merged_task_that_stays_open_is_named_when_the_next_merge_is_refused()
     let card = shelf.wait_for_batch_card().await;
     requests.merge_slowly();
     answer(&shelf.fixture, &card, "merge").await;
-    wait_until(
-        || requests.squashed_since(&base) == "Add one",
-        "the first merge",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || requests.squashed_since(&base) == "Add one",
+            "the first merge",
+        )
+        .await;
     std::fs::write(one.worktree.join("draft.txt"), "draft\n").expect("uncommitted file");
     let told = wait_for_prompt(&shelf.fixture, "crewdeck merged 1 of 2 pull requests").await;
     assert!(told.contains(&format!("- {}: ", one.key)), "{told}");
@@ -1103,7 +1126,11 @@ fn looking_again_never_starts_a_second_review_by_itself() {
                 .filter(|event| matches!(event.kind, TaskEventKind::ReviewRequested { .. }))
                 .count()
         };
-        wait_until(|| asked() > 0, "the combined review").await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(|| asked() > 0, "the combined review")
+            .await;
         requests.shelf.fixture.wait_for_assistant_empty().await;
         tokio::time::sleep(Duration::from_secs(4)).await;
         let settled = asked();
@@ -1137,11 +1164,14 @@ fn a_foreign_merge_withdraws_the_reviewed_card_and_only_news_starts_a_new_review
         assert_eq!(requests.combined_reviews(&one), 1);
 
         push_foreign_work(&requests);
-        wait_until(
-            || batch_state(&requests.shelf.fixture, &card) == BatchState::Replaced,
-            "the outdated card to be withdrawn",
-        )
-        .await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(
+                || batch_state(&requests.shelf.fixture, &card) == BatchState::Replaced,
+                "the outdated card to be withdrawn",
+            )
+            .await;
         requests.two_more_looks().await;
         assert_eq!(requests.combined_reviews(&one), 1);
         assert!(requests.shelf.open_batch_card().is_none());
@@ -1214,11 +1244,14 @@ fn pull_requests_that_become_ready_after_the_settle_are_reviewed_once_and_offere
         push_foreign_work(&requests);
         requests.shelf.script(&[]);
         let (assistant, crew) = requests.shelf.fixture.start_with_nested_crew_state().await;
-        wait_until(
-            || batch_state(&requests.shelf.fixture, &card) == BatchState::Replaced,
-            "the outdated card to be withdrawn",
-        )
-        .await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(
+                || batch_state(&requests.shelf.fixture, &card) == BatchState::Replaced,
+                "the outdated card to be withdrawn",
+            )
+            .await;
         requests.two_more_looks().await;
         assert_eq!(requests.combined_reviews(&one), 1);
         assert!(requests.shelf.open_batch_card().is_none());
@@ -1372,7 +1405,11 @@ fn a_third_pull_request_that_becomes_ready_later_joins_the_shared_card() {
                 .open_batch_card()
                 .filter(|open| open.together == [one.id, two.id, three.id])
         };
-        wait_until(|| joined().is_some(), "one card for all three").await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(|| joined().is_some(), "one card for all three")
+            .await;
         let all = joined().expect("card for all three");
         assert_eq!(
             batch_state(&requests.shelf.fixture, &card),
@@ -1381,11 +1418,14 @@ fn a_third_pull_request_that_becomes_ready_later_joins_the_shared_card() {
         assert_eq!(requests.combined_reviews(&one), 2);
 
         push_foreign_work(&requests);
-        wait_until(
-            || batch_state(&requests.shelf.fixture, &all) == BatchState::Replaced,
-            "the outdated card to be withdrawn",
-        )
-        .await;
+        requests
+            .shelf
+            .fixture
+            .wait_through_steps(
+                || batch_state(&requests.shelf.fixture, &all) == BatchState::Replaced,
+                "the outdated card to be withdrawn",
+            )
+            .await;
         requests.two_more_looks().await;
         assert_eq!(requests.combined_reviews(&one), 2);
         assert!(requests.shelf.open_batch_card().is_none());

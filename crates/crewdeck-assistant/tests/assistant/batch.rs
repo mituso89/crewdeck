@@ -12,9 +12,7 @@ use crewdeck_types::{
 };
 use serde_json::{Value, json};
 
-use crate::finish::{
-    answer, answer_with_note, cards, events, kept_ref, ref_exists, run_git, task, wait_until,
-};
+use crate::finish::{answer, answer_with_note, cards, events, kept_ref, ref_exists, run_git, task};
 use crate::review::{install_crew_script, reviewer_turn};
 use crate::support::{
     Fixture, git_output, immediate_turn, mcp_results, received_prompts,
@@ -1448,15 +1446,17 @@ async fn tasks_that_pass_alone_but_not_together_cannot_land_together() {
 
     let own = shelf.single_card(one.id);
     answer(&shelf.fixture, &card, "check-again").await;
-    wait_until(
-        || {
-            shelf
-                .open_batch_card()
-                .is_some_and(|shown| shown.id != card.id)
-        },
-        "the result of the second try",
-    )
-    .await;
+    shelf
+        .fixture
+        .wait_through_steps(
+            || {
+                shelf
+                    .open_batch_card()
+                    .is_some_and(|shown| shown.id != card.id)
+            },
+            "the result of the second try",
+        )
+        .await;
     let shown = shelf.wait_for_batch_card().await;
     assert!(shown.offers("check-again"));
     assert_eq!(batch_state(&shelf.fixture, &shown), BatchState::Open);
