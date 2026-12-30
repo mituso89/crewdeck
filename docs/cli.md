@@ -460,7 +460,7 @@ All three require a running `crewdeck-cli run` process.
 ### `service-key`
 
 ```sh
-crewdeck-cli --data-dir ./data service-key add --service GitLab --name work < token.txt
+crewdeck-cli --data-dir ./data service-key add --service "Azure DevOps" --name work < token.txt
 crewdeck-cli --data-dir ./data service-key list
 crewdeck-cli --data-dir ./data service-key list --json
 crewdeck-cli --data-dir ./data service-key delete <KEY_ID>

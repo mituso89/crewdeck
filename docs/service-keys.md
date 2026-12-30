@@ -22,14 +22,14 @@ Start the core with `crewdeck-cli run`, then use a second terminal.
 To add a key that is in a file:
 
 ```sh
-crewdeck-cli service-key add --service GitLab --name work < token.txt
+crewdeck-cli service-key add --service "Azure DevOps" --name work < token.txt
 ```
 
 To paste a key without showing it, in bash or zsh:
 
 ```sh
 read -rs KEY
-printf %s "$KEY" | crewdeck-cli service-key add --service GitLab --name work
+printf %s "$KEY" | crewdeck-cli service-key add --service "Azure DevOps" --name work
 unset KEY
 ```
 
