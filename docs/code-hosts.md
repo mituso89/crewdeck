@@ -36,7 +36,7 @@ Give the token an end date, and replace it here before that day.
 ### Connect a server
 
 In the desktop app, open Settings > Code hosts.
-Type the address, such as `gitlab.com` or `gitlab.example.com`, paste the token and press `Save`.
+Under `Add a GitLab server`, type the address, such as `gitlab.com` or `gitlab.example.com`, paste the token and press `Save`.
 crewdeck asks the server once whether the token works, and saves nothing when it does not.
 
 Without a desktop, use a second terminal while `crewdeck-cli run` is running:
@@ -125,7 +125,7 @@ Without a connected organization, crewdeck pushes nothing and says what is missi
 - **Checks:** every branch policy that applies, with the name you gave it, such as a build or comments that must be resolved, and every status that another tool set on the pull request or its commit.
   An optional policy counts too: while it runs or when it failed, `Merge` is not offered.
   A status for an older push is left out.
-- **Reviews:** a policy that asks for reviewers must be met first.
+- **Reviews:** a required policy that asks for reviewers must be met first; an optional one does not block `Merge`.
   A vote `Wait for author` or `Reject` also blocks `Merge`, whoever gave it.
 - A pull request that is set to auto-complete is not merged by crewdeck, because Azure DevOps does that by itself.
 
