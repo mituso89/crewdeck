@@ -150,7 +150,7 @@ impl CodeHost for AzureDevOps {
                 Ok(completion) if completion.was_dropped() => {
                     MergeReply::Refused(Error::MergeNotStarted {
                         host: HOST,
-                        conflicts: completion.merge_status.as_deref() == Some("conflicts"),
+                        failure: completion.failure(),
                     })
                 }
                 Ok(_) => MergeReply::Accepted,
@@ -401,16 +401,18 @@ fn merge_answer(raw: &RawRequest, is_current: bool) -> MergeAnswer {
         None | Some("queued" | "notSet") => MergeAnswer::Undecided,
         Some(_) if !is_current => MergeAnswer::Undecided,
         Some("succeeded") => MergeAnswer::Ready,
-        Some("rejectedByPolicy") => MergeAnswer::Blocked,
-        Some(other) => MergeAnswer::Other(
-            raw.merge_failure_message
-                .as_deref()
-                .filter(|message| !message.trim().is_empty())
-                .map_or_else(
-                    || other.to_owned(),
-                    |message| format!("{other}: {}", crate::text::command_message(message)),
-                ),
-        ),
+        Some(status) => match merge_state(status, raw.merge_failure_message.as_deref()) {
+            state if state == "rejectedByPolicy" => MergeAnswer::Blocked,
+            state => MergeAnswer::Other(state),
+        },
+    }
+}
+
+fn merge_state(status: &str, message: Option<&str>) -> String {
+    let message = crate::text::command_message(message.unwrap_or_default());
+    match message.trim_end_matches('.') {
+        "" => status.to_owned(),
+        message => format!("{status}: {message}"),
     }
 }
 
@@ -445,10 +447,18 @@ struct RawCreated {
 struct RawCompletion {
     status: String,
     merge_status: Option<String>,
+    merge_failure_message: Option<String>,
     completion_queue_time: Option<String>,
 }
 
 impl RawCompletion {
+    fn failure(&self) -> Option<String> {
+        self.merge_status
+            .as_deref()
+            .filter(|status| is_failure(status))
+            .map(|status| merge_state(status, self.merge_failure_message.as_deref()))
+    }
+
     fn was_dropped(&self) -> bool {
         self.status == "active"
             && self.merge_status.as_deref().is_some_and(|status| {

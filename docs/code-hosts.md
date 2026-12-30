@@ -155,6 +155,7 @@ It never asks to bypass a policy, to delete the branch or to change linked work 
     Other projects report that it does, with the message `TF401192`.
   - What Azure DevOps shows after a merge failed in the background.
     crewdeck expects the merge status `conflicts`, `rejectedByPolicy` or `failure`.
+- If Azure DevOps silently drops a second merge of the same commit after an earlier one failed, the card can stay unclear, and you then merge on Azure DevOps; this was not tried on a real project.
 
 ## What is the same on every host
 

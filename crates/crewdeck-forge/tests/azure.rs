@@ -309,7 +309,27 @@ async fn a_policy_refusal_and_a_dropped_merge_can_be_pressed_again() {
     for (on_complete, expected) in [
         (OnComplete::Forbid, "explicit override to bypass policies"),
         (OnComplete::Drop, "did not start the merge"),
-        (OnComplete::AnswerConflict, "conflict"),
+        (
+            OnComplete::AnswerFailure {
+                status: "conflicts",
+                message: "",
+            },
+            "Azure DevOps says that the pull request conflicts with its target branch.",
+        ),
+        (
+            OnComplete::AnswerFailure {
+                status: "rejectedByPolicy",
+                message: "The build expired.",
+            },
+            "Azure DevOps reports the merge state as rejectedByPolicy: The build expired.",
+        ),
+        (
+            OnComplete::AnswerFailure {
+                status: "failure",
+                message: "The repository is locked.",
+            },
+            "Azure DevOps reports the merge state as failure: The repository is locked.",
+        ),
     ] {
         fixture.azure.lock().on_complete = on_complete;
         let outcome = fixture.press_merge().await;
@@ -317,11 +337,35 @@ async fn a_policy_refusal_and_a_dropped_merge_can_be_pressed_again() {
             panic!("expected a refusal, got {outcome:?}");
         };
         assert!(reason.contains(expected), "{reason}");
+        assert!(!reason.contains(".."), "{reason}");
+        fixture.azure.set("mergeStatus", json!("succeeded"));
     }
     assert_eq!(
         offered(&fixture.card().await),
         [MERGE_OPTION_ID, DISCARD_OPTION_ID]
     );
+}
+
+#[tokio::test]
+async fn the_message_of_a_merge_that_failed_later_is_shown() {
+    for status in ["rejectedByPolicy", "failure"] {
+        let fixture = Fixture::opened().await;
+        fixture
+            .azure
+            .set("mergeFailureMessage", json!("The build expired."));
+        fixture.azure.lock().on_complete = OnComplete::FailLater { reads: 1, status };
+        let expected =
+            format!("Azure DevOps reports the merge state as {status}: The build expired.");
+
+        let outcome = fixture.press_merge().await;
+
+        let MergeOutcome::Refused { reason } = outcome else {
+            panic!("{status}: expected a refusal, got {outcome:?}");
+        };
+        assert!(reason.ends_with(&expected), "{reason}");
+        let card = fixture.card().await;
+        assert!(card.body_html.contains(&expected), "{}", card.body_html);
+    }
 }
 
 #[tokio::test]

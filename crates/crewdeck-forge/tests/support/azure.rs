@@ -27,10 +27,20 @@ const PROJECT_ID: &str = "11111111-2222-3333-4444-555555555555";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnComplete {
     Merge,
-    MergeLater { reads: u32 },
-    FailLater { reads: u32, status: &'static str },
-    MergeLaterAfterPush { reads: u32 },
-    AnswerConflict,
+    MergeLater {
+        reads: u32,
+    },
+    FailLater {
+        reads: u32,
+        status: &'static str,
+    },
+    MergeLaterAfterPush {
+        reads: u32,
+    },
+    AnswerFailure {
+        status: &'static str,
+        message: &'static str,
+    },
     Drop,
     MergeThenFail,
     Fail,
@@ -211,9 +221,10 @@ impl Azure {
                 self.queue(reads, None);
                 self.push_main_to_the_branch();
             }
-            OnComplete::AnswerConflict => {
+            OnComplete::AnswerFailure { status, message } => {
                 let mut answer = self.request.clone().unwrap();
-                answer["mergeStatus"] = json!("conflicts");
+                answer["mergeStatus"] = json!(status);
+                answer["mergeFailureMessage"] = json!(message);
                 answer["completionQueueTime"] = json!(QUEUED_AT);
                 return axum::Json(answer).into_response();
             }
@@ -224,6 +235,7 @@ impl Azure {
             }
             OnComplete::Fail => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             OnComplete::Forbid => {
+                self.request.as_mut().unwrap()["mergeStatus"] = json!("rejectedByPolicy");
                 return refusal(
                     StatusCode::FORBIDDEN,
                     "This pull request requires an explicit override to bypass policies that aren't currently passing.",

@@ -72,13 +72,18 @@ pub enum Error {
     BranchNotShown { host: &'static str, branch: String },
     #[error(
         "{}",
-        if *conflicts {
-            format!("{host} says that the pull request conflicts with its target branch")
-        } else {
-            format!("{host} did not start the merge; try again")
+        match failure.as_deref() {
+            None => format!("{host} did not start the merge; try again"),
+            Some("conflicts") => {
+                format!("{host} says that the pull request conflicts with its target branch")
+            }
+            Some(failure) => format!("{host} reports the merge state as {failure}"),
         }
     )]
-    MergeNotStarted { host: &'static str, conflicts: bool },
+    MergeNotStarted {
+        host: &'static str,
+        failure: Option<String>,
+    },
     #[error("the answer of {host} was malformed: {detail}")]
     MalformedAnswer { host: &'static str, detail: String },
     #[error("{host} could not be reached; check the network. The error was: {stderr}")]

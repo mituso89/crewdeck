@@ -512,7 +512,7 @@ impl Forge {
             _ => None,
         };
         let host = self.host_of(&record.url);
-        if let Some(reason) = failed.or(refused) {
+        if let Some(reason) = refused.or(failed) {
             let reason = refused_reason(host.words(), &reason);
             return self.refuse(card, record, None, reason).await;
         }
