@@ -1,5 +1,6 @@
 mod checks;
 mod code_hosts;
+mod device;
 mod hooks;
 mod merge_change;
 mod moving;
@@ -72,11 +73,14 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(2);
 pub enum Error {
     #[error("crewdeck is already running on this data folder ({0})")]
     Busy(String),
+    #[error("crewdeck cannot read this computer's id from {path}: {reason}")]
+    DeviceId { path: String, reason: String },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
 pub struct DataDirLock {
+    dir: PathBuf,
     _file: File,
 }
 
@@ -90,7 +94,10 @@ impl DataDirLock {
             .truncate(false)
             .open(path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Self { _file: file }),
+            Ok(()) => Ok(Self {
+                dir: dir.to_path_buf(),
+                _file: file,
+            }),
             Err(TryLockError::WouldBlock) => Err(Error::Busy(dir.to_string_lossy().into_owned())),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }

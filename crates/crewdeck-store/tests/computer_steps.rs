@@ -22,7 +22,7 @@ const ROWS: &str = "
 const COMPUTER: &str =
     "INSERT INTO computers (id, name, address, last_view, last_view_at_ms, created_at_ms)";
 const REQUEST: &str =
-    "INSERT INTO handled_requests (device_id, request_id, started_at_ms, done_at_ms, answer)";
+    "INSERT INTO handled_requests (device_id, request_id, started_at_ms, done_at_ms)";
 const MESSAGE: &str = "INSERT INTO waiting_messages
     (request_id, computer_id, project_id, text, created_at_ms)";
 const FILE: &str = "INSERT INTO waiting_message_files (request_id, position, name, content)";
@@ -35,9 +35,13 @@ const SECOND_TARGET: &str = "INSERT INTO second_targets
 const PULL_REQUEST: &str = "INSERT INTO task_pull_requests
     (id, task_id, target, branch, head, task_head, draft, url, state, tester_card_id,
      created_at_ms, ended_at_ms)";
+const TASK_TICKET: &str = "INSERT INTO task_tickets
+    (task_id, organization, azure_project, ticket, source, created_at_ms)";
 const TICKET_WRITE: &str = "INSERT INTO ticket_writes
     (id, task_id, organization, azure_project, kind, ticket, content, card_id, tried_at_ms,
      result, created_at_ms, ended_at_ms)";
+
+const OWN_TICKET: &str = "'task', 'dev.azure.com/example', 'Harbor', 4312, 'title', 1";
 
 fn upgraded() -> Upgraded {
     Upgraded::from(V0_6_STEPS, ROWS)
@@ -75,6 +79,7 @@ fn a_v0_6_database_keeps_its_rows_and_gets_empty_tables() {
         "second_targets",
         "task_pull_requests",
         "ticket_settings",
+        "task_tickets",
         "ticket_writes",
     ] {
         assert_eq!(upgraded.count(table), 0, "{table}");
@@ -113,11 +118,10 @@ fn a_computer_has_its_own_name_and_address_and_a_last_view_has_its_time() {
 #[test]
 fn a_request_number_is_taken_once_for_each_device() {
     let upgraded = upgraded();
-    upgraded.takes(REQUEST, "'laptop', 'one', 1, NULL, NULL");
-    upgraded.refuses(REQUEST, "'laptop', 'one', 2, NULL, NULL");
-    upgraded.takes(REQUEST, "'phone', 'one', 1, 2, '{}'");
-    upgraded.takes(REQUEST, "'laptop', 'two', 1, 2, NULL");
-    upgraded.refuses(REQUEST, "'laptop', 'three', 1, NULL, '{}'");
+    upgraded.takes(REQUEST, "'laptop', 'one', 1, NULL");
+    upgraded.refuses(REQUEST, "'laptop', 'one', 2, NULL");
+    upgraded.takes(REQUEST, "'phone', 'one', 1, 2");
+    upgraded.takes(REQUEST, "'laptop', 'two', 1, 2");
 }
 
 #[test]
@@ -224,8 +228,81 @@ fn ticket_comments_do_not_go_by_themselves_until_switched_on() {
 }
 
 #[test]
+fn a_task_has_one_own_ticket_that_says_where_it_came_from() {
+    let upgraded = upgraded();
+    for values in [
+        "'task', '', 'Harbor', 4312, 'title', 1",
+        "'task', 'dev.azure.com/example', '', 4312, 'title', 1",
+        "'task', 'dev.azure.com/example', 'Harbor', 0, 'title', 1",
+        "'task', 'dev.azure.com/example', 'Harbor', 4312, '', 1",
+        "'unknown', 'dev.azure.com/example', 'Harbor', 4312, 'title', 1",
+    ] {
+        upgraded.refuses(TASK_TICKET, values);
+    }
+    upgraded.takes(TASK_TICKET, OWN_TICKET);
+    upgraded.refuses(
+        TASK_TICKET,
+        "'task', 'dev.azure.com/example', 'Harbor', 4313, 'title', 1",
+    );
+}
+
+#[test]
+fn a_comment_without_a_card_goes_only_to_the_own_ticket_of_its_task() {
+    let upgraded = upgraded();
+    upgraded
+        .raw
+        .execute_batch(
+            "INSERT INTO tasks
+                 (id, project_id, title, brief, state, number, created_at_ms, updated_at_ms)
+             VALUES ('other', 'harbor', 'work', 'brief', 'waiting', 2, 1, 1);",
+        )
+        .unwrap();
+    let row = |id: &str, task: &str, place: &str, ticket: &str, card: &str| {
+        format!(
+            "'{id}', '{task}', {place}, 'comment', {ticket}, 'done', {card}, NULL, NULL, 1, NULL"
+        )
+    };
+    let own = "'dev.azure.com/example', 'Harbor'";
+    upgraded.refuses(TICKET_WRITE, &row("a", "task", own, "4312", "NULL"));
+
+    upgraded.takes(TASK_TICKET, OWN_TICKET);
+    for values in [
+        row("a", "task", own, "4313", "NULL"),
+        row("a", "other", own, "4312", "NULL"),
+        row(
+            "a",
+            "task",
+            "'dev.azure.com/other', 'Harbor'",
+            "4312",
+            "NULL",
+        ),
+        row(
+            "a",
+            "task",
+            "'dev.azure.com/example', 'Other'",
+            "4312",
+            "NULL",
+        ),
+    ] {
+        upgraded.refuses(TICKET_WRITE, &values);
+    }
+    upgraded.takes(TICKET_WRITE, &row("a", "task", own, "4312", "NULL"));
+    upgraded.takes(TICKET_WRITE, &row("b", "task", own, "4313", "'card'"));
+
+    for change in [
+        "UPDATE ticket_writes SET ticket = 4313 WHERE id = 'a'",
+        "UPDATE ticket_writes SET card_id = NULL WHERE id = 'b'",
+        "UPDATE task_tickets SET ticket = 4313",
+        "DELETE FROM task_tickets",
+    ] {
+        assert!(upgraded.raw.execute(change, []).is_err(), "{change}");
+    }
+}
+
+#[test]
 fn a_ticket_write_other_than_a_comment_has_a_card() {
     let upgraded = upgraded();
+    upgraded.takes(TASK_TICKET, OWN_TICKET);
     let row = |kind: &str, ticket: &str, card: &str| {
         format!(
             "'{kind}', 'task', 'dev.azure.com/example', 'Harbor', '{kind}', {ticket}, '{{}}', {card}, NULL, NULL, 1, NULL"

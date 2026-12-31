@@ -159,6 +159,7 @@ async fn migrations_apply_from_empty_and_reopen_is_a_no_op() {
             "task_attachments",
             "task_events",
             "task_pull_requests",
+            "task_tickets",
             "tasks",
             "ticket_settings",
             "ticket_writes",

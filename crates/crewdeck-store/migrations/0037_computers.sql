@@ -13,9 +13,7 @@ CREATE TABLE handled_requests (
     request_id TEXT NOT NULL,
     started_at_ms INTEGER NOT NULL,
     done_at_ms INTEGER,
-    answer TEXT,
-    PRIMARY KEY (device_id, request_id),
-    CHECK (answer IS NULL OR done_at_ms IS NOT NULL)
+    PRIMARY KEY (device_id, request_id)
 ) STRICT;
 
 ALTER TABLE app_settings ADD COLUMN let_computers_in INTEGER NOT NULL DEFAULT 0 CHECK (let_computers_in IN (0, 1));
