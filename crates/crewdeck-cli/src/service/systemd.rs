@@ -1,8 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crewdeck_core::inside_wsl;
 
-use super::{ServiceManager, Started, State, remove_definition, run_program, try_program};
+use super::{
+    SHOWN_LOG_LINES, ServiceManager, Started, State, remove_definition, run_program, try_program,
+};
 
 const UNIT: &str = "crewdeck.service";
 const GUIDE: &str = "https://github.com/mituso89/crewdeck/blob/main/docs/no-screen.md";
@@ -65,11 +68,34 @@ WantedBy=default.target
         format!("journalctl --user -u {UNIT}")
     }
 
+    fn log_end(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|now| u64::try_from(now.as_micros()).ok())
+            .unwrap_or_default()
+    }
+
+    async fn log_after(&self, end: u64) -> Result<String, String> {
+        let since = format!("--since=@{}.{:06}", end / 1_000_000, end % 1_000_000);
+        let lines = format!("--lines={SHOWN_LOG_LINES}");
+        let unit = format!("_SYSTEMD_USER_UNIT={UNIT}");
+        let args = ["--user", "--quiet", "--output=cat", &since, &lines, &unit];
+        run_program("journalctl", &args).await
+    }
+
     async fn state(&self) -> Result<State, String> {
+        let on = self.property("UnitFileState").await? == "enabled";
+        let active = self.property("ActiveState").await?;
         Ok(State {
-            on: self.property("UnitFileState").await? == "enabled",
-            running: self.property("ActiveState").await? == "active",
+            on,
+            running: active == "active",
+            running_or_waiting: !matches!(active.as_str(), "inactive" | "failed"),
         })
+    }
+
+    async fn has_ended(&self) -> Result<bool, String> {
+        Ok(self.property("ActiveState").await? != "active")
     }
 
     async fn start(&self) -> Result<Started, String> {

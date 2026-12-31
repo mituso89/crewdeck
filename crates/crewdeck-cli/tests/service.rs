@@ -195,6 +195,106 @@ esac"#,
         assert!(!computer.unit().exists());
     }
 
+    const RUNS_THE_NEW_CORE: &str = r#"unit="$XDG_CONFIG_HOME/systemd/user/crewdeck.service"
+computer="$XDG_CONFIG_HOME/.."
+case "$*" in
+*ActiveState*) cat "$computer/state";;
+*UnitFileState*) [ -e "$unit" ] && echo enabled;;
+"--user stop"*) echo inactive > "$computer/state";;
+"--user start"*)
+  if grep -q /earlier/ "$unit"; then
+    echo active > "$computer/state"
+    echo earlier service started >> "$computer/calls"
+  else
+    eval "timeout 20 $(sed -n 's/^ExecStart=://p' "$unit")" 2>&1 | while read -r line; do
+      echo "$(date +%s.%N) $line" >> "$computer/journal"
+    done
+    echo activating > "$computer/state"
+  fi;;
+esac
+exit 0"#;
+
+    const JOURNAL: &str = r#"for word in "$@"; do
+  case "$word" in --since=@*) since="${word#--since=@}";; esac
+done
+awk -v since="$since" '$1 >= since { sub(/^[^ ]+ /, ""); print }' "$XDG_CONFIG_HOME/../journal""#;
+
+    fn computer_with_a_newer_database(state: &str, journal: &str) -> Computer {
+        let computer = Computer::new(RUNS_THE_NEW_CORE, "no");
+        computer.add_program("journalctl", journal);
+        std::fs::write(computer.path("state"), state).expect("state");
+        std::fs::write(computer.path("journal"), "1 a line from before\n").expect("journal file");
+        let data = computer.path("data");
+        std::fs::create_dir(&data).expect("data folder");
+        rusqlite::Connection::open(data.join(crewdeck_core::DB_FILE))
+            .expect("database")
+            .pragma_update(None, "user_version", 9999)
+            .expect("database version");
+        computer
+    }
+
+    #[test]
+    fn a_core_that_ends_early_brings_the_earlier_service_back() {
+        for (journal, readable) in [(JOURNAL, true), ("exit 1", false)] {
+            let computer = computer_with_a_newer_database("active", journal);
+            let earlier = computer.install_earlier_service(&computer.path("data"));
+
+            let output = computer.service("on");
+
+            let stderr = text(&output.stderr);
+            let calls = computer.calls();
+            assert_eq!(output.status.code(), Some(1), "{stderr}");
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert_eq!(
+                stderr.contains("database schema version 9999 is newer than this build supports"),
+                readable,
+                "{stderr}"
+            );
+            assert!(!stderr.contains("a line from before"), "{stderr}");
+            assert!(
+                stderr.contains("journalctl --user -u crewdeck.service"),
+                "{stderr}"
+            );
+            assert!(stderr.contains("the earlier service is back"), "{stderr}");
+            assert_eq!(std::fs::read_to_string(computer.unit()).unwrap(), earlier);
+            assert!(calls.ends_with("earlier service started\n"), "{calls}");
+            let after_failure = calls.split("--user start").nth(1).unwrap();
+            assert!(after_failure.contains("--user stop"), "{calls}");
+        }
+    }
+
+    #[test]
+    fn a_first_core_that_ends_early_stays_installed_but_stopped() {
+        let computer = computer_with_a_newer_database("inactive", JOURNAL);
+
+        let output = computer.service("on");
+
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains("database schema version 9999 is newer than this build supports"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("journalctl --user -u crewdeck.service"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("installed but stopped"), "{stderr}");
+
+        let again = text(&computer.service("on").stderr);
+        assert!(again.contains("stopped as before"), "{again}");
+        let status = text(&computer.service("status").stdout);
+        assert!(
+            status.starts_with("the service is on, but crewdeck is not running"),
+            "{status}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(computer.path("state")).unwrap(),
+            "inactive\n"
+        );
+    }
+
     #[test]
     fn a_user_without_systemd_gets_one_line_with_its_reason() {
         let computer = Computer::new("echo 'Failed to connect to bus' >&2; exit 1", "no");

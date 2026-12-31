@@ -1,3 +1,5 @@
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -98,12 +100,33 @@ impl ServiceManager for Launchd {
         format!("tail \"{}\"", self.log.display())
     }
 
+    fn log_end(&self) -> u64 {
+        fs::metadata(&self.log).map_or(0, |log| log.len())
+    }
+
+    async fn log_after(&self, end: u64) -> Result<String, String> {
+        let mut added = Vec::new();
+        File::open(&self.log)
+            .and_then(|mut log| {
+                log.seek(SeekFrom::Start(end))?;
+                log.read_to_end(&mut added)
+            })
+            .map_err(|error| format!("{} could not be read: {error}", self.log.display()))?;
+        Ok(String::from_utf8_lossy(&added).into_owned())
+    }
+
     async fn state(&self) -> Result<State, String> {
         let described = self.described(&self.target()).await?;
         Ok(State {
             on: self.file.exists(),
-            running: described.is_some_and(|text| is_running(&text)),
+            running: described.as_deref().is_some_and(is_running),
+            running_or_waiting: described.is_some(),
         })
+    }
+
+    async fn has_ended(&self) -> Result<bool, String> {
+        let described = self.described(&self.target()).await?;
+        Ok(described.is_some_and(|text| has_exited(&text)))
     }
 
     async fn start(&self) -> Result<Started, String> {
@@ -147,11 +170,19 @@ impl ServiceManager for Launchd {
     }
 }
 
-fn is_running(described: &str) -> bool {
+fn value<'a>(described: &'a str, name: &str) -> Option<&'a str> {
     described
         .lines()
-        .find_map(|line| line.trim().strip_prefix("state = "))
-        == Some("running")
+        .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix(" = "))
+}
+
+fn is_running(described: &str) -> bool {
+    value(described, "state") == Some("running")
+}
+
+fn has_exited(described: &str) -> bool {
+    !is_running(described)
+        && value(described, "last exit code").is_some_and(|code| code != "(never exited)")
 }
 
 fn escaped(text: &str) -> String {
@@ -186,5 +217,32 @@ mod tests {
             "gui/501/x = {\n\tstate = spawn scheduled\n\tother = {\n\t\tstate = running\n";
         assert!(is_running(running));
         assert!(!is_running(waiting));
+    }
+
+    #[test]
+    fn a_start_item_has_ended_only_after_its_program_exited() {
+        let described = |state, code| {
+            format!("gui/501/x = {{\n\tstate = {state}\n\tlast exit code = {code}\n}}\n")
+        };
+        assert!(has_exited(&described("spawn scheduled", "1")));
+        assert!(!has_exited(&described("spawn scheduled", "(never exited)")));
+        assert!(!has_exited(&described("running", "1")));
+    }
+
+    #[tokio::test]
+    async fn only_what_was_added_to_the_log_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(LOG_FILE);
+        let item = Launchd {
+            file: PathBuf::new(),
+            log: log.clone(),
+            desktop: "gui/501".to_owned(),
+        };
+        assert_eq!(item.log_end(), 0);
+        fs::write(&log, "from before\n").unwrap();
+        let end = item.log_end();
+        fs::write(&log, "from before\nfrom this start\n").unwrap();
+
+        assert_eq!(item.log_after(end).await.unwrap(), "from this start\n");
     }
 }

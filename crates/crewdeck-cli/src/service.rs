@@ -12,7 +12,7 @@ use crewdeck_types::clean_program_env;
 use launchd::Launchd;
 use systemd::Systemd;
 
-use crate::{CONTROL_FILE, Control, client, control_answers};
+use crate::{CONTROL_FILE, Control, clean_line, client, control_answers};
 
 macro_rules! print_line {
     ($($line:tt)*) => {{
@@ -22,6 +22,7 @@ macro_rules! print_line {
 
 const READY_WAIT: Duration = Duration::from_secs(60);
 const READY_POLL: Duration = Duration::from_millis(250);
+const SHOWN_LOG_LINES: usize = 5;
 
 #[derive(Clone, Copy, clap::Subcommand)]
 pub(crate) enum ServiceCommand {
@@ -34,6 +35,7 @@ pub(crate) enum ServiceCommand {
 struct State {
     on: bool,
     running: bool,
+    running_or_waiting: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +49,10 @@ trait ServiceManager {
     fn definition(&self, program: &str, data_dir: &str) -> String;
     fn data_dir_arguments(&self, data_dir: &str) -> String;
     fn log_command(&self) -> String;
+    fn log_end(&self) -> u64;
+    async fn log_after(&self, end: u64) -> Result<String, String>;
     async fn state(&self) -> Result<State, String>;
+    async fn has_ended(&self) -> Result<bool, String>;
     async fn start(&self) -> Result<Started, String>;
     async fn stop(&self) -> Result<(), String>;
     async fn forget(&self) -> Result<(), String>;
@@ -96,6 +101,14 @@ async fn turn_on<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), 
     let earlier = read_definition(manager.file())?;
     let state = manager.state().await?;
     let started = if state.on && state.running && earlier.as_ref() == Some(&definition) {
+        wait_until_ready(manager, &data_dir)
+            .await
+            .map_err(|error| {
+                format!(
+                    "the service is on, but {error}; read why with: {}",
+                    manager.log_command()
+                )
+            })?;
         Started::Now
     } else {
         let folder_arguments = manager.data_dir_arguments(folder);
@@ -106,26 +119,32 @@ async fn turn_on<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), 
         if !holds_folder {
             require_free_data_folder(&data_dir).await?;
         }
-        match replace_service(manager, &data_dir, &definition).await {
-            Ok(started) => started,
-            Err(error) => {
-                return Err(match put_back(manager, earlier, state).await {
-                    Ok(()) => error,
+        let (started, log_end) = match replace_service(manager, &data_dir, &definition).await {
+            Ok(replaced) => replaced,
+            Err(error) => return Err(put_back(manager, earlier, state, error).await),
+        };
+        if started == Started::Now
+            && let Err(error) = wait_until_ready(manager, &data_dir).await
+        {
+            let error = with_log(manager, log_end, &error).await;
+            return Err(if earlier.is_some() {
+                put_back(manager, earlier, state, error).await
+            } else {
+                match manager.stop().await {
+                    Ok(()) => format!("{error}; the service is installed but stopped"),
                     Err(second) => {
-                        format!("{error}; the earlier state could not be put back: {second}")
+                        format!("{error}; the service could not be stopped: {second}")
                     }
-                });
-            }
+                }
+            });
         }
+        started
     };
     match started {
-        Started::Now => {
-            wait_until_ready(&data_dir, &manager.log_command()).await?;
-            print_line!(
-                "the service is on: crewdeck runs now with data folder {} and starts again after a restart",
-                data_dir.display()
-            );
-        }
+        Started::Now => print_line!(
+            "the service is on: crewdeck runs now with data folder {} and starts again after a restart",
+            data_dir.display()
+        ),
         Started::AtSignIn => print_line!(
             "the service is on, but nobody is signed in on the desktop of this Mac: crewdeck starts at the next sign-in there, with data folder {}",
             data_dir.display()
@@ -138,27 +157,61 @@ async fn replace_service<M: ServiceManager>(
     manager: &M,
     data_dir: &Path,
     definition: &str,
-) -> Result<Started, String> {
+) -> Result<(Started, u64), String> {
     manager.stop().await?;
     require_free_data_folder(data_dir).await?;
     write_definition(manager.file(), definition)?;
-    manager.start().await
+    let log_end = manager.log_end();
+    Ok((manager.start().await?, log_end))
 }
 
 async fn put_back<M: ServiceManager>(
     manager: &M,
     earlier: Option<String>,
     state: State,
+    error: String,
+) -> String {
+    match restore(manager, earlier.as_deref(), state).await {
+        Ok(()) if earlier.is_none() => error,
+        Ok(()) if state.running_or_waiting => format!("{error}; the earlier service is back"),
+        Ok(()) => format!("{error}; the earlier service is back, but stopped as before"),
+        Err(second) => format!("{error}; the earlier state could not be put back: {second}"),
+    }
+}
+
+async fn restore<M: ServiceManager>(
+    manager: &M,
+    earlier: Option<&str>,
+    state: State,
 ) -> Result<(), String> {
     manager.stop().await?;
-    let Some(earlier) = earlier else {
-        return manager.forget().await;
-    };
-    write_definition(manager.file(), &earlier)?;
-    if state.on || state.running {
-        manager.start().await?;
+    if earlier.is_none() || !(state.on || state.running_or_waiting) {
+        manager.forget().await?;
+    }
+    if let Some(earlier) = earlier {
+        write_definition(manager.file(), earlier)?;
+        if state.running_or_waiting {
+            manager.start().await?;
+        }
     }
     Ok(())
+}
+
+async fn with_log<M: ServiceManager>(manager: &M, log_end: u64, error: &str) -> String {
+    let log = manager.log_after(log_end).await.unwrap_or_default();
+    let lines: Vec<String> = log
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(clean_line)
+        .collect();
+    let shown = lines[lines.len().saturating_sub(SHOWN_LOG_LINES)..].join(" | ");
+    let command = manager.log_command();
+    if shown.is_empty() {
+        format!("{error}; read why with: {command}")
+    } else {
+        format!("{error}; its last lines: {shown}; read the full log with: {command}")
+    }
 }
 
 async fn turn_off<M: ServiceManager>(manager: &M) -> Result<(), String> {
@@ -243,7 +296,7 @@ fn remove_definition(file: &Path) -> Result<(), String> {
         .map_err(|error| format!("{} could not be removed: {error}", file.display()))
 }
 
-async fn wait_until_ready(data_dir: &Path, log_command: &str) -> Result<(), String> {
+async fn wait_until_ready<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), String> {
     let client = client()?;
     let deadline = Instant::now() + READY_WAIT;
     while Instant::now() < deadline {
@@ -255,10 +308,13 @@ async fn wait_until_ready(data_dir: &Path, log_command: &str) -> Result<(), Stri
         {
             return Ok(());
         }
+        if manager.has_ended().await? {
+            return Err("crewdeck ended before it answered".to_owned());
+        }
         tokio::time::sleep(READY_POLL).await;
     }
     Err(format!(
-        "the service is on, but crewdeck did not answer within {} seconds; read why with: {log_command}",
+        "crewdeck did not answer within {} seconds",
         READY_WAIT.as_secs()
     ))
 }
