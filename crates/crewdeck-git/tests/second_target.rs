@@ -476,6 +476,109 @@ async fn a_conflict_with_the_first_target_after_the_test_is_not_new_work() {
 }
 
 #[tokio::test]
+async fn a_solution_that_drops_work_of_the_first_target_is_new_work() {
+    let fixture = Fixture::new();
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+    fixture.squash_into_second(&delivered);
+    fixture.change_on(
+        "dev",
+        "shared.txt",
+        &with(&[("two", "two on dev"), ("eight", "eight on dev")]),
+    );
+    let lossy = fixture.take_dev_in(&worktree, &with(&[("two", "TWO")]));
+    let right = commit(
+        &worktree.path,
+        "shared.txt",
+        &with(&[("two", "TWO"), ("eight", "eight on dev")]),
+        "bring the work of dev back",
+    );
+    for (head, is_new) in [(&lossy, true), (&right, false)] {
+        let tested = SecondTarget {
+            delivered: Some(taken(&delivered)),
+            ..wanted(&worktree, head)
+        };
+        assert_eq!(fixture.is_new(&tested).await, is_new);
+        let work = fixture.work(&tested).await;
+        assert_eq!(work == SecondWork::NothingNew, !is_new, "{work:?}");
+    }
+}
+
+#[cfg(unix)]
+fn with_a_git_that_cannot_pick_a_winner(test: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    const INSIDE: &str = "CREWDECK_TEST_OLDER_GIT";
+    if std::env::var_os(INSIDE).is_some() {
+        return true;
+    }
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path)
+        .map(|folder| folder.join("git"))
+        .find(|program| program.is_file())
+        .unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let older = tools.path().join("git");
+    fs::write(
+        &older,
+        "#!/bin/sh\nfor word in \"$@\"; do\ncase \"$word\" in\n--strategy-option*) echo \"error: unknown option\" >&2; exit 129 ;;\nesac\ndone\nexec \"$CREWDECK_TEST_GIT\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&older, fs::Permissions::from_mode(0o755)).unwrap();
+    let folders = std::iter::once(tools.path().to_path_buf()).chain(std::env::split_paths(&path));
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("PATH", std::env::join_paths(folders).unwrap())
+        .env("CREWDECK_TEST_GIT", real)
+        .env(INSIDE, "yes")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "{text}{errors}");
+    false
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_git_asks_the_tester_again_instead_of_failing() {
+    if !with_a_git_that_cannot_pick_a_winner(
+        "an_older_git_asks_the_tester_again_instead_of_failing",
+    ) {
+        return;
+    }
+    let fixture = Fixture::new();
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+    fixture.squash_into_second(&delivered);
+    fixture.change_on(
+        SECOND,
+        "shared.txt",
+        &with(&[("two", "TWO and later work")]),
+    );
+    let unanswered = SecondTarget {
+        delivered: Some(Delivered {
+            tester_answered: false,
+            ..taken(&delivered)
+        }),
+        ..wanted(&worktree, &delivered)
+    };
+    assert_eq!(
+        fixture.work(&unanswered).await,
+        SecondWork::NothingNew,
+        "later work on the same lines is no sign that the work is gone"
+    );
+
+    fixture.change_on("dev", "shared.txt", &with(&[("two", "two on dev")]));
+    let head = fixture.take_dev_in(&worktree, &with(&[("two", "TWO")]));
+    let solved = SecondTarget {
+        delivered: Some(taken(&delivered)),
+        ..wanted(&worktree, &head)
+    };
+    assert!(fixture.is_new(&solved).await);
+    fixture.conflict(&solved).await;
+}
+
+#[tokio::test]
 async fn a_solution_made_by_hand_stays_tested_after_a_conflict_with_the_first_target() {
     let fixture = Fixture::new();
     fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two in test")]));
@@ -597,22 +700,32 @@ async fn a_solution_that_differs_outside_the_conflict_counts_as_delivered_until_
             }),
             ..wanted(&worktree, &delivered)
         };
-        assert_eq!(fixture.work(&unanswered).await, SecondWork::NothingNew);
         let head = commit(dir, "more.txt", "more\n", "more");
         let next = SecondTarget {
             head: &head,
             ..unanswered
         };
-        let ready = fixture.ready(&next).await;
-        let files = git(
-            &fixture.repo,
-            &["ls-tree", "--name-only", &ready.head, "--", "."],
-        );
-        assert_eq!(
-            files.lines().collect::<Vec<_>>(),
-            ["0041_other.sql", "0042_mine.sql", "more.txt", "shared.txt"],
-            "{case}"
-        );
+        for edited_later in [false, true] {
+            if edited_later {
+                fixture.change_on(SECOND, "0042_mine.sql", "mine, edited there\n");
+            }
+            assert_eq!(
+                fixture.work(&unanswered).await,
+                SecondWork::NothingNew,
+                "{case}, edited later: {edited_later}"
+            );
+            let ready = fixture.ready(&next).await;
+            let files = git(
+                &fixture.repo,
+                &["ls-tree", "--name-only", &ready.head, "--", "."],
+            );
+            assert_eq!(
+                files.lines().collect::<Vec<_>>(),
+                ["0041_other.sql", "0042_mine.sql", "more.txt", "shared.txt"],
+                "{case}, edited later: {edited_later}"
+            );
+        }
+        fixture.drop_last_from_second();
 
         let revert: &[&str] = if squashed {
             &["revert", "--no-edit", "HEAD"]
@@ -710,6 +823,29 @@ async fn a_solution_that_left_the_second_target_is_asked_for_again() {
     fixture.drop_last_from_second();
 
     assert_eq!(fixture.conflict(&next).await.files, ["shared.txt"]);
+}
+
+#[tokio::test]
+async fn work_that_partly_left_is_gone_although_later_work_changed_the_rest() {
+    let fixture = Fixture::new();
+    let whole = with(&[("two", "TWO"), ("eight", "EIGHT")]);
+    let (worktree, delivered) = fixture.task(&whole).await;
+    fixture.squash_into_second(&delivered);
+    fixture.change_on(
+        SECOND,
+        "shared.txt",
+        &with(&[("two", "TWO and later work")]),
+    );
+    let head = commit(&worktree.path, "more.txt", "more\n", "more");
+    let next = SecondTarget {
+        delivered: Some(taken(&delivered)),
+        ..wanted(&worktree, &head)
+    };
+    assert_eq!(
+        fixture.conflict(&next).await.files,
+        ["shared.txt"],
+        "the change of line eight must not be left out silently"
+    );
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 use crewdeck_types::TaskId;
 
+use crate::batch::Winner;
 use crate::process::argv;
 use crate::task_branch::branch_ref;
 use crate::{Error, Git, REMOTE_HEADS_PREFIX, Result, stdout_line};
@@ -243,11 +244,13 @@ impl Git {
         let same = match &merged {
             Ok(tree) => *tree == self.tree_id(wanted.head).await?,
             Err(_) => {
-                self.already_has(delivered.task_head, Some(&start), wanted.head)
-                    .await?
-                    && self
-                        .already_has(wanted.head, Some(&earlier_start), delivered.task_head)
-                        .await?
+                let kept = self
+                    .merge_won_by(Winner::Theirs, &earlier_start, &start, delivered.task_head)
+                    .await?;
+                match kept {
+                    Some(Ok(tree)) => tree == self.tree_id(wanted.head).await?,
+                    Some(Err(_)) | None => false,
+                }
             }
         };
         if same && (delivered.tester_answered || !is_gone) {
@@ -283,21 +286,31 @@ impl Git {
         let Delivered {
             task_head, commit, ..
         } = delivered;
-        let mut again = None;
-        if commit != task_head
-            && let Some(start) = self.start_of_delivered(target, commit).await?
-        {
-            again = self.merge_from(Some(&start), target, commit).await?.ok();
-        }
-        if again.is_none() {
-            again = self
-                .merge_from(Some(earlier_start), target, task_head)
+        let made_apart = if commit == task_head {
+            None
+        } else {
+            self.start_of_delivered(target, commit).await?
+        };
+        let (start, brought) = match &made_apart {
+            Some(start) => (start.as_str(), commit),
+            None => (earlier_start, task_head),
+        };
+        let mut again = self.merge_from(Some(start), target, brought).await?;
+        if again.is_err() {
+            again = match self
+                .merge_won_by(Winner::Ours, start, target, brought)
                 .await?
-                .ok();
+            {
+                Some(settled) => settled,
+                None => {
+                    self.merge_from(Some(earlier_start), target, task_head)
+                        .await?
+                }
+            };
         }
         Ok(match again {
-            Some(tree) => tree != self.tree_id(target).await?,
-            None => false,
+            Ok(tree) => tree != self.tree_id(target).await?,
+            Err(_) => false,
         })
     }
 
@@ -432,7 +445,23 @@ impl Git {
         let commits = [Some(ours), Some(theirs), start];
         self.fetch_missing_files_of(&commits.into_iter().flatten().collect::<Vec<_>>())
             .await?;
-        self.merged_tree(ours, start, ours, theirs).await
+        self.merged_tree(ours, start, ours, theirs, None).await
+    }
+
+    async fn merge_won_by(
+        &self,
+        winner: Winner,
+        start: &str,
+        ours: &str,
+        theirs: &str,
+    ) -> Result<Option<Result<String, Vec<String>>>> {
+        match self
+            .merged_tree(ours, Some(start), ours, theirs, Some(winner))
+            .await
+        {
+            Err(Error::JoiningUnsupported) => Ok(None),
+            merged => merged.map(Some),
+        }
     }
 
     async fn own_commit(

@@ -108,6 +108,8 @@ The assistant gets the output and has the crewmate fix the cause.
 ## Limits
 
 - One project has at most one second target.
+- With a Git older than 2.43, crewdeck cannot compare a solved conflict with the work that the tester confirmed.
+  The tester is then asked again after every conflict with the first target.
 - [Several pull requests together](pull-request-batches.md) covers the first pull requests only; each second one has its own card.
 - A pull request template longer than 50,000 bytes, or 3,500 on Azure DevOps, is left out.
   A repository with several templates to choose from uses only its default one.

@@ -10,6 +10,12 @@ use crate::{
 const BATCH_PREFIX: &str = "refs/crewdeck/batches/";
 const GIT_USAGE_ERROR: i32 = 129;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Winner {
+    Ours,
+    Theirs,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joining {
     pub head: String,
@@ -102,7 +108,10 @@ impl Git {
         for task in tasks {
             self.fetch_missing_files_of(&[base_head, &task.head])
                 .await?;
-            match self.merged_tree(base_head, None, &tip, &task.head).await? {
+            match self
+                .merged_tree(base_head, None, &tip, &task.head, None)
+                .await?
+            {
                 Ok(tree) => {
                     date = date.max(self.commit_date(&task.head).await?);
                     let parents: &[&str] = match join_as {
@@ -129,6 +138,7 @@ impl Git {
         start: Option<&str>,
         ours: &str,
         theirs: &str,
+        winner: Option<Winner>,
     ) -> Result<Result<String, Vec<String>>> {
         let mut args = argv![
             "merge-tree",
@@ -138,6 +148,13 @@ impl Git {
             "-z",
         ];
         args.extend(start.map(|start| format!("--merge-base={start}").into()));
+        args.extend(winner.map(|winner| {
+            match winner {
+                Winner::Ours => "--strategy-option=ours",
+                Winner::Theirs => "--strategy-option=theirs",
+            }
+            .into()
+        }));
         args.extend(argv![ours.to_owned(), theirs.to_owned()]);
         let merged = self
             .guarded([ours, theirs])
