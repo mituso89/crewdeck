@@ -24,8 +24,9 @@ use axum::{Json, Router};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use crewdeck_core::{
-    AgentProfiles, AssistantEvent, AssistantSeat, CodeHosts, DataDirLock, Hooks,
-    KEYS_IN_MEMORY_NOTICE, ServiceKeys, TaskMover, inside_wsl, system_secret_store,
+    AgentProfiles, AssistantEvent, AssistantSeat, AwakeKeeper, CodeHosts, DataDirLock, Hooks,
+    KEYS_IN_MEMORY_NOTICE, ServiceKeys, SystemAwake, TaskMover, inside_wsl, system_secret_store,
+    watch_work,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
@@ -681,6 +682,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
     let hook_driver = hooks.start();
+    let keeper = keep_awake(&store);
     let mut interrupted = None;
     let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
@@ -716,6 +718,9 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     drop(control_file);
+    if let Some(keeper) = keeper {
+        keeper.stop();
+    }
     let _ = stop_tx.send(());
     let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
     if let Err(error) = timers.shutdown().await {
@@ -729,6 +734,19 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         print_error_line!("crewdeck-cli: the assistant stopped with an error: {error}");
     }
     stop_core(&store, lock).await
+}
+
+fn keep_awake(store: &Arc<Store>) -> Option<AwakeKeeper> {
+    match AwakeKeeper::start(SystemAwake) {
+        Ok(keeper) => {
+            tokio::spawn(watch_work(Arc::clone(store), keeper.clone()));
+            Some(keeper)
+        }
+        Err(error) => {
+            print_error_line!("crewdeck-cli: the computer cannot be kept awake: {error}");
+            None
+        }
+    }
 }
 
 async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {

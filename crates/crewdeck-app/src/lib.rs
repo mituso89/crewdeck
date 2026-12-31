@@ -1,6 +1,5 @@
 mod agent_checks;
 mod attachments;
-mod awake;
 mod code_hosts;
 mod directions;
 mod hooks;
@@ -23,9 +22,9 @@ use crewdeck_acp::{
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{
-    AgentProfiles, CodeHosts, DataDirLock, Forge, HookDriver, Hooks, KEYS_IN_MEMORY_NOTICE,
-    LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys, TaskMover, command_error, inside_wsl,
-    open_forge, read, system_secret_store,
+    AgentProfiles, AwakeKeeper, CodeHosts, DataDirLock, Forge, HookDriver, Hooks,
+    KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys, SystemAwake, TaskMover,
+    command_error, inside_wsl, open_forge, read, system_secret_store, watch_work,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -45,7 +44,6 @@ use tokio::sync::watch;
 
 pub use agent_checks::AgentChecks;
 pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
-pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 pub use code_hosts::{code_hosts, remove_code_host, save_code_host};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use hooks::{add_hook, delete_hook, hooks, set_hook_enabled};

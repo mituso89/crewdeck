@@ -18,13 +18,14 @@ impl AwakeSystem for SystemAwake {
         builder
             .reason(REASON)
             .app_name("crewdeck")
-            .app_reverse_domain(crewdeck_core::APP_IDENTIFIER);
+            .app_reverse_domain(crate::APP_IDENTIFIER);
         if cfg!(any(target_os = "macos", windows)) {
-            builder.idle(true);
-        } else {
-            builder.sleep(true);
+            return builder.idle(true).create();
         }
-        builder.create()
+        builder
+            .sleep(true)
+            .create()
+            .or_else(|refused| builder.sleep(false).idle(true).create().or(Err(refused)))
     }
 }
 

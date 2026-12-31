@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crewdeck_app::{AwakeKeeper, AwakeSystem, Power, watch_work};
+use crewdeck_core::{AwakeKeeper, AwakeSystem, Power, watch_work};
 use crewdeck_store::{NewAgentSession, Store};
 use crewdeck_types::{AgentKind, AgentSessionId, InboxRecipient, SessionRole, WorkerLocation};
 
@@ -179,7 +179,7 @@ async fn a_turn_holds_the_computer_until_it_ends_or_the_switch_is_turned_off() {
 mod system {
     use std::process::Command;
 
-    use crewdeck_app::SystemAwake;
+    use crewdeck_core::SystemAwake;
 
     use super::{AwakeSystem, Power};
 

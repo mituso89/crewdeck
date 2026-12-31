@@ -1,15 +1,17 @@
 mod system;
 
 use std::fmt::Display;
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::Duration;
 
-use crewdeck_core::read;
 use crewdeck_store::Store;
 
 pub use system::SystemAwake;
+
+use crate::read;
 
 const POWER_CHECK: Duration = Duration::from_secs(10);
 
@@ -100,7 +102,10 @@ fn keep<S: AwakeSystem>(system: &S, orders: &Receiver<Order>, power_check: Durat
             Err(error) => {
                 let error = error.to_string();
                 if last_error.as_ref() != Some(&error) {
-                    eprintln!("crewdeck: the computer could not be kept awake: {error}");
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "crewdeck: the computer could not be kept awake: {error}"
+                    );
                 }
                 last_error = Some(error);
             }
@@ -118,7 +123,8 @@ pub async fn watch_work(store: Arc<Store>, keeper: AwakeKeeper) {
         })
         .await
         .unwrap_or_else(|error| {
-            eprintln!(
+            let _ = writeln!(
+                std::io::stderr(),
                 "crewdeck: could not read whether a crewmate is working: {}",
                 error.message
             );

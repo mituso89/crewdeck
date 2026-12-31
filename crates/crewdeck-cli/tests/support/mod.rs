@@ -238,6 +238,10 @@ pub fn start_core_with_crew_models(
 }
 
 pub fn launch_core(dir: &Path, data_dir: &Path) -> CoreRun {
+    start_command(dir, core_command(dir, data_dir))
+}
+
+pub fn core_command(dir: &Path, data_dir: &Path) -> Command {
     let assistant_script = dir.join("assistant-script.json");
     let crew_script = dir.join("crew-script.json");
     let assistant_log = dir.join("assistant.jsonl");
@@ -264,7 +268,7 @@ pub fn launch_core(dir: &Path, data_dir: &Path) -> CoreRun {
         .arg("run")
         .env("CREWDECK_ASSISTANT_COMMAND", assistant_command)
         .env("CREWDECK_CREW_COMMAND", crew_command);
-    start_command(dir, command)
+    command
 }
 
 pub fn start_command(dir: &Path, mut command: Command) -> CoreRun {
