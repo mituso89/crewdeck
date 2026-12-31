@@ -77,6 +77,7 @@ When the service cannot be started, or the core ends early or does not answer wi
 A service that was stopped before stays stopped.
 When the core ended early or did not answer, that line also has the last lines that the core printed, when they can be read, and the command that shows the full log.
 If there was no service before, a core that ended early or did not answer stays installed but stopped, so that you can read its log.
+It is still on, so it starts again after a restart; `off` removes it.
 
 `on` prints where the core runs, and on Linux the line for an administrator while the service cannot start without a login:
 
@@ -553,6 +554,7 @@ All of them require a running `crewdeck-cli run` process.
 One core owns one data folder at a time, and only that core writes to the database.
 Ownership is held through `<data>/core.lock`.
 Both `crewdeck-cli run` and the desktop app take this lock before they open the store.
+The core that [`service`](#service) starts is a `crewdeck-cli run` core too, so everything here about `run` also holds for it.
 A second `run` on a locked data folder exits with the one-line error `crewdeck is already running on this data folder (<data>)`.
 A second app on that folder opens its window with a notice and a retry button instead.
 Both retry the lock for up to two seconds so a short `say` or `answer` probe cannot make startup fail.
