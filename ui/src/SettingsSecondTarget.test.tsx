@@ -22,7 +22,7 @@ let props: SecondTargetProps;
 
 async function show(targets: SecondTarget[]) {
   props = { ...props, targets };
-  await act(async () => root.render(<ProjectSecondTarget project={harbor} {...props} />));
+  await act(async () => root.render(<ProjectSecondTarget project={harbor} error={null} {...props} />));
 }
 
 const input = (label: string) => container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;

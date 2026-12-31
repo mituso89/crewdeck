@@ -208,6 +208,8 @@ export function ProjectRow({
   }
   const copy = projectCopy(project);
   const { settingError, onFinishModeChange, onShareCardsChange, ...reviewProps } = review;
+  const error = settingError?.projectId === project.id ? settingError : null;
+  const secondTargetError = error?.setting === "secondTarget" ? error.message : null;
   const agentSentence = agentCopy(project.crewAgent, agentStatus, review.checking).sentence;
   return (
     <SettingsRow
@@ -215,7 +217,7 @@ export function ProjectRow({
       title={copy.title}
       sentence={copy.sentence}
       monoSentence
-      error={settingError?.projectId === project.id ? settingError.message : null}
+      error={secondTargetError ? null : error?.message}
       control={
         <>
           <span className="control-label">Crew agent</span>
@@ -249,7 +251,7 @@ export function ProjectRow({
       <ProjectReview project={project} builderStatus={agentStatus} {...reviewProps} />
       <ProjectFinish project={project} onFinishModeChange={onFinishModeChange} />
       {secondTarget && project.finishMode === "pullRequest" && (
-        <ProjectSecondTarget project={project} {...secondTarget} />
+        <ProjectSecondTarget project={project} error={secondTargetError} {...secondTarget} />
       )}
       {required && <ProjectChecks project={project} {...required} />}
       <ProjectSharing project={project} onShareCardsChange={onShareCardsChange} />

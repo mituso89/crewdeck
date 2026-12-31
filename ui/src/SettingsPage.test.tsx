@@ -484,6 +484,37 @@ describe("project finish mode", () => {
     expect(invokeMock).toHaveBeenLastCalledWith("remove_second_target", { projectId: "p1" });
     expect(branch()?.value).toBe("");
   });
+
+  it("shows why a second target is refused next to its branch, and other refusals at the end of the project", async () => {
+    const branch = () => container.querySelector<HTMLInputElement>('input[aria-label="harbor second target branch"]')!;
+    const errors = () => [...container.querySelectorAll(".settings-error")];
+    const isBefore = (first: Element, second: Element) =>
+      (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const nextField = () => container.querySelector('input[aria-label="Label of the first pull request of harbor"]')!;
+    const save = () =>
+      act(async () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label="Save the second target of harbor"]')!.click(),
+      );
+    await choose("harbor finish mode", "pullRequest");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(branch(), "test/nope");
+      branch().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    refuse = true;
+    await save();
+    expect(errors().map((error) => error.textContent)).toEqual([refusal]);
+    expect(isBefore(branch(), errors()[0])).toBe(true);
+    expect(isBefore(errors()[0], nextField())).toBe(true);
+
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="harbor share cards"]')!.click());
+    expect(errors().map((error) => error.textContent)).toEqual([refusal]);
+    expect(isBefore(nextField(), errors()[0])).toBe(true);
+
+    refuse = false;
+    await save();
+    expect(errors()).toEqual([]);
+  });
 });
 
 describe("sharing cards", () => {

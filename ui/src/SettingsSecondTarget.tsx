@@ -37,10 +37,11 @@ function isSame(left: Draft, right: Draft): boolean {
 
 export function ProjectSecondTarget({
   project,
+  error,
   targets,
   onSave,
   onRemove,
-}: SecondTargetProps & { project: Project }) {
+}: SecondTargetProps & { project: Project; error: string | null }) {
   const saved = targets.find((target) => target.projectId === project.id) ?? null;
   const [draft, setDraft] = useState(() => draftOf(saved));
   const [busy, setBusy] = useState(false);
@@ -111,6 +112,7 @@ export function ProjectSecondTarget({
           Save
         </button>
       </div>
+      {error && <div className="settings-error">{error}</div>}
       {(saved || draft.branch.trim() !== "") && (
         <>
           <div className="second-target-first">
