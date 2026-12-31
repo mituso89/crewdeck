@@ -94,6 +94,28 @@ If there is a conflict to solve first, a note names the files.
 When both pull requests come from the task branch, newer work is in both as soon as crewdeck pushes it.
 The second card then says that this work is not ready for the tester's branch yet, and offers no `Merge` until the checks for that branch have passed.
 
+## When the code host refuses work that fits
+
+Git on your computer can find no conflict while the code host still refuses the second pull request:
+
+- The repository merges only a branch that stands on the newest commit of its target.
+  GitHub calls that branch out of date, and GitLab asks for a rebase.
+- The host reports a conflict that Git does not have, for example because it does not follow a merge rule in `.gitattributes`.
+
+When the host says so about the commit that is open now, crewdeck puts the task's own change on the newest commit of the tester's branch.
+It uses `crewdeck/second/<task-id>` for that, and the card says so.
+This happens by itself within about a minute, and also when you press `Check again` or ask the assistant to offer the work again.
+The new commit runs the required checks again before it is offered.
+The task branch stays as it is.
+So do not use the button on the code host that updates the branch: it would bring the tester's branch into your first pull request.
+
+A solution that a crewmate made by hand is kept and moves to the newest commit too.
+It is then a new commit, so it gets a new review, unless the project's care is `Quick`.
+When it needs that review, or no longer fits, press `Check again`; the assistant then goes on with the review or gets the steps for a new solution.
+
+crewdeck makes at most one new commit each time the tester's branch moves.
+When the open commit already stands on the newest one and the host still refuses it, crewdeck makes no new commit, and the card shows what the host says.
+
 ## When there is nothing to add for the tester
 
 Sometimes crewdeck has nothing to put into the tester's branch, although no tester confirmed this work:

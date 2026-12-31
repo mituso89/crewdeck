@@ -110,6 +110,13 @@ async fn opening_twice_or_after_a_lost_answer_keeps_one_pull_request_for_each_ta
         assert_eq!(first.url, PR_URL);
     }
     assert_eq!(fixture.gh_commands_named("create").len(), 2);
+    let opened = fixture.count(task.id, |kind| {
+        let TaskEventKind::OnSecondTarget { step } = kind else {
+            return false;
+        };
+        matches!(**step, TaskEventKind::PullRequestOpened { .. })
+    });
+    assert_eq!(opened, 1);
 }
 
 #[tokio::test]
@@ -603,4 +610,60 @@ async fn only_the_user_releases_work_that_no_tester_has_and_only_for_that_commit
     fixture.answer(without, WITHOUT_TESTER_OPTION).await;
     assert!(!is_held().await);
     assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn a_refusal_counts_only_for_the_open_commit_and_the_card_says_what_happens() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
+        .await
+        .unwrap();
+    let set = |field: &str, value: Value| {
+        let mut state = fixture.state();
+        state["prs"][1][field] = value;
+        fixture.write_state(&state);
+    };
+    let second = fixture.forge.on_second_target();
+    let refused = async || fixture.forge.refused_second_commit(task.id).await.unwrap();
+    let problem = async || match second.merge_card(task.id, None).await.unwrap() {
+        MergeCardOutcome::Waiting { problem, .. } => problem.unwrap_or_default(),
+        other => panic!("expected a card: {other:?}"),
+    };
+    assert_eq!(refused().await, None);
+
+    for (field, value, reason) in [
+        ("mergeStateStatus", "BEHIND", "only from the newest commit"),
+        ("mergeable", "CONFLICTING", "conflicts with"),
+    ] {
+        set(field, Value::from(value));
+        assert_eq!(refused().await, Some(head.clone()), "{value}");
+        let problem = problem().await;
+        assert!(problem.contains(reason), "{problem}");
+        assert!(problem.contains("crewdeck makes no new one"), "{problem}");
+        assert!(!problem.contains("up to date"), "{problem}");
+    }
+
+    let tree = format!("{head}^{{tree}}");
+    let tip = git(
+        &fixture.repo,
+        &argv!["commit-tree", "-p", "main", "-m", "others", tree],
+    );
+    let moved = format!("{tip}:refs/heads/{SECOND}");
+    git(&fixture.repo, &argv!["push", "-q", "origin", moved]);
+    let text = problem().await;
+    assert!(
+        text.contains("on a branch for test/integration only"),
+        "{text}"
+    );
+    assert!(text.contains("do not update the branch"), "{text}");
+
+    set("mergeStateStatus", Value::from("UNKNOWN"));
+    assert_eq!(refused().await, None, "the host has not decided");
+    set("mergeStateStatus", Value::from("BEHIND"));
+    set("pinnedHead", Value::from(true));
+    set("headRefOid", Value::from("d".repeat(40)));
+    assert_eq!(refused().await, None, "the host answers for another commit");
 }

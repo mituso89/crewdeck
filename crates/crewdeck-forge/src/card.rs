@@ -7,7 +7,7 @@ use crewdeck_types::{
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
 use crate::host::HostWords;
-use crate::pr::Problem;
+use crate::pr::{Problem, Refusal};
 use crate::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, FINISH_OPTION_ID, MERGE_OPTION_ID,
     PullRequest, PullRequestState, TaskState,
@@ -267,7 +267,10 @@ pub(crate) fn merge_problem(
     }
     let just_pushed = now_ms - record.pushed_at_ms < CHECKS_GRACE_MS;
     status
-        .problem()
+        .refusal()
+        .filter(|_| state.is_on_second_target)
+        .map(|refusal| refused_by_host(refusal, status, work.stands_on_target))
+        .or_else(|| status.problem())
         .map(|problem| Problem {
             need: problem
                 .need
@@ -290,6 +293,35 @@ pub(crate) fn merge_problem(
                 )
             })
         })
+}
+
+fn refused_by_host(
+    refusal: Refusal,
+    status: &PullRequest,
+    stands_on_target: Option<bool>,
+) -> Problem {
+    let HostWords { host, request, .. } = status.words;
+    let base = &status.base;
+    let (need, reason) = match refusal {
+        Refusal::Conflict => (
+            PullRequestNeed::Conflict,
+            format!("{host} says that this {request} conflicts with {base}."),
+        ),
+        Refusal::Behind => (
+            PullRequestNeed::Attention,
+            format!("{host} merges this {request} only from the newest commit of {base}."),
+        ),
+    };
+    let next = match stands_on_target {
+        Some(false) => format!(
+            " crewdeck puts the finished work of this task on that newest commit, on a branch for {base} only, and checks it again. The task branch stays as it is, so do not update the branch on {host}. If that work conflicts there or needs a review, press Check again, and the assistant goes on."
+        ),
+        Some(true) => format!(
+            " Its commit already stands on the newest commit of {base}, so crewdeck makes no new one. Look at the {request} on {host}."
+        ),
+        None => String::new(),
+    };
+    Problem::needs(need, format!("{reason}{next}"))
 }
 
 fn newer_work_problem(first: &FirstWork, status: &PullRequest, work: &TaskWork) -> Problem {

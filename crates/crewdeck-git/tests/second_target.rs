@@ -244,6 +244,7 @@ fn wanted<'a>(worktree: &TaskWorktree, head: &'a str) -> SecondTarget<'a> {
         head,
         delivered: None,
         on_own_branch: false,
+        refused: None,
         message: "Fix the login (DE-1)",
     }
 }
@@ -896,4 +897,98 @@ async fn forgetting_the_second_target_removes_only_its_own_refs() {
         git(&fixture.repo, &["for-each-ref", "refs/crewdeck/second"]),
         ""
     );
+}
+
+fn refused<'a>(wanted: &SecondTarget<'a>, commit: &'a str) -> SecondTarget<'a> {
+    SecondTarget {
+        refused: Some(commit),
+        ..*wanted
+    }
+}
+
+fn parents(repo: &Path, commit: &str) -> String {
+    git(repo, &["log", "-1", "--format=%P", commit])
+}
+
+#[tokio::test]
+async fn a_commit_that_the_host_refuses_moves_once_for_each_tip_of_the_second_target() {
+    let fixture = Fixture::new();
+    let tip = fixture.change_on(SECOND, "other.txt", "other\n");
+    let (worktree, head) = fixture.task(&with(&[("two", "TWO")])).await;
+    let wanted = wanted(&worktree, &head);
+    let elsewhere = refused(&wanted, &tip);
+    assert_eq!(fixture.ready(&elsewhere).await.head, head);
+
+    let moved = fixture.ready(&refused(&wanted, &head)).await;
+    assert_eq!(moved.made, SecondCommitMade::OwnChange);
+    assert_eq!(parents(&fixture.repo, &moved.head), tip);
+    assert_eq!(fixture.text_at(&moved.head), with(&[("two", "TWO")]));
+    assert_eq!(git(&worktree.path, &["rev-parse", "HEAD"]), head);
+    let opened = SecondTarget {
+        on_own_branch: true,
+        ..wanted
+    };
+    for again in [
+        refused(&wanted, &head),
+        opened,
+        refused(&opened, &moved.head),
+    ] {
+        assert_eq!(fixture.ready(&again).await.head, moved.head);
+    }
+
+    let tip = fixture.change_on(SECOND, "more.txt", "more\n");
+    assert_eq!(fixture.ready(&opened).await.head, moved.head);
+    let next = fixture.ready(&refused(&opened, &moved.head)).await;
+    assert_eq!(parents(&fixture.repo, &next.head), tip);
+    assert_eq!(fixture.ready(&opened).await.head, next.head);
+    for own in [&moved.head, &next.head] {
+        let is_own = fixture.git.is_own_change_for_second(worktree.task_id, own);
+        assert!(is_own.await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_conflict_that_only_the_host_sees_is_joined_on_the_tip() {
+    let fixture = Fixture::new();
+    fixture.change_on(SECOND, ".gitattributes", "shared.txt merge=union\n");
+    let tip = fixture.change_on(SECOND, "shared.txt", &format!("{LINES}test\n"));
+    let (worktree, head) = fixture.task(&format!("{LINES}task\n")).await;
+    let wanted = wanted(&worktree, &head);
+    assert_eq!(fixture.ready(&wanted).await.head, head);
+
+    let moved = fixture.ready(&refused(&wanted, &head)).await;
+
+    assert_eq!(parents(&fixture.repo, &moved.head), tip);
+    assert_eq!(fixture.text_at(&moved.head), format!("{LINES}test\ntask\n"));
+}
+
+#[tokio::test]
+async fn a_solution_made_by_hand_moves_to_the_tip_while_it_fits() {
+    let fixture = Fixture::new();
+    fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two in test")]));
+    let (worktree, head) = fixture.task(&with(&[("two", "TWO")])).await;
+    let wanted = wanted(&worktree, &head);
+    let fix = fixture.conflict(&wanted).await;
+    let text = with(&[("two", "TWO in test")]);
+    let mut open = fixture.solve(&worktree, &fix, &text);
+
+    for file in ["one.txt", "other.txt"] {
+        let tip = fixture.change_on(SECOND, file, "other\n");
+        assert_eq!(fixture.ready(&wanted).await.head, open);
+        let moved = fixture.ready(&refused(&wanted, &open)).await;
+        assert_ne!(moved.head, open);
+        assert_eq!(moved.made, SecondCommitMade::ByCrewmate);
+        assert_eq!(parents(&fixture.repo, &moved.head), tip);
+        assert_eq!(fixture.text_at(&moved.head), text);
+        let is_own = fixture
+            .git
+            .is_own_change_for_second(worktree.task_id, &moved.head);
+        assert!(!is_own.await.unwrap(), "it needs a review of its own");
+        open = moved.head;
+    }
+
+    let tip = fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two again")]));
+    let fix = fixture.conflict(&refused(&wanted, &open)).await;
+    assert_eq!(fix.target, tip);
+    assert_eq!(fix.files, ["shared.txt"]);
 }

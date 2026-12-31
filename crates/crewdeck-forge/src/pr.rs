@@ -62,6 +62,12 @@ pub enum MergeAnswer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Conflict,
+    Behind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReviewDecision {
     Settled,
     Required,
@@ -76,6 +82,22 @@ impl PullRequest {
 
     pub(crate) fn is_undecided(&self) -> bool {
         self.state == PullRequestState::Open && self.readiness.answer == MergeAnswer::Undecided
+    }
+
+    pub(crate) fn refusal(&self) -> Option<Refusal> {
+        let ready = &self.readiness;
+        if self.state != PullRequestState::Open
+            || ready.draft
+            || ready.merges_by_itself
+            || ready.needs_queue
+            || ready.answer == MergeAnswer::Undecided
+        {
+            None
+        } else if ready.conflicts {
+            Some(Refusal::Conflict)
+        } else {
+            (ready.answer == MergeAnswer::Behind).then_some(Refusal::Behind)
+        }
     }
 
     pub(crate) fn failed_merge(&self) -> Option<String> {

@@ -669,6 +669,7 @@ impl Forge {
                 }
             }
         }
+        work.stands_on_target = self.stands_on_target(state, &record, status).await;
         if let Some(problem) = card::merge_problem(state, &record, status, &work, self.now_ms()) {
             return Ok(Some(format!("Nothing was merged. {}", problem.text)));
         }
@@ -976,6 +977,7 @@ impl Forge {
                 Ok(checks) => work.checks = checks,
                 Err(error) => return (Err(error), work),
             }
+            work.stands_on_target = self.stands_on_target(state, record, status).await;
         }
         (standing, work)
     }
@@ -1032,6 +1034,7 @@ impl Forge {
                         blocked: Some(error.to_string()),
                         untested: None,
                         checks: RequiredChecks::default(),
+                        stands_on_target: None,
                     };
                 }
             },
@@ -1046,6 +1049,7 @@ impl Forge {
             head,
             blocked,
             checks: RequiredChecks::default(),
+            stands_on_target: None,
         }
     }
 

@@ -1498,3 +1498,201 @@ async fn a_first_pull_request_that_was_merged_by_hand_ends_the_task_while_the_te
     assert!(running.open().is_empty(), "{:?}", running.open());
     running.stop().await;
 }
+
+fn opened_events(running: &Running) -> usize {
+    let opened = |kind: &TaskEventKind| {
+        let TaskEventKind::OnSecondTarget { step } = kind else {
+            return false;
+        };
+        matches!(**step, TaskEventKind::PullRequestOpened { .. })
+    };
+    events(&running.fixture, running.task.id)
+        .iter()
+        .filter(|event| opened(&event.kind))
+        .count()
+}
+
+impl Running {
+    fn second_head(&self) -> String {
+        let mut requests = self.requests().into_iter().rev();
+        let second = requests.find(|request| request.target != "main");
+        second.expect("a second pull request").head
+    }
+
+    fn stands_on(&self, tip: &str) -> bool {
+        let head = self.second_head();
+        git_output(&self.repo(), &["log", "-1", "--format=%P", &head]) == tip
+    }
+}
+
+#[tokio::test]
+async fn the_clock_moves_work_that_is_behind_once_for_each_tip() {
+    let (mut fixture, gh) = fixture_with(1, &[], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let other = other_computer(&fixture);
+    let tip = commit_on(&other, SECOND, "notes.txt", "integration\n");
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    let head = running.pr(0)["headRefOid"].clone();
+    let task_branch = Git::branch_name(running.task.id);
+    let on_origin = || {
+        git_output(
+            &running.repo(),
+            &["ls-remote", "origin", &format!("refs/heads/{task_branch}")],
+        )
+    };
+    let before = on_origin();
+
+    running.set_pr(1, "mergeStateStatus", json!("BEHIND"));
+    let moved = || {
+        running
+            .open()
+            .iter()
+            .any(|card| card.body_html.contains(THIRD_URL))
+    };
+    wait_until(moved, "the pull request on the tip").await;
+    assert!(running.stands_on(&tip), "{}", running.pr(2));
+    assert_eq!(running.pr(1)["state"], "CLOSED");
+    assert_eq!(on_origin(), before, "the task branch stays as it is");
+    assert_eq!(running.pr(0)["headRefOid"], head);
+
+    running.set_pr(2, "mergeStateStatus", json!("BEHIND"));
+    let stuck = || {
+        let open = running.open();
+        open.iter()
+            .any(|card| card.body_html.contains("crewdeck makes no new one"))
+    };
+    wait_until(stuck, "the reason of the host").await;
+    let (requests, opened) = (running.requests(), opened_events(&running));
+    let shown = cards(&running.fixture, running.task.id).len();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(running.requests(), requests);
+    assert_eq!(opened_events(&running), opened);
+    assert_eq!(cards(&running.fixture, running.task.id).len(), shown);
+
+    let tip = commit_on(&other, SECOND, "notes.txt", "more\n");
+    wait_until(|| running.stands_on(&tip), "the commit on the new tip").await;
+    running.set_pr(2, "mergeStateStatus", json!("CLEAN"));
+    let card = running.card(INTO_SECOND).await;
+    assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
+    assert_eq!(running.gh.commands("create"), 3);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_clock_joins_a_conflict_that_only_the_host_sees() {
+    let (mut fixture, gh) = fixture_with(1, &[], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let other = other_computer(&fixture);
+    commit_on(&other, SECOND, ".gitattributes", "hello.txt merge=union\n");
+    let tip = commit_on(&other, SECOND, "hello.txt", "integration\n");
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    assert_eq!(running.pr(1)["headRefOid"], running.pr(0)["headRefOid"]);
+
+    running.set_pr(1, "mergeable", json!("CONFLICTING"));
+    let moved = || {
+        running
+            .open()
+            .iter()
+            .any(|card| card.body_html.contains(THIRD_URL))
+    };
+    wait_until(moved, "the pull request on the tip").await;
+
+    assert!(running.stands_on(&tip), "{}", running.pr(2));
+    let head = running.second_head();
+    let text = git_output(&running.repo(), &["show", &format!("{head}:hello.txt")]);
+    assert!(
+        text.contains("integration") && text.contains("hello"),
+        "{text}"
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn settling_and_checking_again_move_work_that_is_behind_too() {
+    for by_settling in [true, false] {
+        let running = Running::start(fixture_with(6, &[], &[]).await).await;
+        let offered = running.card(INTO_SECOND).await;
+        let other = other_computer(&running.fixture);
+        let tip = commit_on(&other, SECOND, "notes.txt", "integration\n");
+        running.set_pr(1, "mergeStateStatus", json!("BEHIND"));
+        if by_settling {
+            running.fixture.post_user("offer it again").await;
+        } else {
+            answer(&running.fixture, &offered, "merge").await;
+            let held = || {
+                let mut open = running.open().into_iter();
+                open.find(|card| option_ids(card).contains(&CHECK_AGAIN_OPTION))
+            };
+            wait_until(|| held().is_some(), "the refused merge").await;
+            let held = held().expect("card");
+            answer(&running.fixture, &held, CHECK_AGAIN_OPTION).await;
+        }
+        let moved = || {
+            running
+                .open()
+                .iter()
+                .any(|card| card.body_html.contains(THIRD_URL))
+        };
+        wait_until(moved, "the pull request on the tip").await;
+        assert!(running.stands_on(&tip), "{}", running.pr(2));
+        assert_eq!(running.gh.commands("merge"), 0);
+        running.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_solution_made_by_hand_is_reviewed_again_on_the_new_tip() {
+    let (fixture, gh) = reviewed_fixture().await;
+    let other = other_computer(&fixture);
+    commit_on(&other, SECOND, "hello.txt", "integration\n");
+    let running = Running::start((fixture, gh)).await;
+    let fix = Steps::read(&running.settle_result("git cherry-pick").await);
+    let solved = solve(&running.worktree(), &fix, "integration\nhello\n");
+    running.fixture.post_user("the conflict is solved").await;
+    running.card(INTO_SECOND).await;
+
+    let tip = commit_on(&other, SECOND, "notes.txt", "integration\n");
+    running.set_pr(1, "mergeStateStatus", json!("BEHIND"));
+    running.fixture.post_user("offer it again").await;
+    wait_until(|| running.stands_on(&tip), "the solution on the tip").await;
+
+    let moved = running.second_head();
+    assert_ne!(moved, solved);
+    assert_eq!(running.reviewed_heads().last(), Some(&moved));
+    let text = git_output(&running.repo(), &["show", &format!("{moved}:hello.txt")]);
+    assert_eq!(text, "integration\nhello");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn work_that_moves_to_a_new_tip_passes_its_own_checks_first() {
+    let later = [settle_turn(), settle_turn(), settle_turn()];
+    let (mut fixture, gh) = fixture_with(3, &later, &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let other = other_computer(&fixture);
+    let tip = commit_on(&other, SECOND, "notes.txt", "integration\n");
+    add_check(&fixture, "git --version").await;
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    let open = running.second_head();
+    let checked = || {
+        let started = events(&running.fixture, running.task.id);
+        let started = started.into_iter().filter_map(|event| match event.kind {
+            TaskEventKind::ChecksStarted { base, head, .. } if base == SECOND => Some(head),
+            _ => None,
+        });
+        started.collect::<Vec<_>>()
+    };
+    assert_eq!(checked(), std::slice::from_ref(&open));
+
+    running.set_pr(1, "mergeStateStatus", json!("BEHIND"));
+    wait_until(|| running.second_head() != open, "the commit on the tip").await;
+
+    assert!(running.stands_on(&tip), "{}", running.pr(2));
+    assert_eq!(checked(), [open, running.second_head()]);
+    let card = running.card(INTO_SECOND).await;
+    assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
+    running.stop().await;
+}

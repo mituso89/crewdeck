@@ -20,6 +20,7 @@ pub struct SecondTarget<'a> {
     pub head: &'a str,
     pub delivered: Option<Delivered<'a>>,
     pub on_own_branch: bool,
+    pub refused: Option<&'a str>,
     pub message: &'a str,
 }
 
@@ -111,6 +112,7 @@ impl Git {
         let prepared_ref = prepared_ref(wanted, &own.after);
         if let Some(prepared) = self.commit_of(&prepared_ref).await?
             && self.still_fits(wanted, &prepared, &target).await?
+            && !self.must_move(wanted, &prepared, &target).await?
         {
             let made = if prepared == wanted.head {
                 SecondCommitMade::TaskBranch
@@ -122,6 +124,7 @@ impl Git {
         if wanted.delivered.is_none()
             && !wanted.on_own_branch
             && self.fits(&target, wanted.head).await?
+            && !self.must_move(wanted, wanted.head, &target).await?
         {
             self.point(&prepared_ref, wanted.head).await?;
             return Ok(ready(wanted.head.to_owned(), SecondCommitMade::TaskBranch));
@@ -146,6 +149,8 @@ impl Git {
         };
         let commit = self
             .own_commit(wanted, &tree, &target, &[&target, wanted.head])
+            .await?;
+        self.point(&own_ref(wanted.task_id, &commit), &commit)
             .await?;
         self.point(&prepared_ref, &commit).await?;
         Ok(ready(commit, SecondCommitMade::OwnChange))
@@ -184,15 +189,12 @@ impl Git {
     }
 
     pub async fn is_own_change_for_second(&self, task_id: TaskId, commit: &str) -> Result<bool> {
-        for reference in self
-            .refs_under(&format!("{PREPARED_PREFIX}{task_id}/for/"))
-            .await?
-        {
-            if self.commit_of(&reference).await?.as_deref() == Some(commit) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.ref_exists(&own_ref(task_id, commit)).await
+    }
+
+    pub async fn stands_on_target(&self, target: &str, commit: &str) -> Result<bool> {
+        let target = self.target_from_origin(target).await?;
+        self.is_ancestor(&self.repo, &target, commit).await
     }
 
     pub async fn forget_second_target(&self, task_id: TaskId) -> Result<()> {
@@ -380,10 +382,45 @@ impl Git {
                 && self.adds_only_own_commits(&asked, &solved).await?
                 && self.fits(target, &solved).await?
             {
+                if self.must_move(wanted, &solved, target).await? {
+                    let reference = format!("{prefix}{}", short(target));
+                    return self
+                        .move_solution(wanted, &solved, target, &reference)
+                        .await;
+                }
                 return Ok(Some(solved));
             }
         }
         Ok(None)
+    }
+
+    async fn move_solution(
+        &self,
+        wanted: &SecondTarget<'_>,
+        solved: &str,
+        target: &str,
+        reference: &str,
+    ) -> Result<Option<String>> {
+        let Ok(tree) = self.merge_from(None, target, solved).await? else {
+            return Ok(None);
+        };
+        let newer = self.commit_date(solved).await? + 1;
+        let date = newer.max(self.commit_date(target).await?);
+        let author = self.merge_author().await?;
+        let moved = self
+            .join_commit(&author, date, &tree, &[target], wanted.message)
+            .await?;
+        self.point(reference, &moved).await?;
+        Ok(Some(moved))
+    }
+
+    async fn must_move(
+        &self,
+        wanted: &SecondTarget<'_>,
+        commit: &str,
+        target: &str,
+    ) -> Result<bool> {
+        Ok(wanted.refused == Some(commit) && !self.is_ancestor(&self.repo, target, commit).await?)
     }
 
     async fn adds_only_own_commits(&self, target: &str, solved: &str) -> Result<bool> {
@@ -522,6 +559,10 @@ fn short(commit: &str) -> &str {
 fn prepared_ref(wanted: &SecondTarget<'_>, after: &str) -> String {
     let SecondTarget { task_id, head, .. } = wanted;
     format!("{PREPARED_PREFIX}{task_id}/for/{head}/{after}")
+}
+
+fn own_ref(task_id: TaskId, commit: &str) -> String {
+    format!("{PREPARED_PREFIX}{task_id}/own/{commit}")
 }
 
 fn sent_ref(task_id: TaskId, commit: &str) -> String {

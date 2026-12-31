@@ -10,10 +10,9 @@ use crewdeck_git::{
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding, CommitIntoTarget,
-    DecisionOption, OPEN_FOR_TESTER_OPTION, ProjectId, PullRequestNeed, SecondTarget,
-    TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION, TaskEvent, TaskEventKind, TaskId,
-    TaskPullRequest, TaskPullRequestState, UntestedCard, WITHOUT_TESTER_OPTION,
-    second_target_events, untested_cards,
+    DecisionOption, OPEN_FOR_TESTER_OPTION, ProjectId, SecondTarget, TESTER_CONFIRMED_OPTION,
+    TESTER_PROBLEM_OPTION, TaskEvent, TaskEventKind, TaskId, TaskPullRequest, TaskPullRequestState,
+    UntestedCard, WITHOUT_TESTER_OPTION, second_target_events, untested_cards,
 };
 
 use super::{
@@ -128,7 +127,16 @@ impl Second {
         )
     }
 
-    fn wanted<'a>(&'a self, message: &'a str) -> crewdeck_git::SecondTarget<'a> {
+    fn already_open(&self, commit: &SecondCommit) -> bool {
+        self.open_request()
+            .is_some_and(|request| request.head == commit.head)
+    }
+
+    fn wanted<'a>(
+        &'a self,
+        message: &'a str,
+        refused: Option<&'a str>,
+    ) -> crewdeck_git::SecondTarget<'a> {
         let task_id = self.state.task.id;
         let own_branch = Git::second_branch_name(task_id);
         crewdeck_git::SecondTarget {
@@ -146,6 +154,7 @@ impl Second {
                 .requests
                 .iter()
                 .any(|request| request.branch == own_branch),
+            refused,
             message,
         }
     }
@@ -279,7 +288,7 @@ where
         &self,
         forge: &Forge,
         task_id: TaskId,
-        may_ask_again: bool,
+        is_settling: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         self.follow_second(forge, task_id).await?;
         let Some(second) = self.second(task_id).await? else {
@@ -291,17 +300,30 @@ where
         if second.choice_without_test() == Some(WITHOUT_TESTER_OPTION) {
             return Ok(None);
         }
+        let refused = match second.open_request() {
+            Some(_) => forge
+                .refused_second_commit(task_id)
+                .await
+                .map_err(|error| map_forge_error(&error))?,
+            None => None,
+        };
         let message = second.message();
-        let wanted = second.wanted(&message);
+        let wanted = second.wanted(&message, refused.as_deref());
         let work = second
             .git
             .second_work(&wanted)
             .await
             .map_err(|error| map_git_error(&error))?;
+        if !is_settling
+            && let SecondWork::Ready(commit) | SecondWork::NothingToAdd(commit) = &work
+            && second.already_open(commit)
+        {
+            return Ok(None);
+        }
         let opens_anyway = matches!(work, SecondWork::NothingToAdd(_))
             && second.choice_without_test() == Some(OPEN_FOR_TESTER_OPTION);
         let commit = match work {
-            SecondWork::NothingNew => return self.nothing_new(&second, may_ask_again).await,
+            SecondWork::NothingNew => return self.nothing_new(&second, is_settling).await,
             SecondWork::NothingToAdd(commit) if !second.goes_on_with(&commit) => {
                 return self.ask_untested(&second, &commit, None).await.map(Some);
             }
@@ -364,7 +386,7 @@ where
     async fn nothing_new(
         &self,
         second: &Second,
-        may_ask_again: bool,
+        is_settling: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         self.withdraw_untested_cards(&second.state).await?;
         let open = second
@@ -382,7 +404,7 @@ where
             )));
         }
         let delivered = second.delivered().ok_or_else(ended_just_now)?;
-        self.with_tester(second, delivered, may_ask_again).await
+        self.with_tester(second, delivered, is_settling).await
     }
 
     async fn withdraw_older_cards(&self, second: &Second) -> Result<(), AssistantToolError> {
@@ -531,13 +553,13 @@ where
         &self,
         second: &Second,
         delivered: &TaskPullRequest,
-        may_ask_again: bool,
+        is_settling: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         let shown = tester_card(delivered, &second.state.cards);
         let answer = shown.and_then(decision_answer);
         match answer {
             Some(TESTER_CONFIRMED_OPTION) => return Ok(None),
-            Some(_) if !may_ask_again => {
+            Some(_) if !is_settling => {
                 return Err(AssistantToolError::Refused(format!(
                     "the tester found a problem in the work that is merged into `{}`, and the task has no newer change yet. {TESTER_PROBLEM_GUIDANCE}",
                     second.target(),
@@ -810,15 +832,21 @@ where
         }
         let on_second = forge.on_second_target();
         let mut shown = refresh_card(&on_second, task_id).await?;
-        if !matches!(shown, Some(MergeCardOutcome::Waiting { .. })) {
+        let Some(MergeCardOutcome::Waiting { problem, .. }) = &shown else {
             self.follow_second(forge, task_id).await?;
             return Ok(SecondRefresh::of(shown.as_ref()));
-        }
-        if self.check_second_commit(task_id, false).await? {
+        };
+        let refused = match problem {
+            Some(_) => forge
+                .refused_second_commit(task_id)
+                .await
+                .map_err(|error| map_forge_error(&error))?,
+            None => None,
+        };
+        if refused.is_none() && self.check_second_commit(task_id, false).await? {
             shown = refresh_card(&on_second, task_id).await?;
         }
-        let in_conflict = self.second_card_need(task_id).await? == Some(PullRequestNeed::Conflict);
-        if (in_conflict || again)
+        if (refused.is_some() || again)
             && let Some(second) = self.second(task_id).await?
         {
             if let Some(reason) = second.unfinished_work() {
@@ -829,8 +857,9 @@ where
                 .is_some_and(|request| request.task_head != second.inspection.head);
             if !again {
                 on_heap(|| self.offer_second(forge, task_id, false)).await?;
-            } else if in_conflict || has_newer_work {
-                let looked = on_heap(|| self.check_newest_work(&second)).await?;
+            } else if refused.is_some() || has_newer_work {
+                let looked =
+                    on_heap(|| self.check_newest_work(&second, refused.as_deref())).await?;
                 refresh_card(&on_second, task_id).await?;
                 return Ok(looked);
             }
@@ -841,11 +870,12 @@ where
     async fn check_newest_work(
         &self,
         second: &Second,
+        refused: Option<&str>,
     ) -> Result<SecondRefresh, AssistantToolError> {
         let message = second.message();
         let work = second
             .git
-            .second_work(&second.wanted(&message))
+            .second_work(&second.wanted(&message, refused))
             .await
             .map_err(|error| map_git_error(&error))?;
         let commit = match work {
@@ -863,6 +893,9 @@ where
             }
             SecondWork::Ready(commit) | SecondWork::NothingToAdd(commit) => commit,
         };
+        if second.already_open(&commit) {
+            return Ok(SecondRefresh::Shown);
+        }
         let checks = self
             .look_at_second_checks(second, second.change(&commit), true)
             .await?;
@@ -919,21 +952,6 @@ where
             .await
             .map_err(map_store_error)?;
         Ok(true)
-    }
-
-    async fn second_card_need(
-        &self,
-        task_id: TaskId,
-    ) -> Result<Option<PullRequestNeed>, AssistantToolError> {
-        let state = self.local().state(task_id).await?;
-        Ok(second_target_events(&state.events)
-            .into_iter()
-            .rev()
-            .find_map(|event| match event.kind {
-                TaskEventKind::PullRequestMergeCardPosted { need, .. } => Some(need),
-                _ => None,
-            })
-            .flatten())
     }
 
     pub(crate) async fn second_checks_ended(

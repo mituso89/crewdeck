@@ -1,12 +1,14 @@
 use crewdeck_git::{Delivered, Git, SecondCommit, SecondCommitMade};
 use crewdeck_store::OpenedPullRequest;
 use crewdeck_types::{
-    TESTER_CONFIRMED_OPTION, TaskId, TaskPullRequestState, WITHOUT_TESTER_OPTION, untested_cards,
+    TESTER_CONFIRMED_OPTION, TaskId, TaskPullRequestState, WITHOUT_TESTER_OPTION,
+    second_target_events, untested_cards,
 };
 
 use crate::{
-    Error, Forge, PullRequest, PullRequestState, READ_ATTEMPTS, Result, TaskState, card,
-    ensure_task_is_here, host::NewPullRequest, host::TemplatePlace, lock_departure, text,
+    Error, Forge, PullRequest, PullRequestRecord, PullRequestState, READ_ATTEMPTS, Result,
+    TaskState, card, ensure_task_is_here, host::NewPullRequest, host::TemplatePlace,
+    lock_departure, text,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,6 +93,23 @@ impl Forge {
         {
             host.close(dir, &replaced).await?;
         }
+        let latest = card::latest_pull_request(&second_target_events(&state.events));
+        let is_recorded = latest.is_some_and(|latest| latest.url == status.url)
+            && self
+                .read_store(move |reader| reader.task_pull_requests(task_id))
+                .await?
+                .iter()
+                .any(|request| {
+                    request.state == TaskPullRequestState::Open
+                        && request.url.as_ref() == Some(&status.url)
+                        && request.target == target
+                        && request.branch == branch
+                        && request.head == commit.head
+                        && request.task_head == task_head
+                });
+        if is_recorded {
+            return Ok(status);
+        }
         self.on_second_target()
             .writer()
             .record_task_pull_request_opened(
@@ -107,6 +126,40 @@ impl Forge {
             )
             .await?;
         Ok(status)
+    }
+
+    pub async fn refused_second_commit(&self, task_id: TaskId) -> Result<Option<String>> {
+        let state = self.on_second_target().state(task_id).await?;
+        let Some(record) = &state.record else {
+            return Ok(None);
+        };
+        let status = self
+            .host_of(&record.url)
+            .read(self.git(&state.project).repo(), &record.url)
+            .await?;
+        Ok((status.head == record.head && status.refusal().is_some()).then_some(status.head))
+    }
+
+    pub(crate) async fn stands_on_target(
+        &self,
+        state: &TaskState,
+        record: &PullRequestRecord,
+        status: &PullRequest,
+    ) -> Option<bool> {
+        if !self.on_second_target || status.head != record.head || status.refusal().is_none() {
+            return None;
+        }
+        match self
+            .git(&state.project)
+            .stands_on_target(&status.base, &status.head)
+            .await
+        {
+            Ok(stands) => Some(stands),
+            Err(error) => {
+                tracing::warn!(%error, task_id = %state.task.id, "the newest commit of the second target could not be read");
+                None
+            }
+        }
     }
 
     pub async fn mark_first_pr_ready(&self, task_id: TaskId) -> Result<PullRequest> {
@@ -216,6 +269,7 @@ impl Forge {
                     tester_confirmed: true,
                 }),
                 on_own_branch: true,
+                refused: None,
                 message: &state.task.title,
             })
             .await

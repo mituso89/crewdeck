@@ -517,6 +517,7 @@ async fn a_commit_that_crewdeck_made_for_the_second_target_shows_the_review_of_t
             head: &task_head,
             delivered: None,
             on_own_branch: true,
+            refused: None,
             message: "Fix it",
         })
         .await
