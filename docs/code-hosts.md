@@ -100,6 +100,7 @@ The two other methods want every branch to be up to date, so there each merge re
 - An `origin` remote on Azure DevOps, over HTTPS or SSH, as Azure DevOps shows it under `Clone`.
 - Git that can already push to it. crewdeck pushes with your own Git sign-in, not with the access token.
 - A personal access token for this one organization with the scope `Code: Read & write`, for an account that may complete pull requests in the project.
+  For [tickets](tickets.md) it also needs `Work Items: Read & write`.
   In Azure DevOps, make it under `User settings` > `Personal access tokens`, give it an end date, and replace it here before that day.
 
 ### Connect an organization

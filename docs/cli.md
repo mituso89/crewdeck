@@ -211,6 +211,21 @@ also opens a pull request to <branch>; the first one is <a draft|ready>, label <
 The project is `--project` or the current directory, and it must already be registered.
 `show` reads the database directly; the others require a running [core](#process-model).
 
+### `tickets`
+
+```sh
+crewdeck-cli --data-dir ./data tickets --project ~/src/example set dev.azure.com/example/Shop --comments
+crewdeck-cli --data-dir ./data tickets --project ~/src/example show
+crewdeck-cli --data-dir ./data tickets --project ~/src/example show --json
+crewdeck-cli --data-dir ./data tickets --project ~/src/example remove
+```
+
+`tickets` manages the setting described in [Azure DevOps tickets](tickets.md).
+Add the organization with `code-host add` first.
+With `--comments`, a comment on a task's own ticket goes without a card; without it, every comment asks.
+`set` replaces the whole setting, so leave out `--comments` to turn that off again.
+`set` and `remove` need the running core, and `set` asks Azure DevOps once whether the saved token can read the project's work items.
+
 ### `reviewer-model <MODEL|auto>`
 
 ```sh
