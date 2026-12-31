@@ -213,7 +213,7 @@ impl Forge {
                 delivered: delivered.map(|request| Delivered {
                     task_head: &request.task_head,
                     commit: &request.head,
-                    tester_answered: true,
+                    tester_confirmed: true,
                 }),
                 on_own_branch: true,
                 message: &state.task.title,

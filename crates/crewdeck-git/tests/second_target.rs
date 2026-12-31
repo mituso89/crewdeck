@@ -232,7 +232,7 @@ fn taken(commit: &str) -> Delivered<'_> {
     Delivered {
         task_head: commit,
         commit,
-        tester_answered: true,
+        tester_confirmed: true,
     }
 }
 
@@ -531,7 +531,7 @@ async fn delivered_work_is_still_seen_by_a_git_that_cannot_pick_a_winner() {
     fixture.change_on(SECOND, "shared.txt", &later);
     let unanswered = SecondTarget {
         delivered: Some(Delivered {
-            tester_answered: false,
+            tester_confirmed: false,
             ..taken(&delivered)
         }),
         ..wanted(&worktree, &delivered)
@@ -649,7 +649,7 @@ async fn a_solution_that_differs_outside_the_conflict_counts_as_delivered_until_
             delivered: Some(Delivered {
                 task_head: &delivered,
                 commit: &solved,
-                tester_answered: false,
+                tester_confirmed: false,
             }),
             ..wanted(&worktree, &delivered)
         };
@@ -705,7 +705,7 @@ async fn work_that_left_the_second_target_is_prepared_again_as_a_whole() {
             }
             let unanswered = SecondTarget {
                 delivered: Some(Delivered {
-                    tester_answered: false,
+                    tester_confirmed: false,
                     ..taken(&delivered)
                 }),
                 ..wanted(&worktree, &delivered)

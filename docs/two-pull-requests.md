@@ -50,11 +50,12 @@ A task that already has its first pull request gets the second one the next time
      When the report was wrong, or you pressed the button by mistake, tell the assistant that no code change is needed.
      The task then shows `With the tester` again with a new card, which says that the tester reported a problem and no code changed since then.
      The newest answer counts, so `Tester confirmed` on that card goes on with the first pull request.
+     When the work is no longer in the tester's branch, crewdeck opens a new pull request with the whole change instead of showing that card.
 6. After you merge the first pull request, the task is done.
 
 If someone merges the second pull request on the code host, crewdeck sees that within about a minute and shows the tester's card.
 If someone closes it there, a note says so; tell the assistant to offer the work again, and crewdeck opens a new one.
-If the tester's branch is reset or the merge is reverted before the tester answered, tell the assistant to offer the work again, and crewdeck opens a new pull request with the whole change.
+If the tester's branch is reset or the merge is reverted before the tester confirmed the work, also after a reported problem, tell the assistant to offer the work again, and crewdeck opens a new pull request with the whole change.
 After `Tester confirmed`, a reset of that branch changes nothing.
 When the first target moves and the work still fits without a conflict, the confirmation still counts.
 After any conflict with the first target, it does not: the solution is made by hand on the task branch, so it goes through the review and to the tester again, also when it is correct.

@@ -139,9 +139,8 @@ impl Second {
             delivered: self.delivered().map(|request| Delivered {
                 task_head: &request.task_head,
                 commit: &request.head,
-                tester_answered: tester_card(request, &self.state.cards)
-                    .and_then(decision_answer)
-                    .is_some(),
+                tester_confirmed: tester_card(request, &self.state.cards).and_then(decision_answer)
+                    == Some(TESTER_CONFIRMED_OPTION),
             }),
             on_own_branch: self
                 .requests

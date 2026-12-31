@@ -984,6 +984,39 @@ async fn work_that_left_the_second_target_before_the_test_is_offered_again() {
 }
 
 #[tokio::test]
+async fn work_that_left_the_second_target_is_offered_again_after_a_reported_problem() {
+    let later = [immediate_turn(), settle_turn()];
+    let running = Running::start(fixture_with(1, &later, &[]).await).await;
+    let before = git_output(&running.repo(), &["rev-parse", "main"]);
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    let reported = running.card(WITH_TESTER).await;
+
+    let reset = format!("{before}:refs/heads/{SECOND}");
+    run_git(
+        &running.repo(),
+        &["push", "-q", "--force", "origin", &reset],
+    );
+    report_a_problem(&running, "the fix is not there").await;
+    running.fixture.post_user("the code is right").await;
+    wait_until(|| !running.open().is_empty(), "the next card").await;
+
+    let open = running.open();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].title, INTO_SECOND);
+    assert!(
+        open[0].body_html.contains(THIRD_URL),
+        "{}",
+        open[0].body_html
+    );
+    answer(&running.fixture, &open[0], "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    assert_ne!(tester.id, reported.id);
+    assert!(tester.body_html.contains(THIRD_URL), "{}", tester.body_html);
+    running.stop().await;
+}
+
+#[tokio::test]
 async fn a_conflict_with_the_first_target_after_the_test_takes_the_confirmation_away() {
     let running = Running::start(fixture_with(6, &[], &[]).await).await;
     let card = running.card(INTO_SECOND).await;

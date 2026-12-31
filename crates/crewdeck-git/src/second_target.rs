@@ -27,7 +27,7 @@ pub struct SecondTarget<'a> {
 pub struct Delivered<'a> {
     pub task_head: &'a str,
     pub commit: &'a str,
-    pub tester_answered: bool,
+    pub tester_confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +245,7 @@ impl Git {
             Ok(tree) => *tree == self.tree_id(wanted.head).await?,
             Err(_) => false,
         };
-        if same && (delivered.tester_answered || !is_gone) {
+        if same && (delivered.tester_confirmed || !is_gone) {
             return Ok(None);
         }
         if is_gone {
