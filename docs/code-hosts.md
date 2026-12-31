@@ -252,6 +252,7 @@ A new kind needs a `CodeHostKind`, its `HostWords` with a rule in `HostWords::of
 
 `tests/gitlab.rs` and `tests/azure.rs` run the GitLab and the Azure DevOps part against a scripted server on this computer.
 The Azure DevOps part reaches that server only with the `scripted-azure` feature of `crewdeck-forge`, which only tests turn on.
+With that feature every Azure DevOps address leads to this computer, so no test can reach the real host.
 `src/host/tests.rs` runs the shared rules with a second, scripted host.
 
 These parts are still written for GitHub only:
