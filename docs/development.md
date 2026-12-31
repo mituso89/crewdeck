@@ -209,8 +209,9 @@ node --test scripts/*.test.mjs
 The JSON Schema in `contract/crewdeck.schema.json` is the published contract between Rust and the UI.
 It also holds `HookMessage`, the format of the [hook messages](hooks.md) for other systems.
 It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it, and `CoreReply`, the answer to one.
-`Core::answer` in `crewdeck-core` is the one place that carries out these requests: the app's window calls it through the `request` command, and `crewdeck-cli` and other computers reach it through the door, the loopback server that `Door` opens.
-To add a request, add it to `CoreCommand`, answer it in `Core::answer`, and say in `Look::after` whether it changes something and what a repeat shows.
+`Core::act` in `crewdeck-core` is the one place that carries out these requests.
+The app's window reaches it through the `request` command and `Core::answer`; `crewdeck-cli` and other computers reach it through the door, the loopback server that `Door` opens, and `Core::carry_out`, which carries out each request id once.
+To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.
 Enum tags are `type` for events and `kind` for card shapes and core requests; a core request keeps its fields under `input`.
