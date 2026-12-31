@@ -13,6 +13,7 @@ crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 axum.workspace = true
+dirs.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 reqwest = { workspace = true, features = ["json"] }

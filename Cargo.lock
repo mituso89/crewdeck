@@ -980,6 +980,7 @@ dependencies = [
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
+ "dirs",
  "getrandom 0.4.4",
  "jiff 1.1.0",
  "reqwest",

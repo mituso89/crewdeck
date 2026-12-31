@@ -195,11 +195,11 @@ fn command_in(home: &tempfile::TempDir, shell: &str, program: &str) -> Command {
     command
 }
 
-fn assert_a_hangup_signal_during_the_lookup_stops_the_run(shell: &str) {
+fn assert_a_signal_during_the_lookup_stops_the_run(shell: &str, signal: &str) {
     let run = Run::without_terminal(shell, RUN);
     run.wait_for_the_lookup();
 
-    run.signal("-HUP");
+    run.signal(signal);
 
     run.assert_clean_stop(shell);
     assert!(!run.output().contains(READY), "{}", run.output());
@@ -212,12 +212,27 @@ fn assert_a_hangup_signal_during_the_lookup_stops_the_run(shell: &str) {
 
 #[test]
 fn a_hangup_signal_during_a_hanging_bash_startup_file_stops_the_run() {
-    assert_a_hangup_signal_during_the_lookup_stops_the_run("/bin/bash");
+    assert_a_signal_during_the_lookup_stops_the_run("/bin/bash", "-HUP");
 }
 
 #[test]
 fn a_hangup_signal_during_a_hanging_zsh_startup_file_stops_the_run() {
-    assert_a_hangup_signal_during_the_lookup_stops_the_run("/bin/zsh");
+    assert_a_signal_during_the_lookup_stops_the_run("/bin/zsh", "-HUP");
+}
+
+#[test]
+fn a_termination_signal_before_the_ready_line_stops_the_run() {
+    assert_a_signal_during_the_lookup_stops_the_run("/bin/bash", "-TERM");
+}
+
+#[test]
+fn a_termination_signal_after_the_ready_line_stops_the_run() {
+    let run = Run::without_terminal("/bin/bash", RUN);
+    run.wait_for_ready();
+
+    run.signal("-TERM");
+
+    run.assert_clean_stop("after the ready line");
 }
 
 #[test]

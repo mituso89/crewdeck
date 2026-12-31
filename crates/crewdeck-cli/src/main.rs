@@ -2,6 +2,7 @@ mod checks;
 mod code_hosts;
 mod hooks;
 mod moving;
+mod service;
 mod service_keys;
 
 use std::fmt::Write as _;
@@ -79,6 +80,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Run,
+    Service {
+        #[command(subcommand)]
+        command: service::ServiceCommand,
+    },
     Say {
         text: String,
     },
@@ -443,6 +448,7 @@ impl Command {
     fn acts_as_user(&self) -> bool {
         match self {
             Self::Run
+            | Self::Service { .. }
             | Self::Say { .. }
             | Self::Care { .. }
             | Self::WorkerLocation { .. }
@@ -493,6 +499,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         })?;
     match cli.command {
         Command::Run => run_core(&data_dir, cli.project).await,
+        Command::Service { command } => service::carry_out(command, &data_dir).await,
         Command::Say { text } => say(&data_dir, cli.project, &text).await,
         Command::Tasks { json } => tasks(&data_dir, cli.project, json).await,
         Command::Task { task_id, json } => task(&data_dir, cli.project, &task_id, json).await,
@@ -751,15 +758,17 @@ fn keep_awake(store: &Arc<Store>) -> Option<AwakeKeeper> {
 
 async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
     #[cfg(unix)]
-    let hangup = hangup_unless_ignored().await?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    #[cfg(unix)]
+    let mut hangup = hangup_unless_ignored().await?;
     Ok(async move {
         #[cfg(unix)]
-        if let Some(mut hangup) = hangup {
-            return tokio::select! {
-                interrupted = tokio::signal::ctrl_c() => interrupted,
-                _ = hangup.recv() => Ok(()),
-            };
-        }
+        return tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = terminate.recv() => Ok(()),
+            Some(()) = async { hangup.as_mut()?.recv().await } => Ok(()),
+        };
+        #[cfg(not(unix))]
         tokio::signal::ctrl_c().await
     })
 }
