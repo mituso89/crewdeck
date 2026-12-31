@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, `tickets show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -627,7 +627,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `check add`, `time`, `delete`, and `clean`, setting `let-computers-in`, and `schedule create`, `pause`, `resume`, and `delete` require a running core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `tickets set` and `remove`, `check add`, `time`, `delete`, and `clean`, setting `let-computers-in`, and `schedule create`, `pause`, `resume`, and `delete` require a running core and call its control API.
 Each of them sends typed requests with their own numbers to the core, the same requests that the desktop app's window makes, and the core carries out each number once.
 Those control commands never write to the database themselves; some read it, for example to find the project of a folder.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
@@ -635,7 +635,7 @@ The desktop app has a control API only while `Let my other computers in` is on; 
 While that is off and the app holds the data folder, they fail with a one-line error that says so.
 The control API refuses a program that the assistant or a crewmate started, as far as crewdeck can see.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
-`service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` up to 2 minutes, because it also asks the server.
+`service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` and `tickets` up to 2 minutes, because they can also ask the server.
 `second-target`, `check add`, `time`, and `delete` also wait up to 60 seconds.
 `check clean` waits up to 10 minutes, because a check folder can be large.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
@@ -643,10 +643,10 @@ When they get no usable answer, the one-line error says whether the time ran out
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
 When the answer could not be read, the core has already carried out the request.
 
-`tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, `tickets show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, `second-target show`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, `reviewer-agent` without a value reports `auto`, and `let-computers-in` without a value reports that other computers are not let in; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, `second-target show`, `tickets show`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, `reviewer-agent` without a value reports `auto`, and `let-computers-in` without a value reports that other computers are not let in; none of them creates the data folder or the database.
 
 ## Exit codes
 

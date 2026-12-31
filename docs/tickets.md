@@ -25,6 +25,7 @@ This has nothing to do with where the code lives: the code of the project can be
    You can turn it off at any time, also when Azure DevOps cannot be reached.
 
 `Turn off` stops all of this for the project.
+Removing the project from crewdeck turns it off too, and it stays off when you add the project again.
 Without a desktop, use [`crewdeck-cli tickets`](cli.md#tickets).
 
 ## The task's own ticket

@@ -244,13 +244,13 @@ The GitHub part is `src/gh.rs`, the GitLab part is `src/gitlab.rs`, and the Azur
 
 A host that is reached through its web API uses two shared parts:
 
-- `src/connection.rs` finds the saved server for an origin or a pull request address, and asks for its token by service and name.
+- `src/connection.rs` finds the saved server for an origin, a pull request address or the organization of a [ticket](tickets.md), and asks for its token by service and name.
 - `src/web.rs` sends the requests: it limits time and size, follows no redirect, and says whether a failed request was sent at all.
 
 The saved servers are in the `code_hosts` table, and `CodeHosts` in `crewdeck-core` adds, lists and removes them for the app and the CLI.
 A new kind needs a `CodeHostKind`, its `HostWords` with a rule in `HostWords::of_request`, and an entry with its Settings texts and the same rule in `ui/src/codeHosts.ts`.
 
-`tests/gitlab.rs` and `tests/azure.rs` run the GitLab and the Azure DevOps part against a scripted server on this computer.
+`tests/gitlab.rs` and `tests/azure.rs` run the GitLab and the Azure DevOps part against a scripted server on this computer, and `tests/tickets.rs` does the same for tickets.
 The Azure DevOps part reaches that server only with the `scripted-azure` feature of `crewdeck-forge`, which only tests turn on.
 With that feature every Azure DevOps address leads to this computer, so no test can reach the real host.
 `src/host/tests.rs` runs the shared rules with a second, scripted host.
