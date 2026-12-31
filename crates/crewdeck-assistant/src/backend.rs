@@ -25,13 +25,14 @@ use crate::finish::{
 use crate::keyed_task::task_json;
 use crate::on_heap;
 use crate::prompt::{
-    ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, attachment_list, crewmate_brief, failed_checks_guidance,
-    overtaken_guidance,
+    ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, SECOND_TARGET_GUIDANCE, attachment_list, crewmate_brief,
+    failed_checks_guidance, overtaken_guidance, second_reviewer_brief, with_tester_guidance,
 };
 use crate::pull_request::{
-    BatchPress, Look, PreparePullRequest, PullRequestAnswer, PullRequestFinish, has_pull_request,
+    BatchPress, Look, PreparePullRequest, PullRequestAnswer, PullRequestFinish, SecondReview,
+    has_pull_request,
 };
-use crate::review::{GateOutcome, ReviewGate};
+use crate::review::{GateOutcome, ReviewGate, ReviewSubject};
 use crate::seat::{Stop, stop_requested};
 
 const ATTACHMENT_READ_CHARS: usize = 8_000;
@@ -698,6 +699,7 @@ where
                         "cards": cards,
                         "events": events.into_iter().skip(first_event).collect::<Vec<_>>(),
                         "sessions": sessions,
+                        "pullRequests": reader.task_pull_requests(task_id)?,
                         "attachments": reader.task_attachments(task_id)?,
                         "sentAttachments": reader.sent_task_attachments(task_id)?,
                     }))
@@ -1036,6 +1038,15 @@ where
     ) -> Result<Result<PassedChecks, Value>, AssistantToolError> {
         let action = self.journal_action(task.id, &ActionKind::ShowedFailedChecks);
         let outcome = self.local().checks_before_done(task.id, action).await?;
+        self.checks_result(task, project, outcome).await
+    }
+
+    async fn checks_result(
+        &self,
+        task: &Task,
+        project: &Project,
+        outcome: ChecksOutcome,
+    ) -> Result<Result<PassedChecks, Value>, AssistantToolError> {
         Ok(match outcome {
             ChecksOutcome::Pass(passed) => Ok(passed),
             ChecksOutcome::Waiting { started, commands } => Err(json!({
@@ -1061,8 +1072,9 @@ where
 
     pub(crate) async fn checks_ended(&self, task_id: TaskId, head: String) -> ChecksNews {
         let ended = async {
+            let asked = head.clone();
             let of_batch = read_store(&self.store, move |reader| {
-                reader.merge_batch_led_by(task_id, &head)
+                reader.merge_batch_led_by(task_id, &asked)
             })
             .await?;
             if of_batch.is_some() {
@@ -1072,6 +1084,11 @@ where
             let ended = on_heap(|| self.pull_requests.settle_ended(task_id, None)).await?;
             if ended.is_some() {
                 return Ok(ChecksNews::Handled);
+            }
+            if let Some(news) =
+                on_heap(|| self.pull_requests.second_checks_ended(task_id, &head)).await?
+            {
+                return Ok(news);
             }
             let local = self.local();
             let outcome = on_heap(|| local.checks_ended(task_id)).await?;
@@ -1152,6 +1169,7 @@ where
                 posted,
                 problem,
                 host,
+                second_target,
             } => {
                 if !posted {
                     self.journal_standalone(task_id, &kind).await?;
@@ -1162,9 +1180,16 @@ where
                     "waitingFor": PULL_REQUEST_WAIT,
                     "posted": posted,
                 });
+                let guidance = match &second_target {
+                    Some(_) => SECOND_TARGET_GUIDANCE,
+                    None => PULL_REQUEST_GUIDANCE,
+                };
+                if let Some(target) = second_target {
+                    result["secondTarget"] = json!(target);
+                }
                 if let Some(problem) = problem {
                     result["notReady"] = json!(format!(
-                        "{problem} crewdeck checks {host} again by itself and updates the card. {PULL_REQUEST_GUIDANCE}"
+                        "{problem} crewdeck checks {host} again by itself and updates the card. {guidance}"
                     ));
                 }
                 Ok(Some(result))
@@ -1190,12 +1215,72 @@ where
                 "task": task_json(&task, Some(project)),
                 "finishedByPullRequest": true,
             }))),
+            PreparePullRequest::WithTester {
+                task,
+                card,
+                posted,
+                target,
+            } => {
+                self.journal_standalone(task_id, &kind).await?;
+                Ok(Some(json!({
+                    "task": task_json(&task, Some(project)),
+                    "testerCard": card,
+                    "waitingFor": PULL_REQUEST_WAIT,
+                    "posted": posted,
+                    "withTester": with_tester_guidance(&target),
+                })))
+            }
+            PreparePullRequest::SecondChecks(outcome) => {
+                let task = self.local().state(task_id).await?.task;
+                match self.checks_result(&task, project, outcome).await? {
+                    Ok(_) => Err(try_again()),
+                    Err(waiting) => Ok(Some(waiting)),
+                }
+            }
+            PreparePullRequest::SecondReview(review) => {
+                on_heap(|| self.review_second(task_id, &review))
+                    .await
+                    .map(Some)
+            }
             PreparePullRequest::DirtyWorktree { files } => {
                 Err(AssistantToolError::Refused(format!(
                     "the task worktree has uncommitted changes: {}; ask the crewmate to commit or remove them before settling",
                     dirty_file_list(&files)
                 )))
             }
+        }
+    }
+
+    async fn review_second(
+        &self,
+        task_id: TaskId,
+        review: &SecondReview,
+    ) -> Result<Value, AssistantToolError> {
+        let state = self.local().state(task_id).await?;
+        let passed_checks = self.local().required_checks(&review.change).await?;
+        let gate = ReviewGate::new(
+            &self.crew,
+            &self.store,
+            &state.project,
+            &state.sessions,
+            &state.events,
+            &state.model_identities,
+        );
+        let subject = ReviewSubject {
+            task: &state.task,
+            git: &review.git,
+            dir: &review.dir,
+            change: &review.change,
+        };
+        let outcome = gate
+            .review_of(subject, |request, material| {
+                let target = &review.change.base;
+                second_reviewer_brief(&state.task, target, &passed_checks, request, material)
+            })
+            .await?;
+        match outcome {
+            GateOutcome::Waiting(value) => Ok(value),
+            GateOutcome::Pass => Err(try_again()),
         }
     }
 
@@ -1406,6 +1491,13 @@ pub(crate) fn is_finished(state: TaskState) -> bool {
     matches!(
         state,
         TaskState::Done | TaskState::Failed | TaskState::Cancelled
+    )
+}
+
+fn try_again() -> AssistantToolError {
+    AssistantToolError::Refused(
+        "the checks or the review for the second target ended just now; call settle_task with outcome done again"
+            .to_owned(),
     )
 }
 

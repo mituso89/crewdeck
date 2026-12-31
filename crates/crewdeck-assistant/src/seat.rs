@@ -663,6 +663,8 @@ where
                 Ok(PullRequestAnswer::NotPullRequest) => {}
                 Ok(
                     answer @ (PullRequestAnswer::Refused { .. }
+                    | PullRequestAnswer::SecondRefused { .. }
+                    | PullRequestAnswer::TesterProblem { .. }
                     | PullRequestAnswer::Held { .. }
                     | PullRequestAnswer::CheckedAgain {
                         ready_to_push: true,

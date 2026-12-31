@@ -12,7 +12,7 @@ use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, 
 use crewdeck_types::{
     AgentSession, CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding,
     DecisionOption, LocalMergeAction, Project, ProjectId, SessionModels, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskState, verified_review_at,
+    TaskEventKind, TaskId, TaskPullRequestState, TaskState, verified_review_at,
 };
 
 use crate::backend::{
@@ -26,7 +26,9 @@ pub(crate) use batch::{
     CHANGED_REASON, Candidate, NOT_TOGETHER_REASON, Together, answered_at, batches_of, key_of,
     listed, short,
 };
-pub(crate) use checks::{ChecksOutcome, FailedChecks, PassedChecks, pushed};
+pub(crate) use checks::{
+    ChecksOutcome, FailedChecks, PassedChecks, SecondChange, latest_ended_change, pushed,
+};
 
 pub(crate) const LAND_OPTION: &str = LocalMergeAction::Land.option_id();
 pub(crate) const DISCARD_OPTION: &str = LocalMergeAction::Discard.option_id();
@@ -131,7 +133,7 @@ pub(crate) struct LocalState {
     pub(crate) sessions: Vec<AgentSession>,
     pub(crate) cards: Vec<Card>,
     pub(crate) events: Vec<TaskEvent>,
-    model_identities: SessionModels,
+    pub(crate) model_identities: SessionModels,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -446,7 +448,7 @@ where
             LAND_OPTION => on_heap(|| self.land_answered(state, &card, &record)).await,
             DISCARD_OPTION => on_heap(|| self.discard_answered(state, &card, &record, None)).await,
             CHECK_AGAIN_OPTION => {
-                let outcome = on_heap(|| self.check_again(state.task.id)).await?;
+                let outcome = on_heap(|| self.check_card_again(&state, &record)).await?;
                 Ok(LocalMergeAnswer::CheckedAgain {
                     waiting: matches!(outcome, ChecksOutcome::Waiting { .. }),
                 })
@@ -918,6 +920,7 @@ where
                 .map_err(map_store_error)?;
             kept_ref
         };
+        forget_second_target(&self.git(&state.project), state.task.id).await;
         self.settle_discard(state.task.id, &kept_ref, left_on_host)
             .await?;
         Ok(LocalMergeAnswer::Discarded)
@@ -1061,11 +1064,25 @@ where
         kept_ref: &str,
         left_on_host: Option<&str>,
     ) -> Result<(), AssistantToolError> {
+        let requests = read_store(&self.store, move |reader| {
+            reader.task_pull_requests(task_id)
+        })
+        .await?;
+        let mut left = requests
+            .into_iter()
+            .filter(|request| request.state == TaskPullRequestState::Open)
+            .filter_map(|request| request.url)
+            .collect::<Vec<_>>();
+        if let Some(url) = left_on_host
+            && !left.iter().any(|open| open == url)
+        {
+            left.push(url.to_owned());
+        }
         let mut body = format!(
             "<p>The task worktree and branch were removed without merging them.</p><p>To pick it up again, open the task's record and press Start again. The work is kept at <code>{}</code>. That ref keeps tracked changes and new non-ignored files, but not ignored files; any ignored files were removed with the worktree.</p>",
             escape_html(kept_ref)
         );
-        if let Some(url) = left_on_host {
+        for url in &left {
             let HostWords { host, request, .. } = HostWords::of_request(url);
             body.push_str(&format!(
                 "<p>The {request} and its branch were left on {host} as they are. If the {request} is still open there and you do not want it, close it and delete the branch.</p>{}",
@@ -1259,6 +1276,12 @@ fn refusal_aftermath(error: &crewdeck_git::Error) -> RefusalAftermath {
     }
 }
 
+pub(crate) async fn forget_second_target(git: &Git, task_id: TaskId) {
+    if let Err(error) = git.forget_second_target(task_id).await {
+        tracing::warn!(%error, %task_id, "removing the commits prepared for a second target failed");
+    }
+}
+
 pub(crate) fn review_html_at(state: &LocalState, head: &str) -> Option<String> {
     verified_review_at(
         &state.events,
@@ -1308,15 +1331,17 @@ fn pull_request_branches(
         TaskEventKind::PullRequestOpened { branch, .. } => Some(branch.clone()),
         _ => None,
     })?;
-    let (head, base) = events.iter().find_map(|event| match &event.kind {
-        TaskEventKind::PullRequestMergeCardPosted {
-            card_id: posted,
-            task_head,
-            base,
-            ..
-        } if *posted == card_id => task_head.clone().zip(base.clone()),
-        _ => None,
-    })?;
+    let (head, base) = events
+        .iter()
+        .find_map(|event| match event.kind.on_any_target() {
+            TaskEventKind::PullRequestMergeCardPosted {
+                card_id: posted,
+                task_head,
+                base,
+                ..
+            } if *posted == card_id => task_head.clone().zip(base.clone()),
+            _ => None,
+        })?;
     Some((branch, head, base))
 }
 

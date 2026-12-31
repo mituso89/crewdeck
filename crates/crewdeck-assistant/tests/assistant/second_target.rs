@@ -1,0 +1,602 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use crewdeck_acp::AcpRuntime;
+use crewdeck_assistant::Assistant;
+use crewdeck_crew::CrewSupervisor;
+use crewdeck_git::Git;
+use crewdeck_types::{
+    AgentKind, CHECK_AGAIN_OPTION, Card, CardShape, CareLevel, FinishMode, SecondTarget,
+    TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION, Task, TaskEventKind, TaskPullRequest,
+    TaskPullRequestState, TaskState,
+};
+use serde_json::{Value, json};
+
+use crate::finish::{
+    answer, answer_with_note, cards, create_spawn_turn, crew_commit_turn, events, quick_fixture,
+    ref_exists, run_git, settle_turn, task, wait_until,
+};
+use crate::review::{claude_review_script, reviewer_turn};
+use crate::support::{
+    FakeGh, Fixture, git_output, immediate_turn, mcp_results, read_log_lines, received_prompts,
+};
+
+const SECOND: &str = "test/integration";
+const INTO_SECOND: &str = "Merge \"Add hello.txt\" into test/integration?";
+const INTO_FIRST: &str = "Merge \"Add hello.txt\"?";
+const WITH_TESTER: &str = "With the tester: Add hello.txt";
+const FAILED: &str = "A required check failed: Add hello.txt";
+const FIRST_URL: &str = "https://github.com/acme/demo/pull/1";
+const SECOND_URL: &str = "https://github.com/acme/demo/pull/2";
+const THIRD_URL: &str = "https://github.com/acme/demo/pull/3";
+
+struct Running {
+    fixture: Fixture,
+    assistant: Assistant,
+    crew: CrewSupervisor<AcpRuntime>,
+    gh: FakeGh,
+    task: Task,
+}
+
+async fn fixture_with(settles: usize, later: &[Value], crew_turns: &[Value]) -> (Fixture, FakeGh) {
+    let mut turns = vec![create_spawn_turn()];
+    turns.extend((0..settles).map(|_| settle_turn()));
+    turns.extend_from_slice(later);
+    turns.extend((0..4).map(|_| immediate_turn()));
+    let mut crew = vec![crew_commit_turn()];
+    crew.extend_from_slice(crew_turns);
+    crew.extend((0..3).map(|_| immediate_turn()));
+    let mut fixture = quick_fixture(&json!(turns), &json!(crew)).await;
+    let repo = fixture.dir.path().join("repo");
+    let gh = FakeGh::install(fixture.dir.path(), &repo);
+    run_git(&repo, &["push", "-q", "origin", "main:test/integration"]);
+    fixture.gh_search_path = Some(gh.search_path.clone());
+    let writer = fixture.store.writer();
+    writer
+        .set_project_finish_mode(fixture.project.id, FinishMode::PullRequest)
+        .await
+        .expect("finish mode");
+    writer
+        .set_second_target(SecondTarget {
+            project_id: fixture.project.id,
+            branch: SECOND.to_owned(),
+            first_draft: true,
+            first_label: Some("bug".to_owned()),
+            first_assignee: None,
+        })
+        .await
+        .expect("second target");
+    (fixture, gh)
+}
+
+async fn add_check(fixture: &Fixture, command: &str) {
+    let command = command.parse().expect("command");
+    fixture
+        .store
+        .writer()
+        .add_project_check(fixture.project.id, command, 30)
+        .await
+        .expect("add check");
+}
+
+fn commit_on(folder: &Path, branch: &str, file: &str, text: &str) -> String {
+    run_git(folder, &["switch", "-q", branch]);
+    std::fs::write(folder.join(file), text).expect("write");
+    run_git(folder, &["add", file]);
+    run_git(
+        folder,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            file,
+        ],
+    );
+    run_git(folder, &["push", "-q", "origin", branch]);
+    git_output(folder, &["rev-parse", "HEAD"])
+}
+
+fn other_computer(fixture: &Fixture) -> PathBuf {
+    let dir = fixture.dir.path();
+    let other = dir.join("other-computer");
+    run_git(dir, &["clone", "-q", "origin.git", "other-computer"]);
+    other
+}
+
+impl Running {
+    async fn start((fixture, gh): (Fixture, FakeGh)) -> Self {
+        let (assistant, crew) = fixture.start().await;
+        fixture.post_user("add hello.txt").await;
+        wait_until(|| !fixture.tasks().is_empty(), "the task").await;
+        let task = fixture.tasks().remove(0);
+        Self {
+            fixture,
+            assistant,
+            crew,
+            gh,
+            task,
+        }
+    }
+
+    fn open(&self) -> Vec<Card> {
+        self.fixture
+            .read(|reader| reader.open_decisions(self.task.id))
+    }
+
+    async fn card(&self, title: &str) -> Card {
+        let found = || self.open().into_iter().find(|card| card.title == title);
+        wait_until(|| found().is_some(), title).await;
+        found().expect("card")
+    }
+
+    fn requests(&self) -> Vec<TaskPullRequest> {
+        self.fixture
+            .read(|reader| reader.task_pull_requests(self.task.id))
+    }
+
+    fn states(&self) -> Vec<(String, TaskPullRequestState)> {
+        self.requests()
+            .into_iter()
+            .map(|request| (request.target, request.state))
+            .collect()
+    }
+
+    fn pr(&self, index: usize) -> Value {
+        self.gh.state()["prs"][index].clone()
+    }
+
+    fn set_pr(&self, index: usize, field: &str, value: Value) {
+        let mut prs = self.gh.state()["prs"].clone();
+        prs[index][field] = value;
+        self.gh.set("prs", prs);
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.fixture.dir.path().join("repo")
+    }
+
+    fn worktrees(&self) -> PathBuf {
+        self.fixture.dir.path().join("worktrees")
+    }
+
+    fn worktree(&self) -> PathBuf {
+        self.worktrees().join(self.task.id.to_string())
+    }
+
+    fn settle_results(&self) -> Vec<String> {
+        mcp_results(&read_log_lines(&self.fixture.assistant_log), "settle_task")
+            .into_iter()
+            .map(|line| line["result"].to_string())
+            .collect()
+    }
+
+    async fn settle_result(&self, text: &str) -> String {
+        let found = || {
+            self.settle_results()
+                .into_iter()
+                .find(|result| result.contains(text))
+        };
+        wait_until(|| found().is_some(), text).await;
+        found().expect("result")
+    }
+
+    fn prompts(&self) -> Vec<String> {
+        received_prompts(&read_log_lines(&self.fixture.assistant_log))
+    }
+
+    async fn wait_done(&self) {
+        let done = || task(&self.fixture, self.task.id).state == TaskState::Done;
+        wait_until(done, "the task to finish").await;
+    }
+
+    async fn stop(self) {
+        self.fixture.stop(self.assistant, self.crew).await;
+    }
+}
+
+fn steer_turn(text: &str) -> Value {
+    json!({
+        "steps":[{"type":"mcpCall","tool":"steer_crewmate","arguments":{
+            "taskId":"{{created.task.id}}",
+            "text":text
+        }}],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn fix_turn() -> Value {
+    json!({
+        "steps":[
+            {"type":"writeFile","path":"fixed.txt","contents":"fixed\n"},
+            {"type":"run","program":"git","args":["add","fixed.txt"]},
+            {"type":"run","program":"git","args":[
+                "-c","user.name=crewdeck-test",
+                "-c","user.email=test@example.invalid",
+                "commit","-m","Add fixed.txt"
+            ]}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn option_ids(card: &Card) -> Vec<&str> {
+    match &card.shape {
+        CardShape::Decision { options, .. } => {
+            options.iter().map(|option| option.id.as_str()).collect()
+        }
+        CardShape::Note => Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn the_second_target_is_merged_first_and_the_first_one_after_the_tester_confirmed() {
+    let (fixture, gh) = fixture_with(3, &[], &[]).await;
+    add_check(&fixture, "git --version").await;
+    let running = Running::start((fixture, gh)).await;
+
+    let card = running.card(INTO_SECOND).await;
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    assert!(card.body_html.contains(SECOND_URL), "{}", card.body_html);
+    assert!(card.body_html.contains("passed in"), "{}", card.body_html);
+    let ended = events(&running.fixture, running.task.id)
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            TaskEventKind::ChecksEnded { base, failed, .. } => Some((base, failed.len())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ended, [("main".to_owned(), 0), (SECOND.to_owned(), 0)]);
+    assert_eq!(running.pr(0)["isDraft"], true);
+    assert_eq!(running.pr(0)["label"], "bug");
+    assert_eq!(running.pr(1)["baseRefName"], SECOND);
+    assert_eq!(running.pr(1)["isDraft"], false);
+    assert_eq!(running.gh.commands("merge"), 0);
+
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    assert_eq!(
+        option_ids(&tester),
+        [TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION]
+    );
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    assert_eq!(running.gh.commands("merge"), 1);
+    assert_eq!(running.pr(1)["state"], "MERGED");
+    assert_eq!(running.pr(0)["state"], "OPEN");
+    assert_eq!(running.pr(0)["isDraft"], true);
+    assert!(running.worktree().exists());
+
+    answer(&running.fixture, &tester, TESTER_CONFIRMED_OPTION).await;
+    let first = running.card(INTO_FIRST).await;
+    assert!(first.body_html.contains(FIRST_URL), "{}", first.body_html);
+    assert_eq!(running.pr(0)["isDraft"], false);
+    assert_eq!(
+        running.gh.commands("merge"),
+        1,
+        "a confirmation merges nothing"
+    );
+
+    answer(&running.fixture, &first, "merge").await;
+    running.wait_done().await;
+    assert_eq!(running.gh.commands("merge"), 2);
+    assert_eq!(
+        running.states(),
+        [
+            ("main".to_owned(), TaskPullRequestState::Merged),
+            (SECOND.to_owned(), TaskPullRequestState::Merged)
+        ]
+    );
+    assert!(!running.worktree().exists());
+    let left = git_output(&running.repo(), &["for-each-ref", "refs/crewdeck/second"]);
+    assert_eq!(left, "");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_problem_goes_to_the_crewmate_and_the_fix_gets_a_new_pull_request() {
+    let later = [steer_turn("the tester saw no greeting"), settle_turn()];
+    let running = Running::start(fixture_with(1, &later, &[fix_turn()]).await).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+
+    let note = Some("no greeting on the start page");
+    answer_with_note(&running.fixture, &tester, TESTER_PROBLEM_OPTION, note).await;
+    let card = running.card(INTO_SECOND).await;
+
+    let prompts = running.prompts().join("\n");
+    assert!(
+        prompts.contains("The tester found a problem in this task's work"),
+        "{prompts}"
+    );
+    assert!(
+        prompts.contains("no greeting on the start page"),
+        "{prompts}"
+    );
+    assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
+    let own_branch = Git::second_branch_name(running.task.id);
+    let third = running.pr(2);
+    assert_eq!(third["baseRefName"], SECOND);
+    assert_eq!(third["headRefName"], own_branch.as_str());
+    let own = third["headRefOid"].as_str().expect("head").to_owned();
+    let changed = git_output(
+        &running.repo(),
+        &["diff-tree", "-r", "--name-only", "--no-commit-id", &own],
+    );
+    assert_eq!(
+        changed, "fixed.txt",
+        "only what the tester does not have yet"
+    );
+    assert_eq!(running.pr(0)["isDraft"], true);
+
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    answer(&running.fixture, &tester, TESTER_CONFIRMED_OPTION).await;
+    let first = running.card(INTO_FIRST).await;
+    answer(&running.fixture, &first, "merge").await;
+    running.wait_done().await;
+    assert_eq!(running.gh.commands("merge"), 3);
+    running.stop().await;
+}
+
+struct Steps {
+    branch: String,
+    target: String,
+    own_change: String,
+    task_branch: String,
+}
+
+impl Steps {
+    fn read(text: &str) -> Self {
+        let words = |start: &str| {
+            let (_, rest) = text.split_once(start).expect("step");
+            let (line, _) = rest.split_once('`').expect("end of step");
+            line.split(' ').map(str::to_owned).collect::<Vec<_>>()
+        };
+        let made = words("`git switch --no-track -c ");
+        Self {
+            branch: made[0].clone(),
+            target: made[1].clone(),
+            own_change: words("`git cherry-pick ").remove(0),
+            task_branch: words("5. `git switch ").remove(0),
+        }
+    }
+}
+
+fn solve(folder: &Path, fix: &Steps) -> String {
+    run_git(
+        folder,
+        &["switch", "-q", "--no-track", "-c", &fix.branch, &fix.target],
+    );
+    let picked = Command::new("git")
+        .current_dir(folder)
+        .args(["cherry-pick", &fix.own_change])
+        .output()
+        .expect("cherry-pick");
+    assert!(!picked.status.success());
+    std::fs::write(folder.join("hello.txt"), "integration\nhello\n").expect("solve");
+    run_git(folder, &["add", "hello.txt"]);
+    run_git(
+        folder,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "core.editor=true",
+            "cherry-pick",
+            "--continue",
+        ],
+    );
+    let solved = git_output(folder, &["rev-parse", "HEAD"]);
+    run_git(folder, &["switch", "-q", &fix.task_branch]);
+    solved
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conflict_is_solved_on_its_own_branch_and_that_solution_is_reviewed() {
+    let (fixture, gh) = fixture_with(5, &[], &[]).await;
+    let review = reviewer_turn("looksGood", "no problems", &json!([]));
+    fixture.replace_crew_script(&claude_review_script(
+        &json!([crew_commit_turn(), immediate_turn()]),
+        &json!([review]),
+    ));
+    let (writer, project) = (fixture.store.writer(), fixture.project.id);
+    writer
+        .set_project_crew_agent(project, AgentKind::Claude)
+        .await
+        .expect("crew agent");
+    writer
+        .set_reviewer_agent(Some(AgentKind::Claude))
+        .await
+        .expect("reviewer agent");
+    writer
+        .set_project_care(project, CareLevel::Default)
+        .await
+        .expect("care");
+    let other = other_computer(&fixture);
+    let target = commit_on(&other, SECOND, "hello.txt", "integration\n");
+    let running = Running::start((fixture, gh)).await;
+
+    let refused = running.settle_result("git cherry-pick").await;
+    assert!(
+        refused.contains("Files in conflict: hello.txt."),
+        "{refused}"
+    );
+    let fix = Steps::read(&refused);
+    assert_eq!(fix.target, target);
+    assert!(running.open().is_empty(), "{:?}", running.open());
+    assert_eq!(running.gh.commands("create"), 1);
+    let head = git_output(&running.worktree(), &["rev-parse", "HEAD"]);
+    let solved = solve(&running.worktree(), &fix);
+
+    running.fixture.post_user("the conflict is solved").await;
+    let card = running.card(INTO_SECOND).await;
+    let asked = events(&running.fixture, running.task.id)
+        .into_iter()
+        .filter_map(|event| match event.kind {
+            TaskEventKind::ReviewRequested { request, .. } => Some(request.head),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(asked, [head.clone(), solved.clone()]);
+    assert_eq!(running.pr(1)["headRefOid"], solved.as_str());
+    assert_eq!(running.pr(0)["headRefOid"], head.as_str());
+    let reviewed = format!("head {}</p>", &solved[..12]);
+    assert!(card.body_html.contains(&reviewed), "{}", card.body_html);
+
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    answer(&running.fixture, &tester, TESTER_CONFIRMED_OPTION).await;
+    running.card(INTO_FIRST).await;
+    running.stop().await;
+}
+
+async fn start_with_a_check_that_fails_on_the_second_target() -> Running {
+    let (fixture, gh) = fixture_with(4, &[], &[]).await;
+    let other = other_computer(&fixture);
+    let repo = fixture.dir.path().join("repo");
+    commit_on(&other, SECOND, "notes.txt", "integration\n");
+    let main = commit_on(&other, "main", "notes.txt", "main\n");
+    run_git(&repo, &["pull", "-q", "--ff-only", "origin", "main"]);
+    run_git(&repo, &["tag", "needed", &main]);
+    add_check(&fixture, "git merge-base --is-ancestor needed HEAD").await;
+    Running::start((fixture, gh)).await
+}
+
+#[tokio::test]
+async fn a_check_that_fails_on_the_second_target_holds_it_back_until_it_passes_there() {
+    let running = start_with_a_check_that_fails_on_the_second_target().await;
+    let failed = running.card(FAILED).await;
+    assert!(failed.body_html.contains(SECOND), "{}", failed.body_html);
+    assert_eq!(option_ids(&failed), [CHECK_AGAIN_OPTION, "discard"]);
+    assert_eq!(running.gh.commands("create"), 1);
+    let prompts = || running.prompts().join("\n");
+    wait_until(
+        || prompts().contains("put onto the second target `test/integration`"),
+        "the failed check",
+    )
+    .await;
+
+    run_git(&running.repo(), &["tag", "-f", "needed", "main~1"]);
+    answer(&running.fixture, &failed, CHECK_AGAIN_OPTION).await;
+    let card = running.card(INTO_SECOND).await;
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    let own_branch = Git::second_branch_name(running.task.id);
+    assert_eq!(running.pr(1)["headRefName"], own_branch.as_str());
+    answer(&running.fixture, &card, "merge").await;
+    running.card(WITH_TESTER).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn work_that_fails_on_the_second_target_can_be_discarded() {
+    let running = start_with_a_check_that_fails_on_the_second_target().await;
+    let failed = running.card(FAILED).await;
+    answer(&running.fixture, &failed, "discard").await;
+    running.wait_done().await;
+    let receipt = cards(&running.fixture, running.task.id)
+        .into_iter()
+        .find(|card| card.title == "Discarded: Add hello.txt")
+        .expect("receipt");
+    assert!(
+        receipt.body_html.contains(FIRST_URL),
+        "{}",
+        receipt.body_html
+    );
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn discard_on_the_second_card_names_both_pull_requests() {
+    let running = Running::start(fixture_with(1, &[], &[]).await).await;
+    let card = running.card(INTO_SECOND).await;
+    let branch = format!("refs/heads/{}", Git::local_branch_name(running.task.id));
+    assert!(ref_exists(&running.repo(), &branch));
+    answer(&running.fixture, &card, "discard").await;
+    running.wait_done().await;
+
+    assert!(!ref_exists(&running.repo(), &branch));
+    assert!(!running.worktree().exists());
+    let receipt = cards(&running.fixture, running.task.id)
+        .into_iter()
+        .find(|card| card.title == "Discarded: Add hello.txt")
+        .expect("receipt");
+    for url in [FIRST_URL, SECOND_URL] {
+        assert!(receipt.body_html.contains(url), "{}", receipt.body_html);
+    }
+    assert_eq!(running.gh.commands("merge"), 0);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_clock_follows_a_second_pull_request_that_ended_on_the_host() {
+    let (mut fixture, gh) = fixture_with(1, &[settle_turn()], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    running.set_pr(1, "state", json!("CLOSED"));
+    let closed = || {
+        cards(&running.fixture, running.task.id)
+            .into_iter()
+            .find(|card| card.title == "Closed before the test: Add hello.txt")
+    };
+    wait_until(|| closed().is_some(), "the note").await;
+    wait_until(|| running.open().is_empty(), "the old card to go").await;
+
+    running.fixture.post_user("offer it again").await;
+    let card = running.card(INTO_SECOND).await;
+    assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
+    running.set_pr(2, "state", json!("MERGED"));
+    running.card(WITH_TESTER).await;
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    assert_eq!(running.gh.commands("merge"), 0);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_clock_moves_the_second_pull_request_when_its_target_moved_into_a_conflict() {
+    let (mut fixture, gh) = fixture_with(1, &[], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let other = other_computer(&fixture);
+    let repo = fixture.dir.path().join("repo");
+    commit_on(&other, "main", "notes.txt", "main\n");
+    run_git(&repo, &["pull", "-q", "--ff-only", "origin", "main"]);
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+
+    commit_on(&other, SECOND, "notes.txt", "integration\n");
+    running.set_pr(1, "mergeable", json!("CONFLICTING"));
+    wait_until(
+        || running.requests().len() == 3,
+        "a pull request from the branch for this target only",
+    )
+    .await;
+    let card = running.card(INTO_SECOND).await;
+    wait_until(|| running.open().len() == 1, "one card").await;
+    assert!(
+        running.open()[0].body_html.contains(THIRD_URL),
+        "{}",
+        card.body_html
+    );
+    assert_eq!(running.pr(1)["state"], "CLOSED");
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_first_pull_request_that_was_merged_by_hand_ends_the_task_while_the_tester_looks() {
+    let (mut fixture, gh) = fixture_with(1, &[], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let running = Running::start((fixture, gh)).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    running.card(WITH_TESTER).await;
+    running.set_pr(0, "state", json!("MERGED"));
+    running.wait_done().await;
+    assert!(running.open().is_empty(), "{:?}", running.open());
+    running.stop().await;
+}

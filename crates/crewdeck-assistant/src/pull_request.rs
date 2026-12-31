@@ -1,6 +1,9 @@
 mod batch;
+mod second;
 
 pub(crate) use batch::{BatchPress, Look};
+pub(crate) use second::SecondReview;
+use second::{first_pull_request, is_in_second_stage};
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -23,9 +26,10 @@ use uuid::Uuid;
 
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
 use crate::finish::{
-    LandedCleanup, LocalFinish, LocalMergeAnswer, LocalState, answered_without_outcome,
-    clean_up_unasked, decision_answer, is_open_decision, latest_local_merged_head,
-    local_refusal_reason, map_git_error, open_local_merge_card, review_html_at,
+    ChecksOutcome, LandedCleanup, LocalFinish, LocalMergeAnswer, LocalState,
+    answered_without_outcome, clean_up_unasked, decision_answer, forget_second_target,
+    is_open_decision, latest_local_merged_head, local_refusal_reason, map_git_error,
+    open_local_merge_card, review_html_at,
 };
 use crate::on_heap;
 use crate::prompt::ENDED_GUIDANCE;
@@ -38,6 +42,7 @@ pub(crate) enum PreparePullRequest {
         posted: bool,
         problem: Option<String>,
         host: &'static str,
+        second_target: Option<String>,
     },
     Held {
         task: Task,
@@ -51,6 +56,14 @@ pub(crate) enum PreparePullRequest {
     Finished {
         task: Task,
     },
+    SecondChecks(ChecksOutcome),
+    SecondReview(Box<SecondReview>),
+    WithTester {
+        task: Task,
+        card: Box<Card>,
+        posted: bool,
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +74,10 @@ pub(crate) enum PullRequestAnswer {
     Discarded { url: String },
     CheckedAgain { ready_to_push: bool },
     Refused { reason: String },
+    SecondRefused { reason: String },
+    WithTester { target: String },
+    TesterConfirmed,
+    TesterProblem { target: String },
 }
 
 enum EndedFinish {
@@ -123,12 +140,17 @@ where
         if is_finished(self.local().state(task_id).await?.task.state) {
             return Ok(None);
         }
-        let Some(card_id) = self
-            .store_forge()
-            .unfinished_discard(task_id)
-            .await
-            .map_err(|error| map_forge_error(&error))?
-        else {
+        let forge = self.store_forge();
+        let mut unfinished = None;
+        for forge in [forge.on_second_target(), forge] {
+            if unfinished.is_none() {
+                unfinished = forge
+                    .unfinished_discard(task_id)
+                    .await
+                    .map_err(|error| map_forge_error(&error))?;
+            }
+        }
+        let Some(card_id) = unfinished else {
             return Ok(None);
         };
         let forge = self.forge().await;
@@ -215,10 +237,23 @@ where
         if let Some(reason) = local.held_back_from_push(&state, &inspection).await? {
             return Err(AssistantToolError::Refused(reason));
         }
-        let opened = forge
-            .open_pr(task_id, &inspection.head)
-            .await
-            .map_err(|error| not_opened(&error))?;
+        let second = self
+            .second_target(state.project.id, &inspection.base)
+            .await?;
+        let opened = match &second {
+            Some(setting) => {
+                let first = first_pull_request(setting);
+                forge.open_first_pr(task_id, &inspection.head, &first).await
+            }
+            None => forge.open_pr(task_id, &inspection.head).await,
+        }
+        .map_err(|error| not_opened(&error))?;
+        if second.is_some()
+            && let Some(step) = on_heap(|| self.offer_second(&forge, task_id)).await?
+        {
+            return Ok(step);
+        }
+        self.mark_first_ready(&forge, task_id).await?;
         match forge
             .merge_card(task_id, action.clone())
             .await
@@ -238,6 +273,7 @@ where
                     posted,
                     problem,
                     host: opened.words.host,
+                    second_target: None,
                 })
             }
             MergeCardOutcome::Waiting { ended: true, .. } | MergeCardOutcome::Finish(_) => {
@@ -264,14 +300,18 @@ where
             PullRequestAnswer::Held { reason } => Err(AssistantToolError::Refused(format!(
                 "{reason} {ENDED_GUIDANCE}"
             ))),
-            PullRequestAnswer::Refused { reason } => Err(AssistantToolError::Refused(format!(
-                "the user already answered pull request card {card_id}, but crewdeck could not do it: {reason}"
-            ))),
-            PullRequestAnswer::CheckedAgain { .. } | PullRequestAnswer::NotPullRequest => {
+            PullRequestAnswer::Refused { reason } | PullRequestAnswer::SecondRefused { reason } => {
                 Err(AssistantToolError::Refused(format!(
-                    "pull request card {card_id} was answered and a new card is shown"
+                    "the user already answered pull request card {card_id}, but crewdeck could not do it: {reason}"
                 )))
             }
+            PullRequestAnswer::CheckedAgain { .. }
+            | PullRequestAnswer::NotPullRequest
+            | PullRequestAnswer::WithTester { .. }
+            | PullRequestAnswer::TesterConfirmed
+            | PullRequestAnswer::TesterProblem { .. } => Err(AssistantToolError::Refused(format!(
+                "pull request card {card_id} was answered and a new card is shown"
+            ))),
         }
     }
 
@@ -280,13 +320,13 @@ where
         card_id: CardId,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         let _turn = self.turn().await;
-        if !self
+        let is_merge_card = self
             .store_forge()
             .is_merge_card(card_id)
             .await
-            .map_err(|error| map_forge_error(&error))?
-        {
-            return Ok(PullRequestAnswer::NotPullRequest);
+            .map_err(|error| map_forge_error(&error))?;
+        if !is_merge_card && !self.is_second_merge_card(card_id).await? {
+            return self.answer_tester_card(card_id).await;
         }
         let forge = self.forge().await;
         on_heap(|| self.carry_out(&forge, card_id)).await
@@ -310,7 +350,9 @@ where
                     }
                     let events = reader.events(task.id)?;
                     let cards = reader.cards(task.id)?;
-                    if open_merge_card(&events, &cards).is_some() {
+                    if open_merge_card(&events, &cards).is_some()
+                        || is_in_second_stage(&events, &cards, &reader.task_pull_requests(task.id)?)
+                    {
                         waiting.push(task.id);
                         projects.insert(project.id);
                     }
@@ -348,7 +390,9 @@ where
         if self.pressed_batch_card(task_id).await?.is_some() {
             return Ok(true);
         }
-        self.refresh_in_turn(forge, task_id).await
+        let first = self.refresh_in_turn(forge, task_id).await?;
+        let second = on_heap(|| self.refresh_second(forge, task_id)).await?;
+        Ok(first || second)
     }
 
     async fn refresh_in_turn(
@@ -384,6 +428,9 @@ where
         card_id: CardId,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         let card = self.card(card_id).await?;
+        if self.is_second_merge_card(card_id).await? {
+            return on_heap(|| self.carry_out_second(forge, &card)).await;
+        }
         let task_id = card.task_id;
         let local = self.local();
         let has_checks = local
@@ -518,6 +565,7 @@ where
             }
         };
         crewdeck_types::crash_point("assistant.pull-request.after-cleanup");
+        forget_second_target(&git, task_id).await;
         local
             .settle_done(
                 task_id,
@@ -620,9 +668,19 @@ where
         label: &str,
         reason: String,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
+        self.post_note(task_id, label, &reason).await?;
+        Ok(PullRequestAnswer::Refused { reason })
+    }
+
+    async fn post_note(
+        &self,
+        task_id: TaskId,
+        label: &str,
+        reason: &str,
+    ) -> Result<(), AssistantToolError> {
         let state = self.local().state(task_id).await?;
         let title = format!("{label}: {}", state.task.title);
-        let body = format!("<p>{}</p>", escape_html(&reason));
+        let body = format!("<p>{}</p>", escape_html(reason));
         if !is_finished(state.task.state)
             && !state
                 .cards
@@ -635,7 +693,7 @@ where
                 .await
                 .map_err(map_store_error)?;
         }
-        Ok(PullRequestAnswer::Refused { reason })
+        Ok(())
     }
 
     async fn finished(&self, task_id: TaskId) -> Result<PreparePullRequest, AssistantToolError> {
@@ -732,7 +790,7 @@ pub(crate) fn has_pull_request(events: &[TaskEvent]) -> bool {
         .any(|event| matches!(event.kind, TaskEventKind::PullRequestOpened { .. }))
 }
 
-fn open_merge_card<'a>(events: &[TaskEvent], cards: &'a [Card]) -> Option<&'a Card> {
+pub(crate) fn open_merge_card<'a>(events: &[TaskEvent], cards: &'a [Card]) -> Option<&'a Card> {
     events.iter().rev().find_map(|event| match &event.kind {
         TaskEventKind::PullRequestMergeCardPosted { card_id, .. } => cards
             .iter()
