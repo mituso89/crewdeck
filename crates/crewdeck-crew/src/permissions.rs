@@ -15,6 +15,7 @@ use crewdeck_types::{
 };
 
 use crate::read_scope::{Access, ReadScope, canonicalize_lenient, is_network_path};
+use crate::ssh_commands::{SshUse, ssh_use};
 
 pub(crate) const PERMISSION_WITHDRAWN: &str = "the permission request was withdrawn";
 pub(crate) const PERMISSION_ENDED_AT_STOP: &str =
@@ -26,6 +27,8 @@ const GITLAB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it w
 const GITHUB_SIGN_IN_REFUSED: &str = "crewdeck refused your command because it would print this computer's GitHub sign-in. This project finishes with a pull request: crewdeck pushes the task branch and opens the pull request itself, and only the user can merge it. You do not need the sign-in, so do not try to read it another way. Commit your work and go on with the task.";
 const AZURE_DEVOPS_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const KEY_STORE_REFUSED: &str = "crewdeck refused your command because it would read this computer's key store. crewdeck keeps the user's service keys there and never gives them to a crewmate, so do not try to read them another way. Go on with the task without them, and say so in your report if the task cannot be finished without a key.";
+const CREWDECK_THERE_REFUSED: &str = "crewdeck refused your command because it would run crewdeck on another computer through SSH. Only the user gives orders to crewdeck there, so do not try to run it another way. Go on with the task without it, and say so in your report if the task cannot be finished without it.";
+const REACHES_ANOTHER_COMPUTER: &str = "This command reaches another computer with your SSH sign-in. If you allow it, it can control that computer as you.";
 
 pub(crate) struct ReviewerPermissions {
     report_status_rule: String,
@@ -154,6 +157,7 @@ pub(crate) struct BuilderPermissions {
     github_tokens: GitHubTokens,
     explained_sign_in: AtomicBool,
     explained_key_store: AtomicBool,
+    explained_crewdeck_there: AtomicBool,
     shell_folders: Arc<ShellFolders>,
 }
 
@@ -212,6 +216,7 @@ impl BuilderPermissions {
             shell_folders,
             explained_sign_in: AtomicBool::new(false),
             explained_key_store: AtomicBool::new(false),
+            explained_crewdeck_there: AtomicBool::new(false),
         }
     }
 
@@ -331,6 +336,13 @@ impl BuilderPermissions {
                     .await;
                 return PermissionDecision::RejectOnce;
             }
+            let ssh = commands.iter().filter_map(|command| ssh_use(command)).max();
+            if ssh == Some(SshUse::RunsCrewdeckThere) {
+                tracing::info!(session_id = %self.cards.session_id, "builder shell command for crewdeck on another computer rejected");
+                self.explain_refusal(&self.explained_crewdeck_there, CREWDECK_THERE_REFUSED)
+                    .await;
+                return PermissionDecision::RejectOnce;
+            }
             let secret = secret.or_else(|| {
                 commands.iter().find_map(|command| {
                     if workdirs.is_empty() {
@@ -344,6 +356,12 @@ impl BuilderPermissions {
             if let Some(path) = secret {
                 tracing::info!(session_id = %self.cards.session_id, path = %path.display(), "builder shell secret path rejected");
                 return PermissionDecision::RejectOnce;
+            }
+            if ssh.is_some() {
+                return self
+                    .cards
+                    .decide_inner_with_note(request, Some(REACHES_ANOTHER_COMPUTER))
+                    .await;
             }
             if let Some(command) = self.rememberable_command(call, &request, &commands) {
                 if self.cards.allow_remembered(&command).await {
@@ -1318,11 +1336,11 @@ mod builder_credential_tests {
     };
     use crewdeck_store::{NewAgentSession, Store};
     use crewdeck_types::{
-        AgentKind, AgentSessionId, CardPurpose, InboxMessageBody, InboxRecipient, SessionRole,
-        TaskId,
+        AgentKind, AgentSessionId, Card, CardPurpose, CardShape, InboxMessageBody, InboxRecipient,
+        SessionRole, TaskId,
     };
 
-    use super::{BuilderPermissions, CardPermissions};
+    use super::{BuilderPermissions, CardPermissions, REACHES_ANOTHER_COMPUTER};
     use crate::read_scope::ReadScope;
 
     struct Fixture {
@@ -1773,6 +1791,96 @@ mod builder_credential_tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_reaches_another_computer_warns_and_is_never_remembered() {
+        let fixture = remembering_fixture().await;
+        fixture
+            .store
+            .writer()
+            .add_computer("mac-mini".to_owned(), "mac-mini".to_owned())
+            .await
+            .expect("computer");
+        for command in [
+            "ssh mac-mini uptime",
+            "ssh me@not-listed.example uptime",
+            "scp notes.txt mac-mini:",
+            "sftp mac-mini",
+            "rsync -a src/ mac-mini:src/",
+        ] {
+            assert!(
+                crewdeck_types::check_rememberable(command).is_err(),
+                "{command}"
+            );
+            let card = card_for_rejected_request(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(card.remember_command, None, "{command}");
+            assert!(
+                card.body_html.starts_with(&format!(
+                    "<p>Warning: {REACHES_ANOTHER_COMPUTER}</p><pre><code>{command}</code></pre>"
+                )),
+                "{}",
+                card.body_html
+            );
+            let CardShape::Decision { options, .. } = &card.shape else {
+                panic!("{:?}", card.shape);
+            };
+            let offered = options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(offered, ["allow", "reject"], "{command}");
+        }
+        assert_eq!(explained(&fixture, "another computer"), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_runs_crewdeck_on_another_computer_is_rejected_and_explained_once() {
+        let fixture = Fixture::new(None).await;
+        for command in [
+            "ssh mac-mini crewdeck-cli tasks",
+            "ssh me@not-listed.example 'cd work && crewdeck-cli run'",
+            "ssh mac-mini crewdeck",
+        ] {
+            assert_rejected_without_card(&fixture, command_request(command)).await;
+        }
+        let mut two_reports = command_request("uptime");
+        two_reports.command = Some("ssh mac-mini crewdeck-cli tasks".to_owned());
+        assert_rejected_without_card(&fixture, two_reports).await;
+
+        assert_eq!(explained(&fixture, "another computer"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_without_ssh_gets_the_same_card_as_before() {
+        let fixture = remembering_fixture().await;
+        for (command, remembers) in [
+            ("make test", true),
+            ("grep -rn ssh docs", false),
+            ("crewdeck-cli tasks", false),
+        ] {
+            let card = card_for_rejected_request(
+                &fixture,
+                shell_request(serde_json::json!({"command":command})),
+            )
+            .await;
+            assert_eq!(card.remember_command.is_some(), remembers, "{command}");
+            assert!(
+                card.body_html
+                    .starts_with(&format!("<pre><code>{command}</code></pre>")),
+                "{}",
+                card.body_html
+            );
+        }
+        assert_allowed_without_card(
+            &fixture,
+            shell_request(serde_json::json!({"command":REMEMBERED})),
+        )
+        .await;
+    }
+
     fn explained(fixture: &Fixture, reason: &str) -> usize {
         fixture
             .store
@@ -1998,6 +2106,12 @@ mod builder_credential_tests {
         fixture: &Fixture,
         request: PermissionRequest,
     ) -> Option<String> {
+        card_for_rejected_request(fixture, request)
+            .await
+            .remember_command
+    }
+
+    async fn card_for_rejected_request(fixture: &Fixture, request: PermissionRequest) -> Card {
         let described = format!("{request:?}");
         let deciding = fixture.permissions.decide(request);
         tokio::pin!(deciding);
@@ -2033,7 +2147,7 @@ mod builder_credential_tests {
             .await
             .expect("decision");
         assert_eq!(decision, PermissionDecision::RejectOnce);
-        card.remember_command
+        card
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -473,7 +473,7 @@ impl ReadScope {
     }
 }
 
-const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
+pub(crate) const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
 
 #[cfg(not(windows))]
 fn shell_scan_words(words: &[String], _: &str) -> Vec<String> {
@@ -616,7 +616,7 @@ fn command_path_like(fragment: &str) -> bool {
         || crewdeck_git::is_env_file_name(Path::new(fragment))
 }
 
-fn shell_segments(command: &str) -> Vec<String> {
+pub(crate) fn shell_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let mut single = false;
@@ -749,12 +749,12 @@ fn shell_assignment(word: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
 }
 
-enum NestedShellCommand {
+pub(crate) enum NestedShellCommand {
     Subprocess(String),
     SameShell(String),
 }
 
-fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
+pub(crate) fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     let invocation = shell_invocation(words)?;
     let command = *invocation.first()?;
     let arguments = &invocation[1..];
@@ -768,7 +768,7 @@ fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     shell_script_argument(arguments).map(|script| NestedShellCommand::Subprocess(script.to_owned()))
 }
 
-fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
+pub(crate) fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
     let words = shell_command_words(words);
     let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
     while matches!(

@@ -173,6 +173,21 @@ Put this in front of the key in `~/.ssh/authorized_keys` on the other computer, 
 restrict,command="/usr/bin/crewdeck-cli connect" ssh-ed25519 ...
 ```
 
+## When a crewmate uses SSH
+
+A shell command that a crewmate runs on this computer can use your SSH sign-in, so it can reach your other computers as you.
+crewdeck has its own rule for `ssh`, `scp`, `sftp` and `rsync` over SSH, for the computers in Settings > Computers and for every other computer:
+
+- The permission card starts with a warning that the command can control that computer as you.
+- You can only allow it once. Such a command can never be remembered.
+- A command that plainly runs `crewdeck` or `crewdeck-cli` on the other computer is refused without a card, and the crewmate is told why once.
+  Give such orders yourself.
+
+This is best effort, like the other rules for shell commands.
+crewdeck reads the command, not what it starts: SSH inside a script, a `make` target or another program gives no warning, and neither does `git` over SSH.
+A command that starts crewdeck on the other computer in a way crewdeck does not recognise, for example through a pipe, a variable or a script there, gets the card with the warning instead of the refusal.
+So read every card before you allow it.
+
 ## Limits
 
 - This was tested on Linux only, with an SSH server on the same computer, also through a hop, and with scripted agents.
