@@ -81,7 +81,7 @@ The commit on the separate branch is not the commit that was checked and reviewe
 So crewdeck runs the required checks on it again.
 A commit that a crewmate made by hand also gets a [review](guide.md#review) of its own, unless the project's care is `Quick`.
 
-`crewdeck/second/<task-id>` is the only branch that crewdeck may replace on the code host, because a later fix starts again from the tester's branch.
+`crewdeck/second/<task-id>` is the only branch that crewdeck may replace on the code host, because a later fix, or work that the code host refused, starts again from the tester's branch.
 It replaces only a commit that it pushed there itself; if someone else pushed to that branch, crewdeck stops and says so.
 The task branch is never force pushed.
 

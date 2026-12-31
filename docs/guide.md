@@ -1249,7 +1249,7 @@ Finishing never removes uncommitted changes: the card names them and waits until
 `Discard` on an open pull request keeps uncommitted changes at the same kept ref.
 The receipt says what happened: merged, merged without the newer commits, merged at another commit, merged without a review, or closed without merging.
 After `Discard` you can [start the task again](#starting-a-discarded-task-again); a task whose pull request was merged or closed cannot be started again.
-crewdeck opens one pull request for a task, and one more only in a project with a [second target](two-pull-requests.md).
+crewdeck opens one pull request for a task, and more only in a project with a [second target](two-pull-requests.md).
 If you reopen a closed pull request on GitHub, crewdeck offers to merge it again.
 
 **When you press Merge.**
@@ -1278,7 +1278,7 @@ The branch on GitHub is not deleted by crewdeck.
 A task that already has a merge card, or a pull request, finishes the way it started.
 Every other task follows the setting at the moment its finished work is offered.
 
-If the pull request conflicts with its target branch, the crewmate merges the target branch into the task branch instead of rebasing, because a rebase would need a force push.
+If the pull request conflicts with the task's own target branch, the crewmate merges that branch into the task branch instead of rebasing, because a rebase would need a force push.
 
 ### Starting a discarded task again
 
