@@ -25,6 +25,7 @@ pub(crate) struct WebApi {
     timeout: Duration,
     token_header: HeaderName,
     token: HeaderValue,
+    extra_header: Option<(HeaderName, HeaderValue)>,
 }
 
 #[derive(Debug)]
@@ -74,7 +75,13 @@ impl WebApi {
             timeout,
             token_header,
             token,
+            extra_header: None,
         })
+    }
+
+    pub(crate) fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
+        self.extra_header = Some((name, value));
+        self
     }
 
     pub(crate) async fn get<T: DeserializeOwned>(
@@ -115,6 +122,9 @@ impl WebApi {
             .header(USER_AGENT, "crewdeck")
             .header(ACCEPT, "application/json")
             .header(self.token_header.clone(), self.token.clone());
+        if let Some((name, value)) = &self.extra_header {
+            request = request.header(name.clone(), value.clone());
+        }
         if let Some(body) = body {
             request = request
                 .header(CONTENT_TYPE, "application/json")
@@ -134,7 +144,7 @@ impl WebApi {
             }
             answer.extend_from_slice(&part);
         }
-        if status.is_success() {
+        if status.is_success() && status != StatusCode::NON_AUTHORITATIVE_INFORMATION {
             return Ok(answer);
         }
         Err(Failure {
@@ -182,7 +192,7 @@ impl WebApi {
                 address,
                 to: moved_to.unwrap_or_else(|| "another address".to_owned()),
             },
-            401 => Error::TokenRefused { host, address },
+            203 | 401 => Error::TokenRefused { host, address },
             403 => Error::NotPermitted {
                 host,
                 by: host,
@@ -202,6 +212,18 @@ impl WebApi {
             },
         }
     }
+}
+
+pub(crate) fn encoded(path: &str) -> String {
+    let mut text = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    text
 }
 
 fn client(on_this_computer: bool) -> reqwest::Result<Client> {

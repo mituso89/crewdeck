@@ -4,8 +4,8 @@ A service key is a password-like text that another service gives you, for exampl
 You save it in crewdeck once, and crewdeck uses it itself when it talks to that service for you.
 crewdeck never gives a key to the assistant or a crewmate, and it never writes one to a card, a log, a task record or its data folder.
 
-crewdeck uses these keys for the GitLab servers in Settings > Code hosts.
-Add the token of a server there, not here: crewdeck then saves the key itself, under the right service and name; see [Code hosts](code-hosts.md#gitlab).
+crewdeck uses these keys for the GitLab servers and Azure DevOps organizations in Settings > Code hosts.
+Add such a token there, not here: crewdeck then saves the key itself, under the right service and name; see [Code hosts](code-hosts.md).
 The addresses and signing keys of your [hooks](hooks.md) are kept in the same place, and crewdeck adds and deletes them together with the hook.
 
 ## In the desktop app
@@ -22,14 +22,14 @@ Start the core with `crewdeck-cli run`, then use a second terminal.
 To add a key that is in a file:
 
 ```sh
-crewdeck-cli service-key add --service "Azure DevOps" --name work < token.txt
+crewdeck-cli service-key add --service "Example" --name work < token.txt
 ```
 
 To paste a key without showing it, in bash or zsh:
 
 ```sh
 read -rs KEY
-printf %s "$KEY" | crewdeck-cli service-key add --service "Azure DevOps" --name work
+printf %s "$KEY" | crewdeck-cli service-key add --service "Example" --name work
 unset KEY
 ```
 

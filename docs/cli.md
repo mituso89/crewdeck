@@ -149,7 +149,7 @@ crewdeck-cli --data-dir ./data finish-mode --project ~/src/example pull-request
 
 `finish-mode` chooses how the project's finished tasks leave their task branch.
 `land` merges on this computer and pushes nothing; it is the default.
-`pull-request` lets crewdeck push each finished and reviewed task branch to `origin` and open a pull request for it on GitHub, or a merge request on GitLab, without asking first.
+`pull-request` lets crewdeck push each finished and reviewed task branch to `origin` and open a pull request for it on GitHub or Azure DevOps, or a merge request on GitLab, without asking first.
 The pull request is merged only after `merge` is answered on its card; see [Pull request](guide.md#pull-request).
 A task that already has a merge card or a pull request keeps the way it started with.
 The project is `--project` or the current directory.
@@ -438,18 +438,20 @@ The project is `--project` or the current directory, and it must already be regi
 
 ```sh
 crewdeck-cli --data-dir ./data code-host add --kind gitlab --address gitlab.com < token.txt
+crewdeck-cli --data-dir ./data code-host add --kind azure-devops --address dev.azure.com/example < token.txt
 crewdeck-cli --data-dir ./data code-host list
 crewdeck-cli --data-dir ./data code-host list --json
 crewdeck-cli --data-dir ./data code-host delete <HOST_ID>
 ```
 
-`code-host` manages the servers described in [Code hosts](code-hosts.md#gitlab).
+`code-host` manages the GitLab servers and Azure DevOps organizations described in [Code hosts](code-hosts.md).
 `add` reads the access token from standard input, like `service-key add`, and asks the server whether it works before anything is saved.
 Running `add` again for the same address replaces its token.
 `list` prints one line per server, and never the token:
 
 ```text
 <host-id>  GitLab  <address>  token saved <date>
+<host-id>  Azure DevOps  dev.azure.com/<organization>  token saved <date>
 ```
 
 The end of the line says so when the token is missing or is only in memory.
@@ -461,7 +463,7 @@ All three require a running `crewdeck-cli run` process.
 ### `service-key`
 
 ```sh
-crewdeck-cli --data-dir ./data service-key add --service "Azure DevOps" --name work < token.txt
+crewdeck-cli --data-dir ./data service-key add --service "Example" --name work < token.txt
 crewdeck-cli --data-dir ./data service-key list
 crewdeck-cli --data-dir ./data service-key list --json
 crewdeck-cli --data-dir ./data service-key delete <KEY_ID>

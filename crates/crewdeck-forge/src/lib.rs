@@ -1,3 +1,4 @@
+mod azure;
 mod card;
 mod connection;
 mod ending;
@@ -78,6 +79,7 @@ pub struct Forge {
     gh: gh::Gh,
     connections: Connections,
     gitlab: gitlab::GitLab,
+    azure: azure::AzureDevOps,
     #[cfg(test)]
     scripted: Option<Arc<dyn CodeHost>>,
     read_delay: Duration,
@@ -125,6 +127,7 @@ impl Forge {
         let connections = Connections::new(Arc::clone(&store));
         Self {
             gitlab: gitlab::GitLab::new(connections.clone()),
+            azure: azure::AzureDevOps::new(connections.clone()),
             connections,
             #[cfg(test)]
             scripted: None,
@@ -164,12 +167,14 @@ impl Forge {
     pub fn with_keys(mut self, keys: Keys) -> Self {
         self.connections.keys = keys;
         self.gitlab.connections = self.connections.clone();
+        self.azure.connections = self.connections.clone();
         self
     }
 
     #[must_use]
     pub fn with_answer_timeout(mut self, timeout: Duration) -> Self {
         self.gitlab.timeout = timeout;
+        self.azure.timeout = timeout;
         self
     }
 
@@ -180,6 +185,8 @@ impl Forge {
         }
         if gitlab::is_request_url(url) {
             &self.gitlab
+        } else if azure::is_request_url(url) {
+            &self.azure
         } else {
             &self.gh
         }
@@ -192,6 +199,7 @@ impl Forge {
             let (kind, repo) = self.connections.project_at(&origin).await?;
             return Ok(match kind {
                 CodeHostKind::GitLab => (&self.gitlab, repo),
+                CodeHostKind::AzureDevOps => (&self.azure, repo),
             });
         }
         let repo = git.remote_repo_id().await.map_err(no_origin)?;
@@ -289,6 +297,7 @@ impl Forge {
                 .await
                 .map(Standing::new),
         };
+        let state = self.settle_failed(state, &record, &standing).await?;
         let (standing, work) = self.checked_work(&state, &record, standing).await;
         self.ensure_card(&state, &record, standing, work, action)
             .await
@@ -322,8 +331,9 @@ impl Forge {
         };
         let record =
             card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
-        let standing = self.standing(&state, &record.url).await?;
-        let (standing, work) = self.checked_work(&state, &record, Ok(standing)).await;
+        let standing = Ok(self.standing(&state, &record.url).await?);
+        let state = self.settle_failed(state, &record, &standing).await?;
+        let (standing, work) = self.checked_work(&state, &record, standing).await;
         let standing = standing?;
         if let Standing::Open(status) = &standing
             && status.is_undecided()
@@ -488,7 +498,7 @@ impl Forge {
                 {
                     return self.merged(card.task_id, record).await;
                 }
-                Some(Ok(status)) if status.head != record.head => break,
+                Some(Ok(status)) if status.head != record.head || status.merge_failed => break,
                 _ => {}
             }
         }
@@ -497,21 +507,18 @@ impl Forge {
         {
             return self.merged_elsewhere(card.task_id, status).await;
         }
-        if let Some(reason) = refused {
-            return self
-                .refuse(
-                    card,
-                    record,
-                    None,
-                    format!(
-                        "{} refused the merge, and nothing was merged. {reason}",
-                        self.host_of(&record.url).words().host
-                    ),
-                )
-                .await;
+        let failed = match &last {
+            Some(Ok(status)) if status.head == record.head => status.failed_merge(),
+            _ => None,
+        };
+        let host = self.host_of(&record.url);
+        if let Some(reason) = refused.or(failed) {
+            let reason = refused_reason(host.words(), &reason);
+            return self.refuse(card, record, None, reason).await;
         }
         if let Some(Ok(status)) = &last
             && status.head != record.head
+            && !(host.merges_in_background() && status.state == PullRequestState::Open)
         {
             let reason = moved_reason(status, &record.head);
             return self
@@ -537,6 +544,37 @@ impl Forge {
             },
         )
         .await
+    }
+
+    async fn settle_failed(
+        &self,
+        state: TaskState,
+        record: &PullRequestRecord,
+        standing: &Result<Standing>,
+    ) -> Result<TaskState> {
+        let Ok(Standing::Open(status)) = standing else {
+            return Ok(state);
+        };
+        if status.head != record.head {
+            return Ok(state);
+        }
+        let sent = unsettled_pull_request_merge(&state.events, &record.url, &record.head);
+        let (Some(card_id), Some(reason)) = (sent, status.failed_merge()) else {
+            return Ok(state);
+        };
+        let task_id = state.task.id;
+        self.store
+            .writer()
+            .record_pull_request_merge_refused(
+                task_id,
+                card_id,
+                record.url.clone(),
+                record.head.clone(),
+                None,
+                refused_reason(status.words, &reason),
+            )
+            .await?;
+        self.state(task_id).await
     }
 
     async fn press_problem(
@@ -1036,9 +1074,12 @@ pub async fn check_code_host_token(
     kind: CodeHostKind,
     address: &str,
     token: &SecretText,
-) -> Result<String> {
+) -> Result<()> {
     match kind {
-        CodeHostKind::GitLab => gitlab::account(address, token, web::ANSWER_TIMEOUT).await,
+        CodeHostKind::GitLab => gitlab::account(address, token, web::ANSWER_TIMEOUT)
+            .await
+            .map(drop),
+        CodeHostKind::AzureDevOps => azure::check_token(address, token, web::ANSWER_TIMEOUT).await,
     }
 }
 
@@ -1063,6 +1104,13 @@ async fn has_uncommitted_changes(git: &Git, task_id: TaskId) -> crewdeck_git::Re
         Err(error) => return Err(error),
     };
     Ok(!git.inspect(&worktree).await?.dirty_files.is_empty())
+}
+
+fn refused_reason(words: HostWords, reason: &str) -> String {
+    format!(
+        "{} refused the merge, and nothing was merged. {reason}",
+        words.host
+    )
 }
 
 fn moved_reason(status: &PullRequest, expected: &str) -> String {

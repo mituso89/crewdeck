@@ -976,7 +976,7 @@ async fn github_tokens_reach_an_agent_only_when_they_are_not_withheld() {
     }
 }
 
-const CODE_HOST_TOKENS: [&str; 7] = [
+const CODE_HOST_TOKENS: [&str; 9] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -984,6 +984,8 @@ const CODE_HOST_TOKENS: [&str; 7] = [
     "GITLAB_TOKEN",
     "GITLAB_ACCESS_TOKEN",
     "OAUTH_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
+    "SYSTEM_ACCESSTOKEN",
 ];
 
 struct ToolStartup {

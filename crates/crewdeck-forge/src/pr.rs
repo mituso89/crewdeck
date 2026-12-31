@@ -34,6 +34,7 @@ pub struct PullRequest {
     pub branch: String,
     pub base: String,
     pub cross_repository: bool,
+    pub merge_failed: bool,
     pub checks: Vec<CheckResult>,
     pub readiness: MergeReadiness,
     pub words: HostWords,
@@ -75,6 +76,12 @@ impl PullRequest {
 
     pub(crate) fn is_undecided(&self) -> bool {
         self.state == PullRequestState::Open && self.readiness.answer == MergeAnswer::Undecided
+    }
+
+    pub(crate) fn failed_merge(&self) -> Option<String> {
+        self.merge_failed
+            .then(|| self.readiness_problem())
+            .flatten()
     }
 
     pub(crate) fn check_lines(&self) -> Vec<String> {

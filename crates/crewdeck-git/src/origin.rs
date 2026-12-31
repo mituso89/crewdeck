@@ -64,7 +64,7 @@ impl OriginAddress {
     fn new(scheme: OriginScheme, host: &str, port: Option<u16>, path: &str) -> Option<Self> {
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
-        let is_plain = !path.contains(['?', '#', '\\', '%'])
+        let is_plain = !path.contains(['?', '#', '\\'])
             && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
         (!host.is_empty() && is_plain).then(|| Self {
             scheme,
@@ -105,6 +105,13 @@ mod tests {
                 "acme/demo",
             ),
             ("http://[::1]/acme/demo", Http, "[::1]", None, "acme/demo"),
+            (
+                "https://example@dev.azure.com/example/My%20Shop/_git/web",
+                Https,
+                "dev.azure.com",
+                None,
+                "example/My%20Shop/_git/web",
+            ),
             (
                 "git@gitlab.com:acme/tools/demo.git",
                 Ssh,

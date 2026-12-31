@@ -66,6 +66,14 @@ impl CodeHost for ScriptedHost {
         WORDS
     }
 
+    fn merges_in_background(&self) -> bool {
+        false
+    }
+
+    fn reports_behind(&self) -> bool {
+        true
+    }
+
     fn find<'a>(
         &'a self,
         _dir: &'a Path,
@@ -164,6 +172,7 @@ fn ready_request() -> PullRequest {
         branch: "crewdeck/task/1".to_owned(),
         base: "main".to_owned(),
         cross_repository: false,
+        merge_failed: false,
         checks: vec![CheckResult {
             name: "test".to_owned(),
             state: CheckState::Passed,

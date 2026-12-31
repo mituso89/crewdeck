@@ -16,8 +16,7 @@ use crate::seat::{Stop, stop_requested};
 
 const KEPT_OUTPUT_BYTES: usize = 16 * 1024;
 const RETRY_DELAY: Duration = Duration::from_secs(5);
-const OTHER_HOST_TOKEN_ENV: [&str; 3] =
-    ["CI_JOB_TOKEN", "AZURE_DEVOPS_EXT_PAT", "SYSTEM_ACCESSTOKEN"];
+const CI_JOB_TOKEN_ENV: &str = "CI_JOB_TOKEN";
 
 pub(crate) async fn run_waiting_checks(
     store: Arc<Store>,
@@ -132,7 +131,7 @@ async fn command_in(folder: &Path, check: &CheckCommand) -> Result<Command, Stri
         .current_dir(folder)
         .env("PATH", found.path_env)
         .env(AGENT_SESSION_VAR, "1");
-    for token in CODE_HOST_TOKEN_ENV.into_iter().chain(OTHER_HOST_TOKEN_ENV) {
+    for token in CODE_HOST_TOKEN_ENV.into_iter().chain([CI_JOB_TOKEN_ENV]) {
         command.env_remove(token);
     }
     Ok(command)

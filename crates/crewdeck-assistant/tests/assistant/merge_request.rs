@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use axum::http::Method;
 use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
@@ -6,6 +8,7 @@ use crewdeck_store::BatchState;
 use crewdeck_types::{CareLevel, FinishMode, TaskState};
 use serde_json::{Value, json};
 
+use crate::azure::FakeAzure;
 use crate::batch::{Finished, Shelf, batch_state, settle};
 use crate::finish::{
     answer, answer_with_note, create_spawn_turn, crew_commit_turn, quick_fixture, run_git,
@@ -15,7 +18,7 @@ use crate::gitlab::FakeGitLab;
 use crate::pull_request::{note, set_mode};
 use crate::support::{Fixture, git_output, immediate_turn, read_log_lines, received_prompts};
 
-async fn gitlab_fixture() -> (Fixture, FakeGitLab) {
+async fn finish_fixture() -> Fixture {
     let turns = json!([
         create_spawn_turn(),
         settle_turn(),
@@ -23,26 +26,51 @@ async fn gitlab_fixture() -> (Fixture, FakeGitLab) {
         immediate_turn()
     ]);
     let crew_turns = json!([crew_commit_turn(), immediate_turn()]);
-    let mut fixture = quick_fixture(&turns, &crew_turns).await;
+    quick_fixture(&turns, &crew_turns).await
+}
+
+async fn gitlab_fixture() -> (Fixture, FakeGitLab) {
+    let mut fixture = finish_fixture().await;
     let gitlab = connect_gitlab(&mut fixture).await;
     (fixture, gitlab)
 }
 
-async fn connect_gitlab(fixture: &mut Fixture) -> FakeGitLab {
+async fn azure_fixture() -> (Fixture, FakeAzure) {
+    let mut fixture = finish_fixture().await;
+    let azure = connect_azure(&mut fixture).await;
+    (fixture, azure)
+}
+
+fn bare_remote(fixture: &Fixture) -> PathBuf {
     let dir = fixture.dir.path();
-    let repo = dir.join("repo");
-    let remote = dir.join("origin.git");
     run_git(dir, &["init", "-q", "--bare", "origin.git"]);
-    let gitlab = FakeGitLab::start(remote.clone()).await;
-    let origin = gitlab.origin();
-    run_git(&repo, &["remote", "add", "origin", &origin]);
+    dir.join("origin.git")
+}
+
+async fn use_origin(fixture: &mut Fixture, remote: &Path, origin: &str) {
+    let repo = fixture.dir.path().join("repo");
+    run_git(&repo, &["remote", "add", "origin", origin]);
     let instead = format!("url.{}.insteadOf", remote.display());
-    run_git(&repo, &["config", &instead, &origin]);
+    run_git(&repo, &["config", &instead, origin]);
     run_git(&repo, &["push", "-q", "origin", "main"]);
     fixture.gh_search_path = Some("".into());
-    fixture.keys = gitlab.connect(&fixture.store).await;
     set_mode(fixture, FinishMode::PullRequest).await;
+}
+
+async fn connect_gitlab(fixture: &mut Fixture) -> FakeGitLab {
+    let remote = bare_remote(fixture);
+    let gitlab = FakeGitLab::start(remote.clone()).await;
+    use_origin(fixture, &remote, &gitlab.origin()).await;
+    fixture.keys = gitlab.connect(&fixture.store).await;
     gitlab
+}
+
+async fn connect_azure(fixture: &mut Fixture) -> FakeAzure {
+    let remote = bare_remote(fixture);
+    let azure = FakeAzure::start(remote.clone()).await;
+    use_origin(fixture, &remote, &azure.origin()).await;
+    fixture.keys = azure.connect(&fixture.store).await;
+    azure
 }
 
 struct Pair {
@@ -232,4 +260,39 @@ async fn a_gitlab_project_that_may_want_current_branches_gets_no_shared_card() {
         assert!(gitlab.calls(&Method::PUT, "/merge").is_empty());
         pair.stop().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_azure_devops_task_goes_from_the_message_to_the_merged_pull_request() {
+    let (fixture, azure) = azure_fixture().await;
+    azure.lock().commit_statuses =
+        vec![json!({ "id": 1, "state": "succeeded", "context": { "name": "ci" } })];
+    let (assistant, crew) = fixture.start().await;
+    fixture.post_user("add hello.txt").await;
+    let (opened, card) = wait_for_merge_card(&fixture).await;
+    assert!(
+        card.body_html.contains("Pull request !7"),
+        "{}",
+        card.body_html
+    );
+
+    answer(&fixture, &card, "merge").await;
+    wait_until(
+        || task(&fixture, opened.id).state == TaskState::Done,
+        "the merged task to finish",
+    )
+    .await;
+    assert_eq!(azure.lock().completions.len(), 1);
+    let receipt = note(&fixture, opened.id, "Merged").expect("receipt");
+    for shown in [
+        "The pull request is merged on Azure DevOps at commit",
+        "The branch on Azure DevOps was not deleted by crewdeck.",
+    ] {
+        assert!(
+            receipt.body_html.contains(shown),
+            "{shown}: {}",
+            receipt.body_html
+        );
+    }
+    fixture.stop(assistant, crew).await;
 }

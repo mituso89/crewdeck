@@ -2,12 +2,16 @@ use std::fmt::Debug;
 use std::path::Path;
 use std::pin::Pin;
 
-use crate::{Error, PullRequest, Result, gitlab};
+use crate::{Error, PullRequest, Result, azure, gitlab};
 
 pub(crate) type HostCall<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub(crate) trait CodeHost: Debug + Send + Sync {
     fn words(&self) -> HostWords;
+
+    fn merges_in_background(&self) -> bool;
+
+    fn reports_behind(&self) -> bool;
 
     fn find<'a>(
         &'a self,
@@ -68,6 +72,8 @@ impl HostWords {
     pub fn of_request(url: &str) -> Self {
         if gitlab::is_request_url(url) {
             Self::GITLAB
+        } else if azure::is_request_url(url) {
+            Self::AZURE_DEVOPS
         } else {
             Self::GITHUB
         }

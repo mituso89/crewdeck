@@ -10,15 +10,17 @@ use crate::{CodeHostId, KeyLink, SecretText};
 #[serde(rename_all = "camelCase")]
 pub enum CodeHostKind {
     GitLab,
+    AzureDevOps,
 }
 
 impl CodeHostKind {
-    pub const ALL: [Self; 1] = [Self::GitLab];
+    pub const ALL: [Self; 2] = [Self::GitLab, Self::AzureDevOps];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::GitLab => "gitLab",
+            Self::AzureDevOps => "azureDevOps",
         }
     }
 
@@ -26,6 +28,7 @@ impl CodeHostKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::GitLab => "GitLab",
+            Self::AzureDevOps => "Azure DevOps",
         }
     }
 }

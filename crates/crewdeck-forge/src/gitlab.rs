@@ -13,7 +13,7 @@ use crate::pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
 };
-use crate::web::{self, Failure, WebApi};
+use crate::web::{self, Failure, WebApi, encoded};
 use crate::{Error, Result};
 
 const HOST: &str = "GitLab";
@@ -49,6 +49,14 @@ struct Project {
 impl CodeHost for GitLab {
     fn words(&self) -> HostWords {
         HostWords::GITLAB
+    }
+
+    fn merges_in_background(&self) -> bool {
+        false
+    }
+
+    fn reports_behind(&self) -> bool {
+        true
     }
 
     fn find<'a>(
@@ -204,6 +212,7 @@ impl GitLab {
             branch: raw.source_branch,
             base: raw.target_branch,
             cross_repository: raw.source_project_id != Some(raw.target_project_id),
+            merge_failed: false,
             checks,
             words: HostWords::GITLAB,
         })
@@ -315,18 +324,6 @@ fn split_request_url(url: &str) -> Option<(&str, u64)> {
 
 fn request_url(repo: &str, number: u64) -> String {
     format!("{repo}{REQUEST_PATH}{number}")
-}
-
-fn encoded(path: &str) -> String {
-    let mut text = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            text.push(char::from(byte));
-        } else {
-            text.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    text
 }
 
 fn create_refusal(failure: Failure, branch: &str) -> Error {

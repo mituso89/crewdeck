@@ -45,6 +45,14 @@ impl CodeHost for Gh {
         HostWords::GITHUB
     }
 
+    fn merges_in_background(&self) -> bool {
+        false
+    }
+
+    fn reports_behind(&self) -> bool {
+        true
+    }
+
     fn find<'a>(
         &'a self,
         dir: &'a Path,
@@ -622,6 +630,7 @@ impl PullRequest {
             branch: raw.head_ref_name,
             base: raw.base_ref_name,
             cross_repository: raw.is_cross_repository,
+            merge_failed: false,
             checks,
             readiness: MergeReadiness {
                 draft: raw.is_draft,

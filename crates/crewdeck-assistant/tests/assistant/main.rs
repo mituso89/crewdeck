@@ -5,6 +5,12 @@
 )]
 
 mod attachments;
+#[expect(
+    dead_code,
+    reason = "the forge tests use more of this scripted server than these tests"
+)]
+#[path = "../../../crewdeck-forge/tests/support/azure.rs"]
+mod azure;
 mod batch;
 mod behavior;
 mod checks;

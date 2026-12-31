@@ -150,7 +150,7 @@ export function AddServiceKeyRow({ actions }: { actions: ServiceKeyActions }) {
           <input
             className="settings-input"
             value={service}
-            placeholder="Service, such as Azure DevOps"
+            placeholder="Service, such as Example"
             aria-label="New key service"
             onChange={(event) => setService(event.target.value)}
           />

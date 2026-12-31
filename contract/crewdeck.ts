@@ -142,7 +142,7 @@ export interface ClipboardPicture {
 
 export type CodeHostId = string;
 
-export type CodeHostKind = "gitLab";
+export type CodeHostKind = "gitLab" | "azureDevOps";
 
 export type CodeHostToken =
   | { kind: "saved"; updatedAtMs: number }

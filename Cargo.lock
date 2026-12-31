@@ -1048,10 +1048,13 @@ name = "crewdeck-forge"
 version = "0.5.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
+ "crewdeck-forge",
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
  "dom_query",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

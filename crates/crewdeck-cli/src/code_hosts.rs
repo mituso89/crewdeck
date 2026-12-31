@@ -15,12 +15,14 @@ const HOST_ANSWER_WAIT: Duration = Duration::from_secs(120);
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum KindChoice {
     Gitlab,
+    AzureDevops,
 }
 
 impl From<KindChoice> for CodeHostKind {
     fn from(choice: KindChoice) -> Self {
         match choice {
             KindChoice::Gitlab => Self::GitLab,
+            KindChoice::AzureDevops => Self::AzureDevOps,
         }
     }
 }

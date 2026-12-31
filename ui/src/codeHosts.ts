@@ -4,12 +4,13 @@ import { dateTime } from "./record";
 import type { RowCopy, SettingRowSpec } from "./settingsState";
 
 export const codeHostsIntro =
-  "The servers where projects that finish with a pull request live. github.com is not in this list: it works through the gh program and your own sign-in. For GitLab, on gitlab.com or on your own server, add the address and an access token.";
+  "The servers where projects that finish with a pull request live. github.com is not in this list: it works through the gh program and your own sign-in. For GitLab, on gitlab.com or on your own server, and for an Azure DevOps organization, add the address and an access token.";
 
 interface CodeHostKindCopy {
   name: string;
   server: string;
   startAddress: string;
+  exampleAddress: string;
   requests: string;
   add: RowCopy;
 }
@@ -19,11 +20,24 @@ export const codeHostKinds: Record<CodeHostKind, CodeHostKindCopy> = {
     name: "GitLab",
     server: "GitLab server",
     startAddress: "gitlab.com",
+    exampleAddress: "gitlab.com",
     requests: "merge requests",
     add: {
       title: "Add a GitLab server",
       sentence:
         "The token needs the api scope and the Developer role or higher in the project. crewdeck asks the server once if the token works, then keeps it with the service keys of this computer.",
+    },
+  },
+  azureDevOps: {
+    name: "Azure DevOps",
+    server: "Azure DevOps organization",
+    startAddress: "dev.azure.com/",
+    exampleAddress: "dev.azure.com/my-organization",
+    requests: "pull requests",
+    add: {
+      title: "Add an Azure DevOps organization",
+      sentence:
+        "The token needs the scope Code: Read & write, for this one organization. crewdeck asks Azure DevOps once if the token works, then keeps it with the service keys of this computer.",
     },
   },
 };
@@ -58,7 +72,7 @@ export function addCodeHostRowId(kind: CodeHostKind): string {
 }
 
 export function codeHostRowSpecs(hosts: CodeHostView[]): SettingRowSpec[] {
-  const keywords = ["code host", "gitlab", "merge request", "pull request", "access token", "server"];
+  const keywords = ["code host", "gitlab", "azure devops", "merge request", "pull request", "access token", "server"];
   return [
     ...hosts.map((host) => ({
       id: `code-host-${host.id}`,
@@ -77,7 +91,11 @@ export function codeHostRowSpecs(hosts: CodeHostView[]): SettingRowSpec[] {
 }
 
 export function requestWords(url: string): { host: string; request: string } {
-  return /\/-\/merge_requests\/\d+$/.test(url)
-    ? { host: "GitLab", request: "Merge request" }
-    : { host: "GitHub", request: "Pull request" };
+  if (/\/-\/merge_requests\/\d+$/.test(url)) {
+    return { host: "GitLab", request: "Merge request" };
+  }
+  return {
+    host: /\/_git\/.+\/pullrequest\/\d+$/.test(url) ? "Azure DevOps" : "GitHub",
+    request: "Pull request",
+  };
 }

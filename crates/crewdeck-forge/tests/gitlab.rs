@@ -16,7 +16,7 @@ use std::time::Duration;
 use axum::http::Method;
 use crewdeck_forge::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, Forge, HostWords, MERGE_OPTION_ID,
-    MergeCardOutcome, MergeOutcome, PullRequest,
+    MergeCardOutcome, MergeOutcome, PullRequest, offered_merge,
 };
 use crewdeck_git::Git;
 use crewdeck_store::Store;
@@ -497,7 +497,39 @@ async fn a_lost_answer_is_settled_by_reading_and_never_by_a_second_merge() {
         "{problem}"
     );
     assert_eq!(options(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
+
+    hanging.gitlab.set("has_conflicts", json!(true));
+    hanging
+        .gitlab
+        .set("detailed_merge_status", json!("conflict"));
+    hanging.forge.refresh(task).await.unwrap();
+    let (card, problem) = hanging.card(task).await;
+    let problem = problem.unwrap();
+    assert!(
+        problem.contains("will not send the merge again"),
+        "{problem}"
+    );
+    assert_eq!(options(&card), [CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID]);
     assert_eq!(hanging.merges(), 1);
+}
+
+#[tokio::test]
+async fn a_commit_pushed_right_after_an_accepted_merge_means_nothing_was_merged() {
+    let fixture = Fixture::new().await;
+    let (task, head, _) = fixture.opened().await;
+    fixture.gitlab.script().on_merge = OnMerge::AcceptAndMove;
+
+    let outcome = fixture.press(task, MERGE_OPTION_ID).await;
+
+    let MergeOutcome::Refused { reason } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        reason.starts_with("Nothing was merged.")
+            && reason.contains(&format!("moved from commit {}", &head[..12])),
+        "{reason}"
+    );
+    assert_eq!(fixture.merges(), 1);
 }
 
 #[tokio::test]
@@ -668,9 +700,45 @@ async fn a_token_is_checked_before_it_is_saved() {
         let token = SecretText::new(token.to_owned());
         crewdeck_forge::check_code_host_token(CodeHostKind::GitLab, &gitlab.address, &token).await
     };
-    assert_eq!(check(TOKEN).await.unwrap(), "tester");
+    check(TOKEN).await.unwrap();
     for wrong in ["wrong", "two\nlines"] {
         let error = check(wrong).await.unwrap_err();
         assert!(matches!(error, Error::TokenRefused { .. }), "{error}");
     }
+}
+
+#[tokio::test]
+async fn a_ready_merge_request_that_is_behind_its_target_allows_a_shared_card() {
+    let fixture = Fixture::new().await;
+    let (task, _, _) = fixture.opened().await;
+    fixture.card(task).await;
+    fixture
+        .gitlab
+        .script()
+        .project
+        .as_object_mut()
+        .unwrap()
+        .remove("merge_method");
+    let reader = fixture.store.reader().unwrap();
+    let project = reader.projects().unwrap().remove(0);
+    let offers =
+        [offered_merge(&reader.events(task).unwrap(), &reader.cards(task).unwrap()).unwrap()];
+    let keeps_apart = async |target: &str| {
+        fixture
+            .forge
+            .keeps_apart(&project, &offers, target)
+            .await
+            .unwrap()
+    };
+
+    let current = keeps_apart(&git(&fixture.repo, &["rev-parse", "main"])).await;
+    assert!(
+        current
+            .unwrap()
+            .contains("crewdeck does not know whether GitLab merges a merge request into main")
+    );
+
+    let moved = commit(&fixture.repo, "moved.txt", "moved\n");
+    git(&fixture.repo, &["push", "-q", "origin", "main"]);
+    assert_eq!(keeps_apart(&moved).await, None);
 }

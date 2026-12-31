@@ -1371,6 +1371,18 @@ async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_la
         );
         assert_eq!(fixture.merges_sent(), 1, "{mode}");
 
+        fixture.set_pr("mergeable", Value::from("CONFLICTING"));
+        fixture.forge.refresh(task.id).await.unwrap();
+        let conflicting = fixture.card(task.id).await;
+        assert!(
+            conflicting
+                .body_html
+                .contains("will not send the merge again"),
+            "{mode}: {}",
+            conflicting.body_html
+        );
+        assert_eq!(option_ids(&conflicting)[0], CHECK_AGAIN_OPTION_ID);
+
         fixture.set_pr("state", Value::from("MERGED"));
         assert_eq!(
             fixture.forge.refresh(task.id).await.unwrap(),
@@ -1385,6 +1397,26 @@ async fn an_unclear_merge_is_never_sent_again_and_finishes_if_github_shows_it_la
         );
         assert_eq!(fixture.merges_sent(), 1, "{mode}");
     }
+}
+
+#[tokio::test]
+async fn a_push_right_after_github_accepted_a_merge_means_nothing_was_merged() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.open_pr().await;
+    let card = fixture.card(task.id).await;
+    fixture.set("mergeMode", Value::from("acceptsAndMoves"));
+
+    let outcome = fixture.press(card.id, MERGE_OPTION_ID).await;
+
+    let MergeOutcome::Refused { reason } = outcome else {
+        panic!("expected a refusal, got {outcome:?}");
+    };
+    assert!(
+        reason.starts_with("Nothing was merged.")
+            && reason.contains(&format!("moved from commit {}", &head[..12])),
+        "{reason}"
+    );
+    assert_eq!(fixture.merges_sent(), 1);
 }
 
 #[tokio::test]

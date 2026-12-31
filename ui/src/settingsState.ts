@@ -213,7 +213,7 @@ export function serviceKeyRowSpecs(keys: ServiceKey[]): SettingRowSpec[] {
       id: "add-service-key",
       section: "serviceKeys",
       ...addServiceKeyCopy,
-      keywords: ["key", "secret", "token", "password", "azure devops"],
+      keywords: ["key", "secret", "token", "password"],
     },
   ];
 }
@@ -233,9 +233,9 @@ export const finishChoices: { value: FinishMode; label: string }[] = [
 
 export function finishHelp(mode: FinishMode): string {
   if (mode === "pullRequest") {
-    return "When a task is finished and reviewed, crewdeck pushes its branch to origin and opens a pull request without asking first. That uploads the task's title, changed files and commit messages. It is merged only when you press Merge on its card. This needs an origin on github.com, with the gh program signed in, or on a GitLab server from Settings > Code hosts, where it is called a merge request.";
+    return "When a task is finished and reviewed, crewdeck pushes its branch to origin and opens a pull request without asking first. That uploads the task's title, changed files and commit messages. It is merged only when you press Merge on its card. This needs an origin on github.com, with the gh program signed in, or on a GitLab server or an Azure DevOps organization from Settings > Code hosts. GitLab calls it a merge request.";
   }
-  return "Finished work is merged on this computer when you press Land. Nothing is pushed. With Pull request instead, crewdeck pushes each finished task branch to origin and opens a pull request on GitHub or GitLab without asking first.";
+  return "Finished work is merged on this computer when you press Land. Nothing is pushed. With Pull request instead, crewdeck pushes each finished task branch to origin and opens a pull request on GitHub, GitLab or Azure DevOps without asking first.";
 }
 
 export function shareCardsHelp(on: boolean): string {
@@ -366,6 +366,7 @@ export function settingRowSpecs({
         "pull request",
         "github",
         "gitlab",
+        "azure devops",
         "merge",
         "share cards",
         "gist",
