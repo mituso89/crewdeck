@@ -248,7 +248,7 @@ async fn every_agent_gets_a_warning_for_ssh_and_a_refusal_for_crewdeck_there() {
         assert_eq!(card.remember_command, None, "{agent}");
         assert!(
             card.body_html
-                .contains("<p>Warning: This command reaches another computer"),
+                .contains("<p class=\"warning\">Warning: This command reaches another computer"),
             "{agent}: {}",
             card.body_html
         );

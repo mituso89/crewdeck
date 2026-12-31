@@ -1119,7 +1119,10 @@ fn permission_body(request: &PermissionRequest, note: Option<&str>) -> String {
     let commands = shell_commands(request);
     let mut body = String::new();
     if let Some(note) = note {
-        body.push_str(&format!("<p>Warning: {}</p>", escape_html(note)));
+        body.push_str(&format!(
+            "<p class=\"warning\">Warning: {}</p>",
+            escape_html(note)
+        ));
     }
     if commands.len() > 1 {
         body.push_str("<p>The agent reported different commands for this request:</p>");
@@ -1294,7 +1297,7 @@ mod card_text_tests {
         assert_eq!(permission_title(&request), "Edit files");
         assert_eq!(
             body,
-            "<p>Warning: a &lt;note&gt;</p><p>Tool: edit<br>Title: Edit notes.txt<br>Locations: /work/notes.txt</p>"
+            "<p class=\"warning\">Warning: a &lt;note&gt;</p><p>Tool: edit<br>Title: Edit notes.txt<br>Locations: /work/notes.txt</p>"
         );
     }
 
@@ -1819,7 +1822,7 @@ mod builder_credential_tests {
             assert_eq!(card.remember_command, None, "{command}");
             assert!(
                 card.body_html.starts_with(&format!(
-                    "<p>Warning: {REACHES_ANOTHER_COMPUTER}</p><pre><code>{command}</code></pre>"
+                    "<p class=\"warning\">Warning: {REACHES_ANOTHER_COMPUTER}</p><pre><code>{command}</code></pre>"
                 )),
                 "{}",
                 card.body_html
