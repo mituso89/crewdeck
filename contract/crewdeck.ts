@@ -89,7 +89,7 @@ export interface AnswerCard {
   note?: string | null;
 }
 
-export type AppSwitch = "notifyCards" | "stayAwake";
+export type AppSwitch = "notifyCards" | "stayAwake" | "letComputersIn";
 
 export interface Attachment {
   id: AttachmentId;
@@ -165,6 +165,37 @@ export interface Conversation {
   cards: Card[];
 }
 
+export type CoreAnswer =
+  | { kind: "snapshot"; value: Snapshot }
+  | { kind: "firstStart"; value: boolean }
+  | { kind: "conversation"; value: Conversation }
+  | { kind: "message"; value: InboxMessage }
+  | { kind: "attachmentContent"; value: AttachmentContent }
+  | { kind: "pictureSupport"; value: PictureSupport }
+  | { kind: "card"; value: Card }
+  | { kind: "taskRecord"; value: TaskRecord }
+  | { kind: "taskStarted"; value: TaskStartedAgain }
+  | { kind: "moveView"; value: MoveView }
+  | { kind: "moveResult"; value: MoveResult }
+  | { kind: "movedTasks"; value: MovedTasks }
+  | { kind: "schedules"; value: Schedule[] }
+  | { kind: "schedule"; value: Schedule }
+  | { kind: "directions"; value: Direction[] }
+  | { kind: "mergeReview"; value: MergeReview | null }
+  | { kind: "mergeFiles"; value: MergeFiles | null }
+  | { kind: "mergeFileDiff"; value: MergeFileDiff }
+  | { kind: "cardSharing"; value: CardSharing }
+  | { kind: "creatingLink"; value: CardId | null }
+  | { kind: "sharedCard"; value: SharedCard }
+  | { kind: "settings"; value: SettingsView }
+  | { kind: "agentStatuses"; value: AgentStatusView[] }
+  | { kind: "agentStatus"; value: AgentStatusView }
+  | { kind: "checkFolderRemoved"; value: boolean }
+  | { kind: "codeHosts"; value: CodeHostView[] }
+  | { kind: "hooks"; value: Hook[] }
+  | { kind: "addedHook"; value: AddedHook }
+  | { kind: "serviceKeys"; value: ServiceKey[] };
+
 export type CoreCommand =
   | { kind: "snapshot" }
   | { kind: "firstStart" }
@@ -231,6 +262,11 @@ export type CoreCommand =
   | { kind: "addServiceKey"; input: AddServiceKey }
   | { kind: "replaceServiceKey"; input: ReplaceServiceKey }
   | { kind: "deleteServiceKey"; input: { serviceKeyId: ServiceKeyId } };
+
+export type CoreReply =
+  | { kind: "done"; answer: CoreAnswer }
+  | { kind: "alreadyDone"; now: CoreAnswer }
+  | { kind: "unfinished"; now: CoreAnswer };
 
 export interface CoreRequest {
   id: RequestId;
@@ -793,6 +829,7 @@ export interface SettingsView {
   reviewerAgent?: AgentKind | null;
   notifyCards: boolean;
   stayAwake: boolean;
+  letComputersIn: boolean;
   notificationProblem?: NotificationProblem | null;
   insideWsl: boolean;
 }
@@ -821,7 +858,7 @@ export interface SharedCard {
 export interface Snapshot {
   lastSeq: number;
   projects: Project[];
-  tasks: Task[];
+  tasks: TaskSummary[];
   taskKeys: TaskKey[];
   openCards: Card[];
   activity: TaskEvent[];
@@ -933,6 +970,16 @@ export interface TaskStartedAgain {
 }
 
 export type TaskState = "queued" | "running" | "waiting" | "done" | "failed" | "cancelled";
+
+export interface TaskSummary {
+  id: TaskId;
+  projectId: ProjectId;
+  title: string;
+  state: TaskState;
+  number: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
 
 export interface Timer {
   id: TimerId;

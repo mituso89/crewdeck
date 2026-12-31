@@ -35,6 +35,7 @@ pub struct SettingsView {
     pub reviewer_agent: Option<AgentKind>,
     pub notify_cards: bool,
     pub stay_awake: bool,
+    pub let_computers_in: bool,
     pub notification_problem: Option<NotificationProblem>,
     pub inside_wsl: bool,
 }
@@ -55,6 +56,7 @@ pub enum NotificationProblem {
 pub enum AppSwitch {
     NotifyCards,
     StayAwake,
+    LetComputersIn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

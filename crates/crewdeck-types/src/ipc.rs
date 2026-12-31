@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentSession, Attachment, AttachmentId, Card, CardId, InboxMessage, InboxMessageId,
-    NewAttachment, NotificationProblem, Project, ProjectId, Task, TaskEvent, TaskId,
+    NewAttachment, NotificationProblem, Project, ProjectId, Task, TaskEvent, TaskId, TaskSummary,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -11,7 +11,7 @@ use crate::{
 pub struct Snapshot {
     pub last_seq: i64,
     pub projects: Vec<Project>,
-    pub tasks: Vec<Task>,
+    pub tasks: Vec<TaskSummary>,
     pub task_keys: Vec<TaskKey>,
     pub open_cards: Vec<Card>,
     pub activity: Vec<TaskEvent>,
