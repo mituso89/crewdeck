@@ -5,6 +5,7 @@ mod code_hosts;
 mod device;
 mod door;
 mod hooks;
+mod legacy_key;
 mod merge_change;
 mod moving;
 mod numbered;

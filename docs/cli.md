@@ -99,7 +99,7 @@ crewdeck-cli --data-dir ./data say --project ~/src/example "add hello.txt"
 
 `say` sends one user message to the assistant through the same core path as the desktop UI input.
 The project is `--project` or the current directory.
-The CLI makes the path absolute, and the core resolves its git root and registers the project when needed.
+The CLI resolves its git root, and the core registers the project when needed.
 A running [core](#process-model) is required.
 The success output is:
 

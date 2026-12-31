@@ -1075,7 +1075,7 @@ crewdeck-cli crew-agent --project /path/to/repo
 Without `--data-dir`, these commands use the normal desktop data folder.
 `crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
 The setting commands need a running core on that same data folder, either `crewdeck-cli run` or the desktop app while `Let my other computers in` is on.
-They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
+While the switch is off and the desktop app owns that folder, they do not work; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
 `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
@@ -1923,5 +1923,5 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 [The install guide](install.md#headless-cli) gives the exact setup steps.
 
 The full reference is [the CLI reference](cli.md).
-The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
+The most important process rule is that control commands need a running core that owns the data folder: either `crewdeck-cli run`, or the desktop app while `Let my other computers in` is on.
 [The process model](cli.md#process-model) lists which commands need that running core and which only read, so they also work while the desktop app owns the folder.

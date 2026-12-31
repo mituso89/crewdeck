@@ -86,7 +86,7 @@ export function TaskBoard({ tasks, keyOf, projectNameOf, isWithTester, now, onCl
     <div className="stack wide">
       <article className="card maximized board" role="dialog" aria-label="Task board">
         <div className="row">
-          <span className="board-heading">TaskSummary board</span>
+          <span className="board-heading">Task board</span>
           <span style={{ flex: 1 }} />
           <button type="button" className="btn ghost small" onClick={onMoved}>
             Moved tasks

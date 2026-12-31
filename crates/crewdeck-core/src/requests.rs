@@ -13,13 +13,14 @@ use crewdeck_types::{
 use tokio::sync::watch;
 
 use crate::agent_checks::{check_agent, check_agents, picture_support};
+use crate::legacy_key::{LegacyKey, LegacyKeyState};
 use crate::numbered::RunningRequests;
 use crate::{
-    AgentChecks, AgentProfiles, CodeHosts, Hooks, LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys,
-    TaskMover, add_project_check, answer_card, attachment_content, card_sharing,
-    clean_check_folder, command_error, conversation, create_schedule, crew_models,
-    delete_project_check, delete_schedule, merge_file_diff, merge_files, merge_review, open_forge,
-    read, remove_card_link, remove_second_target, schedules, set_builder_model, set_care,
+    AgentChecks, AgentProfiles, CodeHosts, Hooks, SecretStore, ServiceKeys, TaskMover,
+    add_project_check, answer_card, attachment_content, card_sharing, clean_check_folder,
+    command_error, conversation, create_schedule, crew_models, delete_project_check,
+    delete_schedule, merge_file_diff, merge_files, merge_review, open_forge, read,
+    remove_card_link, remove_second_target, schedules, set_builder_model, set_care,
     set_check_minutes, set_reviewer_agent, set_reviewer_model, set_schedule_paused,
     set_second_target, settle_assistant_agent, share_card, snapshot, start_task_again, steer_task,
     submit_text, task_record,
@@ -59,6 +60,7 @@ pub struct Core {
     pub checks: AgentChecks,
     pub inside_wsl: bool,
     pub host: Arc<dyn Host>,
+    legacy_key: Arc<LegacyKey>,
     crew: watch::Sender<Option<Crew>>,
     pub(crate) running: Arc<RunningRequests>,
 }
@@ -195,6 +197,7 @@ impl Core {
             checks: AgentChecks::default(),
             inside_wsl,
             host,
+            legacy_key: Arc::default(),
             crew: watch::Sender::new(None),
             running: Arc::default(),
         }
@@ -498,7 +501,8 @@ impl Core {
 
     async fn remove_anthropic_key(&self) -> Result<(), CommandError> {
         let secrets = Arc::clone(&self.secrets);
-        tokio::task::spawn_blocking(move || secrets.delete(LEGACY_ANTHROPIC_KEY))
+        let legacy_key = Arc::clone(&self.legacy_key);
+        tokio::task::spawn_blocking(move || legacy_key.remove(&*secrets))
             .await
             .map_err(refused)?
             .map_err(refused)
@@ -519,15 +523,14 @@ impl Core {
             })
             .await?;
         let secrets = Arc::clone(&self.secrets);
-        let saved = tokio::task::spawn_blocking(move || secrets.read(LEGACY_ANTHROPIC_KEY))
+        let legacy_key = Arc::clone(&self.legacy_key);
+        let state = tokio::task::spawn_blocking(move || legacy_key.state(&*secrets))
             .await
-            .ok()
-            .and_then(Result::ok)
-            .map(|key| key.is_some());
-        let anthropic_key = match saved {
-            Some(true) => Some(KeyState::Saved),
-            Some(false) => None,
-            None => stored
+            .unwrap_or(LegacyKeyState::Unavailable);
+        let anthropic_key = match state {
+            LegacyKeyState::Saved => Some(KeyState::Saved),
+            LegacyKeyState::Missing => None,
+            LegacyKeyState::Unavailable => stored
                 .claude_api_key_was_chosen
                 .then_some(KeyState::Unavailable),
         };

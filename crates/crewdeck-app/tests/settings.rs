@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_app::{AppState, keyboard, mark_key_learned, mark_key_shown, set_key_bindings};
@@ -62,6 +63,39 @@ impl SecretStore for UnavailableSecretStore {
 
     fn delete(&self, _entry: &str) -> Result<(), SecretError> {
         Err(no_secret_service())
+    }
+}
+
+struct CountingSecretStore {
+    inner: Arc<dyn SecretStore>,
+    reads: AtomicUsize,
+}
+
+impl CountingSecretStore {
+    fn new(inner: Arc<dyn SecretStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            reads: AtomicUsize::new(0),
+        })
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl SecretStore for CountingSecretStore {
+    fn save(&self, entry: &str, value: &SecretText) -> Result<(), SecretError> {
+        self.inner.save(entry, value)
+    }
+
+    fn read(&self, entry: &str) -> Result<Option<SecretText>, SecretError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.read(entry)
+    }
+
+    fn delete(&self, entry: &str) -> Result<(), SecretError> {
+        self.inner.delete(entry)
     }
 }
 
@@ -234,10 +268,6 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     assert!(initial.projects.is_empty());
 
     save_legacy_key(&memory);
-    assert_eq!(
-        settings(&state).await.unwrap().anthropic_key,
-        Some(KeyState::Saved)
-    );
     let path = dir.path().join("crewdeck.db");
     state.core.store.close().await;
 
@@ -248,6 +278,51 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     let removed = remove_anthropic_key(&reopened).await.unwrap();
     assert_eq!(removed.anthropic_key, None);
     reopened.core.store.close().await;
+}
+
+fn state_with_secrets(dir: &TempDir, secrets: Arc<dyn SecretStore>) -> AppState {
+    AppState::open_with_parts(
+        &dir.path().join("crewdeck.db"),
+        secrets,
+        HashMap::new(),
+        dir.path().join("cache"),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn reading_the_settings_again_does_not_ask_the_key_store_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = Arc::new(MemorySecretStore::default());
+    save_legacy_key(&memory);
+    let secrets = CountingSecretStore::new(memory);
+    let state = state_with_secrets(&dir, Arc::<CountingSecretStore>::clone(&secrets));
+
+    for _ in 0..3 {
+        assert_eq!(
+            settings(&state).await.unwrap().anthropic_key,
+            Some(KeyState::Saved)
+        );
+    }
+    assert_eq!(secrets.reads(), 1);
+
+    let removed = remove_anthropic_key(&state).await.unwrap();
+    assert_eq!(removed.anthropic_key, None);
+    assert_eq!(settings(&state).await.unwrap().anthropic_key, None);
+    state.core.store.close().await;
+}
+
+#[tokio::test]
+async fn a_key_store_that_did_not_answer_is_not_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = CountingSecretStore::new(Arc::new(UnavailableSecretStore));
+    let state = state_with_secrets(&dir, Arc::<CountingSecretStore>::clone(&secrets));
+
+    for _ in 0..3 {
+        settings(&state).await.unwrap();
+    }
+    assert_eq!(secrets.reads(), 1);
+    state.core.store.close().await;
 }
 
 #[tokio::test]

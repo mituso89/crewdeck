@@ -77,7 +77,7 @@ describe("TaskBoard", () => {
     const html = renderToStaticMarkup(
       <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} isWithTester={(task) => task.id === "tested"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
     );
-    expect(html).toContain("Task board");
+    expect(html).toContain(">Task board</span>");
     expect(html).toContain("Waiting on you<");
     expect(html).toContain("CR-2");
     expect(html).toContain("Queued · 3");

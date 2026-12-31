@@ -1,20 +1,27 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 
 use crewdeck_types::AGENT_SESSION_VAR;
+use listeners::Protocol;
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const PARENTS_CHECKED: usize = 64;
 
 pub(super) fn is_from_an_agent(caller: SocketAddr) -> bool {
-    program_at(caller).is_some_and(was_started_by_an_agent)
+    programs_at(caller).into_iter().any(was_started_by_an_agent)
 }
 
-fn program_at(caller: SocketAddr) -> Option<Pid> {
+fn programs_at(caller: SocketAddr) -> HashSet<Pid> {
     listeners::get_all()
-        .ok()?
+        .unwrap_or_default()
         .into_iter()
-        .find(|connection| connection.socket == caller)
+        .filter(|connection| {
+            connection.protocol == Protocol::TCP
+                && connection.socket.port() == caller.port()
+                && connection.socket.ip().to_canonical() == caller.ip()
+        })
         .map(|connection| Pid::from_u32(connection.process.pid))
+        .collect()
 }
 
 fn was_started_by_an_agent(program: Pid) -> bool {
