@@ -34,7 +34,7 @@ It uses the normal data folder of that user; `--data-dir` before `service on` ch
 Only one crewdeck can use a data folder at a time, so close the desktop app or stop `crewdeck-cli run` before `service on`.
 While the service is on, the desktop app on that computer shows a notice instead of your tasks.
 
-If `service on` fails, it says why, and an earlier service comes back; [the CLI reference](cli.md#service) has the details.
+If `service on` fails, it says why or prints the command that shows the log, and an earlier service comes back; [the CLI reference](cli.md#service) has the details.
 After you fix the cause, run `service on` again.
 
 If crewdeck crashes, the service starts it again after about 30 seconds.
