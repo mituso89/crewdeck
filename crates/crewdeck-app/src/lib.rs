@@ -305,7 +305,7 @@ fn follow_assistant_setting<R: Runtime>(app: AppHandle<R>, retry: bool) {
         if *quit.borrow() {
             return;
         }
-        let followed = follow_in_slot(&mut slot, &core.store, &core.profiles, quit, retry).await;
+        let followed = follow_in_slot(&mut slot, &core, quit, retry).await;
         core.set_crew(slot.as_ref().and_then(AssistantSeat::crew));
         if let Err(error) = followed {
             eprintln!(
@@ -318,15 +318,17 @@ fn follow_assistant_setting<R: Runtime>(app: AppHandle<R>, retry: bool) {
 
 async fn follow_in_slot(
     slot: &mut Option<AssistantSeat>,
-    store: &Arc<Store>,
-    profiles: &AgentProfiles,
+    core: &Arc<Core>,
     quit: watch::Receiver<bool>,
     retry: bool,
 ) -> Result<(), CommandError> {
     let Some(seat) = slot.as_mut() else {
         return Ok(());
     };
-    let changed = seat.follow_setting(store, profiles, quit.clone()).await?;
+    let profiles = &core.profiles;
+    let changed = seat
+        .follow_setting(&core.store, profiles, quit.clone())
+        .await?;
     if retry
         && !changed
         && !*quit.borrow()
@@ -334,13 +336,15 @@ async fn follow_in_slot(
     {
         let runtime = profiles.assistant_runtime(seat.agent());
         let mut quit = quit;
+        let quitting_core = Arc::clone(core);
         *slot = seat
             .retry_if_down_unless_quit(
-                Arc::clone(store),
+                Arc::clone(&core.store),
                 runtime,
                 profiles.crew_runtimes(),
                 async move {
                     let _ = quit.wait_for(|quit| *quit).await.is_ok();
+                    quitting_core.set_crew(None);
                 },
             )
             .await;
@@ -637,10 +641,12 @@ async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
     if let Some(seats) = app.try_state::<SeatSlot>()
         && let Some(seat) = seats.0.lock().await.take()
     {
+        if let Some(state) = app.try_state::<AppState>() {
+            state.core.set_crew(None);
+        }
         seat.shutdown().await;
     }
     if let Some(state) = app.try_state::<AppState>() {
-        state.core.set_crew(None);
         state.core.store.close().await;
     }
 }
@@ -789,7 +795,7 @@ mod fake_agent;
 mod tests {
     use std::time::Duration;
 
-    use crewdeck_acp::Launch;
+    use crewdeck_acp::{AcpRuntime, Launch};
     use crewdeck_core::MemorySecretStore;
     use crewdeck_types::{AddProject, SubmitText, TaskId};
 
@@ -865,12 +871,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quitting_during_an_assistant_change_does_not_start_the_old_assistant_again() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
-        let project = store
-            .writer()
-            .create_project("demo", dir.path().to_string_lossy().into_owned())
-            .await
-            .unwrap();
         let started = dir.path().join("devin.jsonl");
         let profiles = AgentProfiles {
             devin_assistant: scripted(
@@ -891,6 +891,14 @@ mod tests {
             claude_program: fake_agent::fake_agent_path(),
             crew: Vec::new(),
         };
+        let app = tauri::test::mock_app();
+        let state = state_with_profiles(dir.path(), app.handle(), profiles.clone(), HashMap::new());
+        let store = Arc::clone(&state.core.store);
+        let project = store
+            .writer()
+            .create_project("demo", dir.path().to_string_lossy().into_owned())
+            .await
+            .unwrap();
         let seat = start_assistant(
             Arc::clone(&store),
             &dir.path().join("data"),
@@ -930,7 +938,7 @@ mod tests {
             quit.send(true).unwrap();
         };
         let (followed, ()) = tokio::join!(
-            follow_in_slot(&mut slot, &store, &profiles, quitting, true),
+            follow_in_slot(&mut slot, &state.core, quitting, true),
             quit_soon
         );
         followed.unwrap();
@@ -1028,6 +1036,7 @@ mod tests {
         let seat = start().await;
         assert_eq!(seat.recovered().len(), 1);
         permission_card(&state.core.store).await;
+        state.core.set_crew(seat.crew());
 
         let app = tauri::test::mock_app();
         app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
@@ -1062,6 +1071,91 @@ mod tests {
             .join()
             .unwrap();
         assert!(app.state::<SeatSlot>().0.try_lock().unwrap().is_none());
+    }
+
+    fn tool_server(assistant_log: &Path) -> Option<String> {
+        std::fs::read_to_string(assistant_log)
+            .ok()?
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|line| {
+                line.pointer("/message/params/mcpServers/0/url")?
+                    .as_str()?
+                    .strip_prefix("http://")?
+                    .split('/')
+                    .next()
+                    .map(str::to_owned)
+            })
+            .next_back()
+    }
+
+    fn takes_connections(server: &str) -> bool {
+        std::net::TcpStream::connect(server).is_ok()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quit_with_a_running_crewmate_stops_the_tool_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_with_a_waiting_crewmate(dir.path()).await;
+        let server = tool_server(&dir.path().join("devin.jsonl")).unwrap();
+        assert!(takes_connections(&server));
+
+        end_agents(app.handle()).await;
+
+        assert!(!takes_connections(&server));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quit_while_the_assistant_is_tried_again_stops_the_tool_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let assistant = scripted(
+            AgentProfile::devin(),
+            dir.path(),
+            "swe-2-1-medium",
+            &serde_json::json!([]),
+        );
+        let script = dir.path().join("devin.json");
+        let mut hanging: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&script).unwrap()).unwrap();
+        hanging["sessionNew"]["hang"] = serde_json::json!(true);
+        std::fs::write(&script, hanging.to_string()).unwrap();
+        let mut missing = AgentProfile::devin();
+        missing.launch = Launch::new(dir.path().join("no-devin"));
+        let profiles = AgentProfiles {
+            claude_assistant: assistant.clone(),
+            devin_assistant: assistant,
+            claude_program: fake_agent::fake_agent_path(),
+            crew: Vec::new(),
+        };
+        let app = tauri::test::mock_app();
+        let state = state_with_profiles(dir.path(), app.handle(), profiles, HashMap::new());
+        let seat = start_assistant(
+            Arc::clone(&state.core.store),
+            &dir.path().join("data"),
+            AcpRuntime::new(missing),
+            state.core.profiles.crew_runtimes(),
+        )
+        .await;
+        assert!(seat.is_down());
+        assert!(seat.crew().is_some());
+        state.core.set_crew(seat.crew());
+        app.manage(state);
+        app.manage(SeatSlot(tokio::sync::Mutex::new(Some(seat))));
+        app.manage(AssistantQuit(watch::channel(false).0));
+
+        follow_assistant_setting(app.handle().clone(), true);
+        let log = dir.path().join("devin.jsonl");
+        wait_until("the assistant is tried again", || {
+            tool_server(&log).is_some()
+        })
+        .await;
+        let server = tool_server(&log).unwrap();
+        assert!(takes_connections(&server));
+
+        app.state::<AssistantQuit>().0.send_replace(true);
+        end_agents(app.handle()).await;
+
+        assert!(!takes_connections(&server));
     }
 
     async fn install_claude_then_add_a_project(is_repo: bool) {

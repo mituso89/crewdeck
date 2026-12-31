@@ -732,6 +732,7 @@ async fn follow_assistant_setting(
         if retry_if_down && !restarted && seat.is_down() && !*quit.borrow() {
             let runtime = core.profiles.assistant_runtime(seat.agent());
             let mut quitting = quit.clone();
+            let quitting_core = Arc::clone(&core);
             let retried = seat
                 .retry_if_down_unless_quit(
                     Arc::clone(&core.store),
@@ -739,11 +740,11 @@ async fn follow_assistant_setting(
                     core.profiles.crew_runtimes(),
                     async move {
                         let _ = quitting.wait_for(|quit| *quit).await.is_ok();
+                        quitting_core.set_crew(None);
                     },
                 )
                 .await;
             let Some(retried) = retried else {
-                core.set_crew(None);
                 return;
             };
             seat = retried;
