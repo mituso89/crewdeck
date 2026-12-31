@@ -2,6 +2,7 @@ mod checks;
 mod code_hosts;
 mod hooks;
 mod moving;
+mod service;
 mod service_keys;
 
 use std::fmt::Write as _;
@@ -24,8 +25,9 @@ use axum::{Json, Router};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use crewdeck_core::{
-    AgentProfiles, AssistantEvent, AssistantSeat, CodeHosts, DataDirLock, Hooks,
-    KEYS_IN_MEMORY_NOTICE, ServiceKeys, TaskMover, inside_wsl, system_secret_store,
+    AgentProfiles, AssistantEvent, AssistantSeat, AwakeKeeper, CodeHosts, DataDirLock, Hooks,
+    KEYS_IN_MEMORY_NOTICE, ServiceKeys, SystemAwake, TaskMover, inside_wsl, system_secret_store,
+    watch_work,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
@@ -78,6 +80,10 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Run,
+    Service {
+        #[command(subcommand)]
+        command: service::ServiceCommand,
+    },
     Say {
         text: String,
     },
@@ -442,6 +448,7 @@ impl Command {
     fn acts_as_user(&self) -> bool {
         match self {
             Self::Run
+            | Self::Service { .. }
             | Self::Say { .. }
             | Self::Care { .. }
             | Self::WorkerLocation { .. }
@@ -492,6 +499,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         })?;
     match cli.command {
         Command::Run => run_core(&data_dir, cli.project).await,
+        Command::Service { command } => service::carry_out(command, &data_dir).await,
         Command::Say { text } => say(&data_dir, cli.project, &text).await,
         Command::Tasks { json } => tasks(&data_dir, cli.project, json).await,
         Command::Task { task_id, json } => task(&data_dir, cli.project, &task_id, json).await,
@@ -681,6 +689,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
     let hook_driver = hooks.start();
+    let keeper = keep_awake(&store);
     let mut interrupted = None;
     let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
@@ -716,6 +725,9 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
     drop(control_file);
+    if let Some(keeper) = keeper {
+        keeper.stop();
+    }
     let _ = stop_tx.send(());
     let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
     if let Err(error) = timers.shutdown().await {
@@ -731,17 +743,32 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     stop_core(&store, lock).await
 }
 
+fn keep_awake(store: &Arc<Store>) -> Option<AwakeKeeper> {
+    match AwakeKeeper::start(SystemAwake) {
+        Ok(keeper) => {
+            tokio::spawn(watch_work(Arc::clone(store), keeper.clone()));
+            Some(keeper)
+        }
+        Err(error) => {
+            print_error_line!("crewdeck-cli: the computer cannot be kept awake: {error}");
+            None
+        }
+    }
+}
+
 async fn stop_requested() -> std::io::Result<impl Future<Output = std::io::Result<()>>> {
     #[cfg(unix)]
-    let hangup = hangup_unless_ignored().await?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    #[cfg(unix)]
+    let mut hangup = hangup_unless_ignored().await?;
     Ok(async move {
         #[cfg(unix)]
-        if let Some(mut hangup) = hangup {
-            return tokio::select! {
-                interrupted = tokio::signal::ctrl_c() => interrupted,
-                _ = hangup.recv() => Ok(()),
-            };
-        }
+        return tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = terminate.recv() => Ok(()),
+            Some(()) = async { hangup.as_mut()?.recv().await } => Ok(()),
+        };
+        #[cfg(not(unix))]
         tokio::signal::ctrl_c().await
     })
 }

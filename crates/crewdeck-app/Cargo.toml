@@ -27,7 +27,6 @@ crewdeck-core.workspace = true
 crewdeck-git.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
-keepawake = "0.6.1"
 tauri-plugin-dialog = "2.9"
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 thiserror.workspace = true
@@ -47,12 +46,6 @@ zbus = "5.19"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 notify-rust = "4.18"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-io-kit = { version = "0.3.2", features = ["ps"] }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["System_Power"] }
 
 [dev-dependencies]
 crewdeck-core.workspace = true

@@ -203,6 +203,9 @@ fn only_reading_commands_work_inside_an_agent_session() {
 
     for args in [
         &["run"][..],
+        &["service", "on"],
+        &["service", "off"],
+        &["service", "status"],
         &["say", "hello"],
         &["answer", id, "allow"],
         &["care", "quick"],

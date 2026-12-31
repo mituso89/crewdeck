@@ -67,6 +67,15 @@ jobs:
           else
             "${check[@]}"
           fi
+      - name: Test the service of the system
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$USER"
+            XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            export XDG_RUNTIME_DIR
+          fi
+          cargo test --locked -p crewdeck-cli --test service -- --ignored --exact of_this_computer::the_service_of_this_computer_starts_and_stops_crewdeck
       - name: Contract drift
         run: cargo xtask contract --check
       - name: Build the app crate

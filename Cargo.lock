@@ -927,10 +927,8 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "gtk",
- "keepawake",
  "libc",
  "notify-rust",
- "objc2-io-kit",
  "rusqlite",
  "serde",
  "serde_json",
@@ -943,7 +941,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "webkit2gtk",
- "windows 0.62.2",
  "zbus",
 ]
 
@@ -983,6 +980,7 @@ dependencies = [
  "crewdeck-git",
  "crewdeck-store",
  "crewdeck-types",
+ "dirs",
  "getrandom 0.4.4",
  "jiff 1.1.0",
  "reqwest",
@@ -1010,11 +1008,14 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "dirs",
+ "keepawake",
  "keyring",
+ "objc2-io-kit",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

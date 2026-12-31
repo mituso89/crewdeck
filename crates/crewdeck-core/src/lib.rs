@@ -1,3 +1,4 @@
+mod awake;
 mod checks;
 mod code_hosts;
 mod device;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 pub use checks::{

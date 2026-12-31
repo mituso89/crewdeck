@@ -42,6 +42,7 @@ A project can run its Devin builder crewmates in Devin's cloud instead of on thi
 
 crewdeck also has a headless CLI for running and controlling the same core.
 See [the CLI reference](docs/cli.md).
+It can also run crewdeck all the time on [a computer with no screen](docs/no-screen.md), which you reach over [a private network](docs/private-network.md).
 
 ## What workers can read
 

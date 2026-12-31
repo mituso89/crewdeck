@@ -12,6 +12,8 @@ Download the installer for your platform from the [latest release](https://githu
 | --- | --- |
 | Linux, Debian or Ubuntu | `crewdeck_<version>_amd64.deb` |
 | Linux, other distributions | `crewdeck_<version>_amd64.AppImage` |
+| Linux without a desktop, x64 | `crewdeck-cli_<version>_linux_x64.tar.gz` |
+| Linux without a desktop, ARM64 | `crewdeck-cli_<version>_linux_arm64.tar.gz` |
 | macOS, Apple silicon and Intel | `crewdeck_<version>_universal.dmg` |
 | Windows | `crewdeck_<version>_x64-setup.exe` |
 
@@ -42,6 +44,7 @@ Builds between releases come from the [Bundles workflow](https://github.com/mitu
 Open the newest run with a green check mark and scroll to its Artifacts section:
 
 - Linux: `crewdeck-linux-x86_64`
+- Linux without a desktop: `crewdeck-cli-linux_x64` or `crewdeck-cli-linux_arm64`
 - macOS: `crewdeck-macos-universal`
 - Windows: `crewdeck-windows-x86_64`
 
@@ -101,6 +104,23 @@ chmod +x ./crewdeck_<version>_amd64.AppImage
 Replace `<version>` with the version in the downloaded file name.
 The AppImage format uses FUSE; install your distribution's FUSE package if the system reports that FUSE is missing.
 
+### Linux without a desktop
+
+For a server, there is a small download with only `crewdeck-cli`.
+It needs no desktop libraries, only the basic system libraries of the distributions above.
+There is one for x64 and one for ARM64.
+
+Unpack it and put the program in a folder on your `PATH`, for example:
+
+```sh
+tar -xzf crewdeck-cli_<version>_linux_x64.tar.gz
+sudo install crewdeck-cli_<version>_linux_x64/crewdeck-cli /usr/local/bin/
+crewdeck-cli --version
+```
+
+Then read [A computer with no screen](no-screen.md) to start crewdeck now and after each restart.
+To update it, repeat these steps with the new download, then run `crewdeck-cli service off` and `crewdeck-cli service on`.
+
 ## macOS
 
 Open the universal `.dmg` and drag `crewdeck` into Applications.
@@ -148,6 +168,7 @@ Direct `tauri build` and `tauri bundle` invocations are not supported package bu
 ## Headless CLI
 
 Every desktop package carries the matching `crewdeck-cli` binary.
+On Linux you can also install [the CLI alone](#linux-without-a-desktop).
 Where it is depends on the package.
 
 ### Debian package

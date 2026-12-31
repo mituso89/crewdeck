@@ -290,6 +290,51 @@ fn a_terminal_message_becomes_a_crewmate_commit_and_a_card_and_the_task_settles_
     interrupt_core(&mut core);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_core_asks_the_system_to_stay_awake_while_a_crewmate_works() {
+    use crewdeck_core::{AwakeSystem, Power, SystemAwake};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    init_repo(&repo);
+    for (role, turns) in [
+        ("assistant", json!([create_spawn_turn(), immediate_turn()])),
+        (
+            "crew",
+            json!([{"steps":[{"type":"sleepMs","ms":2_000}],"response":{"stopReason":"end_turn"}}]),
+        ),
+    ] {
+        write_script(
+            &dir.path().join(format!("{role}-script.json")),
+            &format!("{role}-session"),
+            &["swe-2-1-medium"],
+            &turns,
+        );
+    }
+    let mut command = support::core_command(dir.path(), &data);
+    command.env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus");
+    let core = support::start_command(dir.path(), command);
+    support::wait_for_ready(&core);
+    let refused = "the computer could not be kept awake";
+    assert!(!core.stderr().contains(refused), "{}", core.stderr());
+
+    say(&data, &repo, "add hello.txt");
+
+    let crew_log = dir.path().join("crew.jsonl");
+    wait_for(
+        || !received_prompts(&read_log_lines(&crew_log)).is_empty(),
+        "the crewmate to start",
+    );
+    if SystemAwake.power() == Power::External {
+        wait_for(
+            || core.stderr().contains(refused),
+            "the request to stay awake",
+        );
+    }
+}
+
 #[test]
 fn neither_the_assistant_nor_a_crewmate_can_act_as_the_user() {
     for agent in ["devin", "claude"] {
