@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { hooksIntro } from "./hooksState";
 import { SettingsPage } from "./SettingsPage";
+import { answering, asked } from "./testCore";
 
 const project: Project = {
   id: "p1",
@@ -37,6 +38,7 @@ const view: SettingsView = {
   notifyCards: true,
   stayAwake: true,
   notificationProblem: null,
+  letComputersIn: false,
   insideWsl: false,
 };
 
@@ -50,43 +52,40 @@ function hook(id: string, name: string, part: Partial<Hook> = {}): Hook {
   return { id, name, kind: "teams", events: ["card.waiting"], enabled: true, createdAtMs: 1, runs: [], ...part };
 }
 
-interface Args {
-  input: AddHook & { hookId: string; on: boolean };
-  hookId: string;
-}
+type Args = AddHook & { hookId: string; on: boolean };
 
 let kept: Hook[];
 let refusal: string | null;
 let container: HTMLElement;
 let root: Root;
 
-async function backend(command: string, args: Args) {
+async function backend(command: string, input: Args) {
   switch (command) {
     case "settings":
       return view;
     case "hooks":
       return kept;
-    case "check_agents":
+    case "checkAgents":
     case "directions":
-    case "service_keys":
+    case "serviceKeys":
       return [];
   }
   if (refusal) {
     throw { message: refusal };
   }
   switch (command) {
-    case "add_hook": {
-      const { name, kind } = args.input;
+    case "addHook": {
+      const { name, kind } = input;
       kept = [...kept, hook("h9", name, { kind })];
       return { hookId: "h9", signingKey: kind === "webhook" ? "whsec_shown-once" : null, hooks: kept };
     }
-    case "set_hook_enabled":
+    case "setHookEnabled":
       kept = kept.map((known) =>
-        known.id === args.input.hookId ? { ...known, enabled: args.input.on, pausedReason: null } : known,
+        known.id === input.hookId ? { ...known, enabled: input.on, pausedReason: null } : known,
       );
       return kept;
-    case "delete_hook":
-      kept = kept.filter((known) => known.id !== args.hookId);
+    case "deleteHook":
+      kept = kept.filter((known) => known.id !== input.hookId);
       return kept;
     default:
       throw new Error(`unexpected command ${command}`);
@@ -147,7 +146,7 @@ beforeEach(async () => {
   ];
   refusal = null;
   invokeMock.mockReset();
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockReset();
   listenMock.mockResolvedValue(() => {});
   container = document.createElement("div");
@@ -181,7 +180,7 @@ describe("hooks in settings", () => {
   it("says why a hook is paused and turns it on again", async () => {
     expect(notes()).toEqual(["Paused, because it failed 10 times in a row. Fix the cause, then turn it on again."]);
     await click("Team channel hook");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_hook_enabled", { input: { hookId: "h1", on: true } });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setHookEnabled", { hookId: "h1", on: true }));
     expect(notes()).toEqual([]);
     expect(button("Team channel hook").getAttribute("aria-checked")).toBe("true");
   });
@@ -194,16 +193,14 @@ describe("hooks in settings", () => {
     await fill("New hook project", "p1");
     await tick("A task finishes");
     await click("Add");
-    expect(invokeMock).toHaveBeenLastCalledWith("add_hook", {
-      input: {
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("addHook", {
         kind: "webhook",
         name: "My service",
         projectId: "p1",
         events: ["card.waiting", "task.finished"],
         address: "https://hooks.example.test/top-secret",
         command: null,
-      },
-    });
+      }));
     expect(titles()).toContain("My service");
     expect(container.querySelector(".hook-key-value")?.textContent).toBe("whsec_shown-once");
     expect(labelled<HTMLInputElement>("New hook address").value).toBe("");
@@ -219,16 +216,14 @@ describe("hooks in settings", () => {
     await fill("New hook program", "/opt/get ticket.sh");
     await fill("New hook options", "--id\nfour words in one\n\n");
     await click("Add");
-    expect(invokeMock).toHaveBeenLastCalledWith("add_hook", {
-      input: {
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("addHook", {
         kind: "beforeStart",
         name: "Ticket",
         projectId: null,
         events: [],
         address: null,
         command: ["/opt/get ticket.sh", "--id", "four words in one"],
-      },
-    });
+      }));
     expect(container.querySelector(".hook-key")).toBeNull();
   });
 
@@ -250,7 +245,7 @@ describe("hooks in settings", () => {
     expect(titles()).toHaveLength(2);
     await click("Delete Get ticket");
     await act(async () => container.querySelector<HTMLButtonElement>(".btn.danger")?.click());
-    expect(invokeMock).toHaveBeenLastCalledWith("delete_hook", { hookId: "h2" });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("deleteHook", { hookId: "h2" }));
     expect(titles()).toEqual(["Team channel"]);
   });
 

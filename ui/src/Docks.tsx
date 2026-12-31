@@ -1,4 +1,4 @@
-import type { Task, TaskEvent } from "@contract";
+import type { TaskSummary, TaskEvent } from "@contract";
 
 import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
@@ -9,17 +9,17 @@ import type { GlanceProps } from "./TaskGlance";
 export interface DockTaskInfo {
   key: string;
   title: string;
-  state: Task["state"];
+  state: TaskSummary["state"];
 }
 
 interface TasksDockProps {
-  tasks: Task[];
+  tasks: TaskSummary[];
   waiting: number;
-  keyOf: (task: Task) => string;
+  keyOf: (task: TaskSummary) => string;
   expanded: boolean;
   onToggle: (event: { detail: number }) => void;
-  onOpen: (task: Task) => void;
-  glance: (task: Task) => GlanceProps;
+  onOpen: (task: TaskSummary) => void;
+  glance: (task: TaskSummary) => GlanceProps;
 }
 
 export function TasksDock({ tasks, waiting, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {

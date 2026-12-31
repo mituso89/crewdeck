@@ -1,4 +1,4 @@
-import type { Task, TaskEvent, TaskRecord } from "@contract";
+import type { TaskSummary, TaskEvent, TaskRecord } from "@contract";
 
 import { eventWords } from "./events";
 import { builderSession, isFinished, workerLine } from "./record";
@@ -12,7 +12,7 @@ export interface GlanceLine {
   atMs: number | null;
 }
 
-export function glanceLatest(task: Task, record: TaskRecord | null, activity: TaskEvent[]): GlanceLine | null {
+export function glanceLatest(task: TaskSummary, record: TaskRecord | null, activity: TaskEvent[]): GlanceLine | null {
   if (record && record.task.id === task.id) {
     if (!isFinished(task.state)) {
       for (let index = record.events.length - 1; index >= 0; index -= 1) {

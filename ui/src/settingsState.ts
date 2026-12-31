@@ -1,8 +1,9 @@
 import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLevel, Direction, FinishMode, KeyState, NotificationProblem, Project, ServiceKey, SharedCard, UpdateBlock, UpdateView } from "@contract";
 
+import { letComputersInCopy } from "./computers";
 import { dateTime } from "./record";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "codeHosts" | "hooks" | "serviceKeys";
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "codeHosts" | "hooks" | "serviceKeys" | "computers";
 
 export interface SettingRowSpec {
   id: string;
@@ -26,6 +27,7 @@ export const settingsSections: SettingsSection[] = [
   "codeHosts",
   "hooks",
   "serviceKeys",
+  "computers",
 ];
 
 export function filterSettings(rows: SettingRowSpec[], query: string): SettingGroup[] {
@@ -333,6 +335,12 @@ export function settingRowSpecs({
       section: "general",
       ...updatesCopy,
       keywords: ["update", "upgrade", "release", "check for updates", "restart"],
+    },
+    {
+      id: "let-computers-in",
+      section: "computers",
+      ...letComputersInCopy,
+      keywords: ["ssh", "remote", "network", "laptop", "door", "cli"],
     },
     {
       id: "add-project",

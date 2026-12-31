@@ -1,6 +1,6 @@
 import { type FocusEvent, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { Task, TaskEvent, TaskRecord } from "@contract";
+import type { TaskSummary, TaskEvent, TaskRecord } from "@contract";
 
 import { formatAge } from "./events";
 import { GLANCE_DELAY_MS, type GlanceSource, glanceLatest, glanceWorker, placeGlance } from "./glance";
@@ -87,7 +87,7 @@ export function useGlance(delayMs = GLANCE_DELAY_MS) {
 }
 
 interface TaskGlanceProps {
-  task: Task;
+  task: TaskSummary;
   taskKey: string;
   projectName: string;
   source: GlanceSource;

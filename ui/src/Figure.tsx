@@ -1,10 +1,10 @@
-import type { Task } from "@contract";
+import type { TaskSummary } from "@contract";
 
 import { figureState, workerDots } from "./figureState";
 import type { GlanceProps } from "./TaskGlance";
 
 interface FigureProps {
-  tasks: Task[];
+  tasks: TaskSummary[];
   typing: boolean;
   dimmed: boolean;
   covered: boolean;

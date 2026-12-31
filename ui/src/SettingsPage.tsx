@@ -4,6 +4,7 @@ import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAgentRow } from "./SettingsAgents";
 import { AddCodeHostRow, CodeHostRow, CodeHostsSection } from "./SettingsCodeHosts";
+import { ComputersSection, LetComputersInRow } from "./SettingsComputers";
 import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
@@ -56,6 +57,8 @@ function sectionTitle(name: SettingsSection): string {
       return "Hooks";
     case "serviceKeys":
       return "Service keys";
+    case "computers":
+      return "Computers";
   }
 }
 
@@ -287,6 +290,9 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     if (id === "stay-awake") {
       return <StayAwakeRow key={id} view={view} onSwitch={changeSwitch} />;
     }
+    if (id === "let-computers-in") {
+      return <LetComputersInRow key={id} view={view} onSwitch={changeSwitch} />;
+    }
     if (id === "updates") {
       return <UpdatesRow key={id} />;
     }
@@ -465,6 +471,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
               {section === "codeHosts" && <CodeHostsSection actions={codeHosts} />}
               {section === "hooks" && <HooksSection projects={view.projects} actions={hooks} />}
               {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}
+              {section === "computers" && <ComputersSection view={view} onSwitch={changeSwitch} />}
             </div>
           )}
         </div>

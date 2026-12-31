@@ -6,12 +6,14 @@ import {
   addProject,
   addProjectCheck,
   cardSharing,
+  checkNotifications,
   chooseProjectFolder,
   cleanCheckFolder,
   deleteProjectCheck,
   errorText,
   forgetCommand,
   onNotificationsChanged,
+  onStoreChanged,
   rememberCommand,
   removeAnthropicKey,
   removeCardLink,
@@ -47,37 +49,54 @@ export function useSettingsActions(onProjectAdded?: () => void) {
 
   const applied = useRef(0);
 
+  const reading = useRef(false);
+  const readAgain = useRef(false);
+
   const reload = useCallback(async () => {
+    readAgain.current = true;
+    if (reading.current) {
+      return;
+    }
+    reading.current = true;
     try {
-      let before: number;
-      let next: SettingsView;
-      do {
-        before = applied.current;
-        next = await settings();
-      } while (before !== applied.current);
-      setView(next);
+      while (readAgain.current) {
+        readAgain.current = false;
+        const before = applied.current;
+        const next = await settings();
+        if (before === applied.current) {
+          setView(next);
+        } else {
+          readAgain.current = true;
+        }
+      }
     } catch (cause: unknown) {
       setActionError(errorText(cause));
+    } finally {
+      reading.current = false;
     }
   }, []);
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const unlisten: (() => void)[] = [];
     const reportError = (cause: unknown) => setActionError(errorText(cause));
-    onNotificationsChanged(setNotificationChange)
-      .then((off) => {
-        if (disposed) {
-          off();
-        } else {
-          unlisten = off;
-        }
-      })
+    const follow = (listening: Promise<() => void>) =>
+      listening
+        .then((off) => {
+          if (disposed) {
+            off();
+          } else {
+            unlisten.push(off);
+          }
+        })
+        .catch(reportError);
+    void Promise.all([follow(onNotificationsChanged(setNotificationChange)), follow(onStoreChanged(reload))])
+      .then(checkNotifications)
       .catch(reportError)
       .then(reload);
     return () => {
       disposed = true;
-      unlisten?.();
+      unlisten.forEach((off) => off());
     };
   }, [reload]);
 

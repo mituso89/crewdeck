@@ -9,6 +9,7 @@ import type { Card, Snapshot, Task, TaskRecord } from "@contract";
 
 import { App } from "./App";
 import { onStoreChanged, snapshot, steerTask, submitText, taskRecord } from "./ipc";
+import { asked } from "./testCore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -166,11 +167,11 @@ describe("App task record", () => {
     const actual = await vi.importActual<typeof import("./ipc")>("./ipc");
     vi.mocked(taskRecord).mockImplementation(actual.taskRecord);
     vi.mocked(invoke).mockImplementation((command) =>
-      Promise.reject(command === "task_record" ? { message: "task task-1 not found" } : new Error("unavailable")),
+      Promise.reject(command === "request" ? { message: "task task-1 not found" } : new Error("unavailable")),
     );
     const container = await renderApp();
     await click(container.querySelector('[aria-label="Open CR-4"]'));
-    expect(invoke).toHaveBeenCalledWith("task_record", { taskId: "task-1" });
+    expect(invoke).toHaveBeenCalledWith(...asked("taskRecord", { taskId: "task-1" }));
     expect(container.textContent).toContain("task task-1 not found");
     expect(container.textContent).not.toContain("[object Object]");
   });

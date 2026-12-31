@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentStatusView, KeyState, Project } from "@contract";
 
 import { AgentRow, AgentsSection } from "./SettingsAgents";
+import { ComputersSection } from "./SettingsComputers";
 import { GeneralSection } from "./SettingsGeneral";
 import { ProjectRow, ProjectsSection, type ProjectReviewProps } from "./SettingsProjects";
 import {
@@ -61,6 +62,7 @@ function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
       <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
+      <ComputersSection view={{ letComputersIn: false }} onSwitch={noop} />
       <ProjectsSection
         shared={{ cards: [], creating: null, removing: null, error: null, onRemove: () => {} }}
         projects={[project]}

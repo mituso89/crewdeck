@@ -23,6 +23,7 @@ import {
   submitText,
   taskRecord,
 } from "./ipc";
+import { answering, asked } from "./testCore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -44,57 +45,57 @@ describe("ipc", () => {
   });
 
   it("calls the snapshot command with no arguments", async () => {
-    invokeMock.mockResolvedValue({ lastSeq: 0 });
+    invokeMock.mockImplementation(answering(() => ({ lastSeq: 0 })));
     await snapshot();
-    expect(invokeMock).toHaveBeenCalledWith("snapshot");
+    expect(invokeMock).toHaveBeenCalledWith(...asked("snapshot"));
   });
 
   it("calls the conversation command with no arguments", async () => {
-    invokeMock.mockResolvedValue({ messages: [], cards: [] });
+    invokeMock.mockImplementation(answering(() => ({ messages: [], cards: [] })));
     await conversation();
-    expect(invokeMock).toHaveBeenCalledWith("conversation");
+    expect(invokeMock).toHaveBeenCalledWith(...asked("conversation"));
   });
 
   it("passes submit text input under the input key", async () => {
-    invokeMock.mockResolvedValue({});
+    invokeMock.mockImplementation(answering(() => ({})));
     const input = { projectId: "p", text: "hello" };
     await submitText(input);
-    expect(invokeMock).toHaveBeenCalledWith("submit_text", { input });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("submitText", input));
   });
 
   it("passes answer input under the input key", async () => {
-    invokeMock.mockResolvedValue({});
+    invokeMock.mockImplementation(answering(() => ({})));
     const input = { cardId: "c", optionId: "merge" };
     await answerCard(input);
-    expect(invokeMock).toHaveBeenCalledWith("answer_card", { input });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("answerCard", input));
   });
 
   it("reads a task record by task id and steers under the input key", async () => {
-    invokeMock.mockResolvedValue({});
+    invokeMock.mockImplementation(answering(() => ({})));
     await taskRecord("t");
     const input = { taskId: "t", text: "try again" };
     await steerTask(input);
-    expect(invokeMock).toHaveBeenCalledWith("task_record", { taskId: "t" });
-    expect(invokeMock).toHaveBeenCalledWith("steer_task", { input });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("taskRecord", { taskId: "t" }));
+    expect(invokeMock).toHaveBeenCalledWith(...asked("steerTask", input));
   });
 
   it("calls settings commands with the Rust argument names mapped by Tauri", async () => {
-    invokeMock.mockResolvedValue({});
+    invokeMock.mockImplementation(answering(() => ({})));
     await settings();
     const model = { projectId: "p1", model: "claude-opus-5-6" };
     await setProjectBuilderModel(model);
-    expect(invokeMock).toHaveBeenCalledWith("settings");
-    expect(invokeMock).toHaveBeenCalledWith("set_project_builder_model", { input: model });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("settings"));
+    expect(invokeMock).toHaveBeenCalledWith(...asked("setProjectBuilderModel", model));
   });
 
   it("calls legacy key removal with no arguments", async () => {
-    invokeMock.mockResolvedValue({});
+    invokeMock.mockImplementation(answering(() => ({})));
     await removeAnthropicKey();
-    expect(invokeMock).toHaveBeenCalledWith("remove_anthropic_key");
+    expect(invokeMock).toHaveBeenCalledWith(...asked("removeAnthropicKey"));
   });
 
   it("passes project inputs and calls picker and agent check commands", async () => {
-    invokeMock.mockResolvedValue({});
+    invokeMock.mockImplementation(answering(() => ({})));
     const add = { path: "/repo" };
     const remove = { projectId: "p" };
     await addProject(add);
@@ -103,12 +104,19 @@ describe("ipc", () => {
     await checkAgents();
     await checkAgent("devin");
     await firstStart();
-    expect(invokeMock).toHaveBeenCalledWith("add_project", { input: add });
-    expect(invokeMock).toHaveBeenCalledWith("remove_project", { input: remove });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("addProject", add));
+    expect(invokeMock).toHaveBeenCalledWith(...asked("removeProject", remove));
     expect(invokeMock).toHaveBeenCalledWith("choose_project_folder");
-    expect(invokeMock).toHaveBeenCalledWith("check_agents");
-    expect(invokeMock).toHaveBeenCalledWith("check_agent", { agent: "devin" });
-    expect(invokeMock).toHaveBeenCalledWith("first_start");
+    expect(invokeMock).toHaveBeenCalledWith(...asked("checkAgents"));
+    expect(invokeMock).toHaveBeenCalledWith(...asked("checkAgent", { agent: "devin" }));
+    expect(invokeMock).toHaveBeenCalledWith(...asked("firstStart"));
+  });
+
+  it("refuses an answer of another kind than the one it asked for", async () => {
+    invokeMock.mockResolvedValue({ kind: "directions", value: [] });
+    await expect(snapshot()).rejects.toEqual(
+      new Error("crewdeck answered snapshot with directions instead of snapshot."),
+    );
   });
 
   it("rejects with an Error carrying the backend command error's message", async () => {

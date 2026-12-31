@@ -13,6 +13,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
 import { knownModelNames, notificationProblemNotes, reviewerModelChoices, reviewHelp, stayAwakeInWslNote } from "./settingsState";
+import { letComputersInCopy } from "./computers";
+import { answering, asked } from "./testCore";
 
 const refusal = "project p1 not found";
 
@@ -74,20 +76,20 @@ interface ProjectInput {
   command?: string;
 }
 
-async function backend(command: string, args?: { input: ProjectInput; cardId?: string }) {
+async function backend(command: string, input?: ProjectInput & { cardId?: string }) {
   switch (command) {
-    case "set_share_cards":
+    case "setShareCards":
       if (refuse) {
         throw { message: refusal };
       }
-      return withProject({ shareCards: args?.input.on });
-    case "remove_card_link":
+      return withProject({ shareCards: input?.on });
+    case "removeCardLink":
       if (refuse) {
         throw { message: "GitHub could not be reached" };
       }
-      view = { ...view, sharedCards: view.sharedCards.filter((card) => card.cardId !== args?.cardId) };
+      view = { ...view, sharedCards: view.sharedCards.filter((card) => card.cardId !== input?.cardId) };
       return view;
-    case "card_sharing":
+    case "cardSharing":
       await sharingReply;
       return null;
     case "settings": {
@@ -95,55 +97,55 @@ async function backend(command: string, args?: { input: ProjectInput; cardId?: s
       await settingsReply;
       return read;
     }
-    case "add_project":
+    case "addProject":
       view = { ...view, assistantAgent: settleOnCheck ?? view.assistantAgent };
       throw { message: "not a git repository" };
-    case "check_agents":
+    case "checkAgents":
       view = { ...view, assistantAgent: settleOnCheck ?? view.assistantAgent };
       return [{ ...devin, models: offered }, claude];
-    case "set_assistant_agent":
+    case "setAssistantAgent":
       if (refuse) {
         throw { message: refusal };
       }
-      view = { ...view, assistantAgent: args?.input.agent ?? null };
+      view = { ...view, assistantAgent: input?.agent ?? null };
       return view;
-    case "set_reviewer_agent":
-      view = { ...view, reviewerAgent: args?.input.agent ?? null };
+    case "setReviewerAgent":
+      view = { ...view, reviewerAgent: input?.agent ?? null };
       return view;
-    case "set_app_switch":
+    case "setAppSwitch":
       if (refuse) {
         throw { message: refusal };
       }
-      view = { ...view, [args?.input.switch ?? ""]: args?.input.on };
+      view = { ...view, [input?.switch ?? ""]: input?.on };
       return view;
-    case "set_project_agent":
+    case "setProjectAgent":
       if (refuse) {
         throw { message: refusal };
       }
-      return withProject({ crewAgent: args?.input.agent ?? undefined });
-    case "set_project_care":
-      return withProject({ care: args?.input.care });
-    case "set_project_reviewer_model":
+      return withProject({ crewAgent: input?.agent ?? undefined });
+    case "setProjectCare":
+      return withProject({ care: input?.care });
+    case "setProjectReviewerModel":
       if (refuse) {
         throw { message: refusal };
       }
-      return withProject({ reviewerModel: args?.input.model });
-    case "set_project_builder_model":
+      return withProject({ reviewerModel: input?.model });
+    case "setProjectBuilderModel":
       if (refuse) {
         throw { message: refusal };
       }
-      return withProject({ claudeBuilderModel: args?.input.model });
-    case "set_project_worker_location":
+      return withProject({ claudeBuilderModel: input?.model });
+    case "setProjectWorkerLocation":
       if (refuse) {
         throw { message: "project not found" };
       }
-      return withProject({ workerLocation: args?.input.workerLocation });
-    case "set_project_finish_mode":
+      return withProject({ workerLocation: input?.workerLocation });
+    case "setProjectFinishMode":
       if (refuse) {
         throw { message: "project not found" };
       }
-      return withProject({ finishMode: args?.input.finishMode });
-    case "remember_command":
+      return withProject({ finishMode: input?.finishMode });
+    case "rememberCommand":
       if (refuse) {
         throw { message: refusal };
       }
@@ -151,17 +153,17 @@ async function backend(command: string, args?: { input: ProjectInput; cardId?: s
         ...view,
         rememberedCommands: [
           ...view.rememberedCommands,
-          { projectId: args?.input.projectId ?? "", command: args?.input.command ?? "", createdAtMs: 1 },
+          { projectId: input?.projectId ?? "", command: input?.command ?? "", createdAtMs: 1 },
         ],
       };
       return view;
-    case "forget_command":
+    case "forgetCommand":
       view = {
         ...view,
-        rememberedCommands: view.rememberedCommands.filter((entry) => entry.command !== args?.input.command),
+        rememberedCommands: view.rememberedCommands.filter((entry) => entry.command !== input?.command),
       };
       return view;
-    case "add_project_check":
+    case "addProjectCheck":
       if (refuse) {
         throw { message: refusal };
       }
@@ -169,19 +171,19 @@ async function backend(command: string, args?: { input: ProjectInput; cardId?: s
         ...view,
         projectChecks: [
           ...view.projectChecks,
-          { id: "c1", projectId: args?.input.projectId ?? "", command: args?.input.command ?? "", minutes: 30 },
+          { id: "c1", projectId: input?.projectId ?? "", command: input?.command ?? "", minutes: 30 },
         ],
       };
       return view;
-    case "clean_check_folder":
+    case "cleanCheckFolder":
       return true;
-    case "set_second_target":
+    case "setSecondTarget":
       if (refuse) {
         throw { message: refusal };
       }
-      view = { ...view, secondTargets: [args?.input as unknown as SettingsView["secondTargets"][number]] };
+      view = { ...view, secondTargets: [input as unknown as SettingsView["secondTargets"][number]] };
       return view;
-    case "remove_second_target":
+    case "removeSecondTarget":
       view = { ...view, secondTargets: [] };
       return view;
     default:
@@ -224,6 +226,7 @@ beforeEach(async () => {
     notifyCards: true,
     stayAwake: true,
     notificationProblem: null,
+    letComputersIn: false,
     insideWsl: false,
   };
   refuse = false;
@@ -232,7 +235,7 @@ beforeEach(async () => {
   sharingReply = null;
   offered = devin.models;
   invokeMock.mockReset();
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockReset();
   listenMock.mockResolvedValue(() => {});
   container = document.createElement("div");
@@ -282,10 +285,34 @@ describe("general switches", () => {
     expect(toggle(label).getAttribute("aria-checked")).toBe("true");
 
     await act(async () => toggle(label).click());
-    expect(invokeMock).toHaveBeenLastCalledWith("set_app_switch", { input: { switch: name, on: false } });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setAppSwitch", { switch: name, on: false }));
     expect(toggle(label).getAttribute("aria-checked")).toBe("false");
 
     await act(async () => toggle(label).click());
+    expect(toggle(label).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("follows a change that was made outside the window", async () => {
+    const label = "Let my other computers in";
+    await openSection("Computers");
+    view = { ...view, letComputersIn: true };
+    await act(async () => {
+      for (const [event, handler] of listenMock.mock.calls) {
+        if (event === "store-changed") {
+          handler({ payload: { lastSeq: 1 } });
+        }
+      }
+    });
+    expect(toggle(label).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("lets other computers in only after the switch is turned on", async () => {
+    const label = "Let my other computers in";
+    await openSection("Computers");
+    expect(toggle(label).getAttribute("aria-checked")).toBe("false");
+    expect(container.textContent).toContain(letComputersInCopy.sentence);
+    await act(async () => toggle(label).click());
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setAppSwitch", { switch: "letComputersIn", on: true }));
     expect(toggle(label).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -344,7 +371,7 @@ describe("a change in the notification service", () => {
 
   it("is kept when it arrives before the settings", async () => {
     let answer: (settings: SettingsView) => void = () => {};
-    invokeMock.mockImplementation(() => new Promise<SettingsView>((resolve) => (answer = resolve)));
+    invokeMock.mockImplementation(answering(() => new Promise<SettingsView>((resolve) => (answer = resolve))));
     await reopen();
     await announce("noService");
     await act(async () => answer(view));
@@ -372,7 +399,7 @@ describe("project review settings", () => {
     const offeredModels = () => [...select("harbor reviewer model").options].map((option) => option.textContent);
 
     await choose("harbor crew agent", "claude");
-    expect(invokeMock).toHaveBeenCalledWith("set_project_agent", { input: { projectId: "p1", agent: "claude" } });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("setProjectAgent", { projectId: "p1", agent: "claude" }));
     expect(offeredModels()).toEqual(["Automatic", "SWE 2"]);
 
     await choose("harbor crew agent", "codex");
@@ -413,19 +440,15 @@ describe("project review settings", () => {
 
   it("saves the care level and the reviewer model for the project", async () => {
     await choose("harbor care", "quick");
-    expect(invokeMock).toHaveBeenCalledWith("set_project_care", { input: { projectId: "p1", care: "quick" } });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("setProjectCare", { projectId: "p1", care: "quick" }));
     expect(select("harbor care").value).toBe("quick");
 
     await choose("harbor reviewer model", "opus");
-    expect(invokeMock).toHaveBeenCalledWith("set_project_reviewer_model", {
-      input: { projectId: "p1", model: "opus" },
-    });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("setProjectReviewerModel", { projectId: "p1", model: "opus" }));
     expect(select("harbor reviewer model").value).toBe("opus");
 
     await choose("harbor reviewer model", "");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_project_reviewer_model", {
-      input: { projectId: "p1", model: null },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setProjectReviewerModel", { projectId: "p1", model: null }));
   });
 
   it("shows a refused change on the project and keeps the saved value", async () => {
@@ -452,9 +475,7 @@ describe("project finish mode", () => {
 
     refuse = false;
     await choose("harbor finish mode", "pullRequest");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_project_finish_mode", {
-      input: { projectId: "p1", finishMode: "pullRequest" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setProjectFinishMode", { projectId: "p1", finishMode: "pullRequest" }));
     expect(select("harbor finish mode").value).toBe("pullRequest");
     expect(container.textContent).toContain("crewdeck pushes its branch to origin and opens a pull request");
     expect(container.textContent).toContain("It is merged only when you press Merge on its card.");
@@ -471,17 +492,17 @@ describe("project finish mode", () => {
       branch()?.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await press("Save the second target of harbor");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_second_target", {
-      input: {
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      ...asked("setSecondTarget", {
         projectId: "p1",
         branch: "test/integration",
         firstDraft: true,
         firstLabel: null,
         firstAssignee: null,
-      },
-    });
+      }),
+    );
     await press("Turn off the second target of harbor");
-    expect(invokeMock).toHaveBeenLastCalledWith("remove_second_target", { projectId: "p1" });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("removeSecondTarget", { projectId: "p1" }));
     expect(branch()?.value).toBe("");
   });
 
@@ -540,7 +561,7 @@ describe("sharing cards", () => {
 
     refuse = false;
     await act(async () => control()?.click());
-    expect(invokeMock).toHaveBeenLastCalledWith("set_share_cards", { input: { projectId: "p1", on: true } });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setShareCards", { projectId: "p1", on: true }));
     expect(control()?.getAttribute("aria-checked")).toBe("true");
     expect(container.textContent).toContain("Nothing is sent before you press Create link.");
   });
@@ -567,7 +588,7 @@ describe("sharing cards", () => {
 
     refuse = false;
     await act(async () => button("Remove the link of Which cache?")?.click());
-    expect(invokeMock).toHaveBeenLastCalledWith("remove_card_link", { cardId: "c1" });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("removeCardLink", { cardId: "c1" }));
     expect(list()?.textContent).not.toContain("Which cache?");
     expect(list()?.textContent).toContain("Findings");
   });
@@ -645,9 +666,7 @@ describe("project worker location", () => {
 
     refuse = false;
     await choose("harbor worker location", "cloud");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_project_worker_location", {
-      input: { projectId: "p1", workerLocation: "cloud" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setProjectWorkerLocation", { projectId: "p1", workerLocation: "cloud" }));
     expect(container.querySelector(".settings-error")).toBeNull();
     expect(select("harbor worker location").value).toBe("cloud");
   });
@@ -703,25 +722,19 @@ describe("the Claude builder model", () => {
     expect(container.textContent).toContain("Running ones keep their model.");
 
     await choose(label, "sonnet");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_project_builder_model", {
-      input: { projectId: "p1", model: "sonnet" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setProjectBuilderModel", { projectId: "p1", model: "sonnet" }));
   });
 
   it("saves a typed full name and goes back to Automatic", async () => {
     await choose("harbor crew agent", "claude");
     await type(label, "  claude-opus-5-6 ");
     await act(async () => button("Save")?.click());
-    expect(invokeMock).toHaveBeenLastCalledWith("set_project_builder_model", {
-      input: { projectId: "p1", model: "claude-opus-5-6" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setProjectBuilderModel", { projectId: "p1", model: "claude-opus-5-6" }));
     expect(select(label).value).toBe("claude-opus-5-6");
     expect(values(label)).toContain("claude-opus-5-6");
 
     await choose(label, "");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_project_builder_model", {
-      input: { projectId: "p1", model: null },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setProjectBuilderModel", { projectId: "p1", model: null }));
   });
 
   it("leaves the saved model alone when typing is cancelled", async () => {
@@ -729,7 +742,7 @@ describe("the Claude builder model", () => {
     await type(label, "claude-opus-5-6");
     await act(async () => button("Cancel")?.click());
     expect(select(label).value).toBe("");
-    expect(invokeMock).not.toHaveBeenCalledWith("set_project_builder_model", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith(...asked("setProjectBuilderModel", expect.anything()));
   });
 
   it("says when the picked reviewer is the builder's model", async () => {
@@ -800,7 +813,7 @@ describe("assistant and reviewer agents", () => {
     expect(container.textContent).toContain("Automatic follows the assistant, now Devin.");
 
     await choose("Assistant agent", "claude");
-    expect(invokeMock).toHaveBeenCalledWith("set_assistant_agent", { input: { agent: "claude" } });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("setAssistantAgent", { agent: "claude" }));
     expect(select("Assistant agent").value).toBe("claude");
     expect(container.textContent).toContain("Automatic follows the assistant, now Claude.");
   });
@@ -809,13 +822,13 @@ describe("assistant and reviewer agents", () => {
     expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus"]);
     await openSection("Agents");
     await choose("Reviewer agent", "claude");
-    expect(invokeMock).toHaveBeenCalledWith("set_reviewer_agent", { input: { agent: "claude" } });
+    expect(invokeMock).toHaveBeenCalledWith(...asked("setReviewerAgent", { agent: "claude" }));
     await openSection("Projects");
     expect(values("harbor reviewer model")).toEqual(["Automatic", "Opus", "Sonnet", "Type a model name…"]);
 
     await openSection("Agents");
     await choose("Reviewer agent", "");
-    expect(invokeMock).toHaveBeenLastCalledWith("set_reviewer_agent", { input: { agent: null } });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("setReviewerAgent", { agent: null }));
   });
 
   it("shows a refused change and keeps the saved assistant", async () => {
@@ -931,16 +944,12 @@ describe("remembered commands", () => {
     };
     await type("cargo test  --locked ");
     await act(async () => button("Remember this command for harbor").click());
-    expect(invokeMock).toHaveBeenLastCalledWith("remember_command", {
-      input: { projectId: "p1", command: "cargo test  --locked " },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("rememberCommand", { projectId: "p1", command: "cargo test  --locked " }));
     expect(listed()).toEqual(["cargo test  --locked "]);
     expect(input().value).toBe("");
 
     await act(async () => button("Delete cargo test  --locked  from harbor").click());
-    expect(invokeMock).toHaveBeenLastCalledWith("forget_command", {
-      input: { projectId: "p1", command: "cargo test  --locked " },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("forgetCommand", { projectId: "p1", command: "cargo test  --locked " }));
     expect(listed()).toEqual([]);
   });
 
@@ -975,12 +984,10 @@ describe("required checks", () => {
 
   it("saves a check for its project and cleans the check folder", async () => {
     await add("npm test");
-    expect(invokeMock).toHaveBeenLastCalledWith("add_project_check", {
-      input: { projectId: "p1", command: "npm test", minutes: 30 },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("addProjectCheck", { projectId: "p1", command: "npm test", minutes: 30 }));
     expect(container.querySelector(".project-checks code")?.textContent).toBe("npm test");
     await press("Clean the check folder of harbor");
-    expect(invokeMock).toHaveBeenLastCalledWith("clean_check_folder", { projectId: "p1" });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("cleanCheckFolder", { projectId: "p1" }));
     expect(container.querySelector(".check-folder [role=status]")?.textContent).toContain("is removed");
   });
 
