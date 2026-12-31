@@ -1,0 +1,345 @@
+#![cfg(unix)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail fast on setup errors"
+)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crewdeck_core::{Computers, SshSetup};
+use crewdeck_store::Store;
+use crewdeck_types::{
+    AddComputer, AddedComputer, ComputerConnection, ComputerProblem, ComputerView,
+};
+use tempfile::TempDir;
+
+const HELLO: &str = r#"echo '{"crewdeckLink":1,"version":"0.7.0"}'"#;
+const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
+
+fn script(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+struct OtherSide {
+    dir: TempDir,
+    computers: Computers,
+}
+
+impl OtherSide {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let ssh = dir.path().join("ssh");
+        script(
+            &ssh,
+            &format!(
+                "[ \"$3\" = -G ] && exec sh '{}/resolve'\necho \"$@\" > '{}/args'\nfor last; do :; done\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
+                dir.path().display(),
+                dir.path().display(),
+                home.display()
+            ),
+        );
+        script(&dir.path().join("resolve"), "echo 'hostname 203.0.113.7'");
+        let setup = SshSetup {
+            program: ssh,
+            user_config: None,
+            system_config: None,
+            folder: dir.path().join("computers"),
+        };
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        Self {
+            computers: Computers::new(store, setup),
+            dir,
+        }
+    }
+
+    fn with_cli(text: &str) -> Self {
+        let side = Self::new();
+        side.set_cli(text);
+        side
+    }
+
+    fn set_cli(&self, text: &str) {
+        let cli = "home/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli";
+        script(&self.dir.path().join(cli), text);
+    }
+
+    fn set_resolve(&self, text: &str) {
+        script(&self.dir.path().join("resolve"), text);
+    }
+
+    async fn add(&self) -> AddedComputer {
+        let input = AddComputer {
+            address: "mac-mini".to_owned(),
+        };
+        self.computers.add(&input).await.unwrap()
+    }
+
+    async fn problem(&self) -> ComputerProblem {
+        match self.add().await {
+            AddedComputer::NotAdded { problem, .. } => problem,
+            AddedComputer::Added { computers } => panic!("added {computers:?}"),
+        }
+    }
+
+    async fn until(&self, what: impl Fn(&ComputerConnection) -> bool) -> ComputerView {
+        let mut changes = self.computers.subscribe();
+        let seen = async {
+            loop {
+                let first = self.computers.list().remove(0);
+                if what(&first.connection) {
+                    return first;
+                }
+                changes.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), seen)
+            .await
+            .unwrap()
+    }
+}
+
+fn answers(result: &str) -> String {
+    format!(
+        "read -r line; id=${{line#*:}}; id=${{id%%,*}}; echo \"$line\" >> \"$HOME/asked\"; echo '{{\"id\":'$id',\"result\":{result}}}'"
+    )
+}
+
+fn turned_off() -> String {
+    let refused = r#"{"kind":"refused","reason":"turnedOff","message":""}"#;
+    format!("{HELLO}\n{}\ncat > /dev/null", answers(refused))
+}
+
+fn problems() -> [(String, &'static str); 5] {
+    let ssh_ends = |says: &str| format!("echo '{says}' >&2; exit 255");
+    [
+        (turned_off(), "does not let other computers in"),
+        (
+            ssh_ends("Permission denied (publickey)."),
+            "refused the sign-in",
+        ),
+        (
+            ssh_ends("Host key verification failed."),
+            "does not know the host key",
+        ),
+        (
+            ssh_ends("REMOTE HOST IDENTIFICATION HAS CHANGED!"),
+            "is not the one",
+        ),
+        (ssh_ends("Connection timed out"), "cannot be reached"),
+    ]
+}
+
+#[tokio::test]
+async fn a_computer_that_is_not_added_still_warns_about_a_public_address() {
+    for (cli, says) in problems() {
+        let side = OtherSide::with_cli(&cli);
+        for (resolved, expected) in [("203.0.113.7", Some("203.0.113.7")), ("192.168.1.20", None)] {
+            side.set_resolve(&format!("echo 'hostname {resolved}'"));
+            let AddedComputer::NotAdded {
+                problem,
+                public_host,
+            } = side.add().await
+            else {
+                panic!("added");
+            };
+            assert!(problem.message.contains(says), "{problem:?}");
+            assert_eq!(public_host.as_deref(), expected, "{says}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_saved_computer_that_does_not_connect_still_warns_about_a_public_address() {
+    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+    side.add().await;
+    for (cli, says) in problems() {
+        side.set_cli(&cli);
+        for (resolved, expected) in [("203.0.113.7", Some("203.0.113.7")), ("192.168.1.20", None)] {
+            side.computers.stop().await;
+            side.set_resolve(&format!("echo 'hostname {resolved}'"));
+            side.computers.start().await.unwrap();
+            let view = side
+                .until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+                .await;
+            let ComputerConnection::NotConnected {
+                problem,
+                public_host,
+                ..
+            } = view.connection
+            else {
+                panic!("connected");
+            };
+            assert!(problem.message.contains(says), "{problem:?}");
+            assert_eq!(public_host.as_deref(), expected, "{says}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_look_at_the_address_that_fails_or_hangs_changes_nothing_else() {
+    for resolve in ["exit 1", "exec sleep 60"] {
+        let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+        side.set_resolve(resolve);
+        let added = tokio::time::timeout(Duration::from_secs(30), side.add());
+        let AddedComputer::Added { computers } = added.await.unwrap() else {
+            panic!("not added");
+        };
+        assert!(
+            matches!(
+                computers[0].connection,
+                ComputerConnection::Connected {
+                    public_host: None,
+                    ..
+                }
+            ),
+            "{computers:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_cli_inside_the_mac_app_is_found_after_the_words_of_a_login_shell() {
+    let side = OtherSide::with_cli(&format!(
+        "[ \"$1\" = connect ] || exit 9\necho 'Welcome back'\n{HELLO}\n{}\ncat > /dev/null",
+        answers(ABOUT)
+    ));
+    let AddedComputer::Added { computers } = side.add().await else {
+        panic!("not added");
+    };
+    assert_eq!(computers.len(), 1);
+    assert_eq!(computers[0].name, "mac-mini");
+    let ComputerConnection::Connected { about, public_host } = &computers[0].connection else {
+        panic!("{computers:?}");
+    };
+    assert_eq!(public_host.as_deref(), Some("203.0.113.7"));
+    assert_eq!(about.version, "0.7.0");
+    assert_eq!(about.free_disk_bytes, Some(5000));
+    let args = fs::read_to_string(side.dir.path().join("args")).unwrap();
+    assert!(
+        args.starts_with("-F ssh-config -- mac-mini sh -c "),
+        "{args}"
+    );
+    let again = AddComputer {
+        address: " mac-mini ".to_owned(),
+    };
+    let error = side.computers.add(&again).await.unwrap_err();
+    assert_eq!(error.message, "mac-mini is already in the list");
+}
+
+#[tokio::test]
+async fn a_computer_without_the_cli_is_not_added_and_says_so() {
+    let side = OtherSide::new();
+    let problem = side.problem().await;
+    assert!(
+        problem.message.contains("crewdeck-cli was not found there"),
+        "{problem:?}"
+    );
+    assert!(side.computers.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_from_the_other_side_is_never_carried_out_and_ends_the_connection() {
+    let side = OtherSide::with_cli(&format!(
+        "{HELLO}\n{}\nsleep 1\necho '{{\"id\":7,\"ask\":{{\"kind\":\"about\"}}}}'\ncat > \"$HOME/replies\"",
+        answers(ABOUT)
+    ));
+    side.add().await;
+    let view = side
+        .until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+        .await;
+    let ComputerConnection::NotConnected {
+        problem,
+        trying_again,
+        public_host,
+    } = view.connection
+    else {
+        panic!("still connected");
+    };
+    assert!(problem.message.contains("did not ask for"), "{problem:?}");
+    assert!(trying_again);
+    assert_eq!(public_host.as_deref(), Some("203.0.113.7"));
+    let replies = fs::read_to_string(side.dir.path().join("home/replies")).unwrap_or_default();
+    assert_eq!(replies, "");
+}
+
+#[tokio::test]
+async fn an_answer_to_another_question_ends_the_connection() {
+    let side = OtherSide::with_cli(&format!(
+        "{HELLO}\nread -r line\necho '{{\"id\":99,\"result\":{ABOUT}}}'\ncat > /dev/null"
+    ));
+    let problem = side.problem().await;
+    assert!(problem.message.contains("did not ask for"), "{problem:?}");
+}
+
+#[tokio::test]
+async fn a_side_that_never_stops_talking_is_given_up() {
+    let side = OtherSide::with_cli("yes '{\"crewdeckLink\":'");
+    let problem = side.problem().await;
+    assert!(problem.message.contains("did not ask for"), "{problem:?}");
+    let side = OtherSide::with_cli("tr '\\0' x < /dev/zero");
+    let problem = side.problem().await;
+    assert!(problem.message.contains("was lost"), "{problem:?}");
+}
+
+#[tokio::test]
+async fn a_side_that_lets_no_computer_in_is_not_added() {
+    let side = OtherSide::with_cli(&turned_off());
+    let problem = side.problem().await;
+    assert!(
+        problem.message.contains("does not let other computers in"),
+        "{problem:?}"
+    );
+    assert_eq!(problem.command, None);
+    assert!(side.computers.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_computer_can_be_removed_while_another_one_does_not_answer() {
+    let side = OtherSide::with_cli(&format!(
+        "[ -e \"$HOME/silent\" ] && touch \"$HOME/waiting\" && exec sleep 60\n{HELLO}\n{}\ncat > /dev/null",
+        answers(ABOUT)
+    ));
+    let AddedComputer::Added { computers } = side.add().await else {
+        panic!("not added");
+    };
+    let home = side.dir.path().join("home");
+    fs::write(home.join("silent"), "").unwrap();
+    let silent = AddComputer {
+        address: "silent".to_owned(),
+    };
+    let removing = async {
+        while !home.join("waiting").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        side.computers.remove(computers[0].id).await.unwrap()
+    };
+    let left = tokio::select! {
+        added = side.computers.add(&silent) => panic!("{added:?}"),
+        left = tokio::time::timeout(Duration::from_secs(20), removing) => left.unwrap(),
+    };
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn an_address_added_twice_at_once_is_kept_once() {
+    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+    let input = AddComputer {
+        address: "mac-mini".to_owned(),
+    };
+    let (one, two) = tokio::join!(side.computers.add(&input), side.computers.add(&input));
+    let refused = match (one, two) {
+        (Ok(AddedComputer::Added { .. }), Err(refused))
+        | (Err(refused), Ok(AddedComputer::Added { .. })) => refused,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused.message, "mac-mini is already in the list");
+    assert_eq!(side.computers.list().len(), 1);
+}

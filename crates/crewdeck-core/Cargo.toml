@@ -15,14 +15,21 @@ crewdeck-hooks.workspace = true
 crewdeck-inbox.workspace = true
 crewdeck-assistant.workspace = true
 crewdeck-mcp.workspace = true
+crewdeck-process.workspace = true
 crewdeck-store.workspace = true
 crewdeck-types.workspace = true
 dirs.workspace = true
+glob.workspace = true
 keepawake = "0.6.1"
 keyring = { version = "4.2", default-features = false, features = ["v1"] }
+serde.workspace = true
 serde_json.workspace = true
+shell-words.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "rt-multi-thread", "macros", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt-multi-thread", "macros", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-io-kit = { version = "0.3.2", features = ["ps"] }

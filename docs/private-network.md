@@ -84,6 +84,7 @@ Then stop and check before you use it:
 
 A private address alone is no proof: a router can still forward a port from the internet to it.
 crewdeck cannot see that, and it cannot stop you from using a public address.
+For a computer in Settings > Computers, crewdeck does part of this check for you; see [Your other computers](computers.md#an-address-that-looks-public).
 
 ## What was tested
 

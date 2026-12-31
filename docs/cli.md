@@ -574,6 +574,15 @@ An empty list prints `No hooks.`.
 `--json` prints a JSON array of `Hook` values.
 All of them require a running `crewdeck-cli run` process.
 
+### `connect`
+
+You do not run this command yourself.
+Another computer's crewdeck starts it here through SSH; see [Your other computers](computers.md).
+It reads one JSON request per line from standard input, passes each one to the running `crewdeck-cli run` process, and prints one JSON answer per line.
+For now every answer is a refusal, because crewdeck lets no other computer in until the next update brings the switch for it.
+When no `crewdeck-cli run` process is running, or the desktop app holds the data folder, the answer says so and the command does not fail.
+It ends when standard input ends.
+
 ## Process model
 
 One core owns one data folder at a time, and only that core writes to the database.

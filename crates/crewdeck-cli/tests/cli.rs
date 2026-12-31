@@ -4,6 +4,9 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+#[cfg(target_os = "linux")]
+#[path = "cli/computers.rs"]
+mod computers;
 mod support;
 
 use std::time::Duration;

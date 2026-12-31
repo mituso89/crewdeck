@@ -5,6 +5,7 @@ mod check;
 mod clock;
 mod code_host;
 mod commit;
+mod computer;
 mod direction;
 mod event;
 mod hook;
@@ -47,6 +48,10 @@ pub use check::{
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use code_host::{CodeHost, CodeHostKind, CodeHostToken, CodeHostView, SaveCodeHost};
 pub use commit::CommitIntoTarget;
+pub use computer::{
+    AboutComputer, AddComputer, AddedComputer, Computer, ComputerAgent, ComputerConnection,
+    ComputerProblem, ComputerTool, ComputerView,
+};
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
     LocalMergeAction, MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON,
@@ -58,8 +63,9 @@ pub use hook::{
     HookMessage, HookPullRequest, HookResult, HookRun, HookTask, HookWaitingCard, SetHookEnabled,
 };
 pub use ids::{
-    AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, DeviceId, DirectionId, HookId,
-    HookMessageId, InboxMessageId, ProjectId, RequestId, ScheduleId, ServiceKeyId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, ComputerId, DeviceId, DirectionId,
+    HookId, HookMessageId, InboxMessageId, ProjectId, RequestId, ScheduleId, ServiceKeyId, TaskId,
+    TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{

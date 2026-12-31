@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::finish::{
     answer, answer_with_note, cards, create_spawn_turn, crew_commit_turn, events, quick_fixture,
-    ref_exists, run_git, settle_turn, task, wait_until,
+    ref_exists, run_git, settle_turn, task,
 };
 use crate::pull_request::work_in_cloud;
 use crate::review::{claude_review_script, reviewer_turn};
@@ -114,7 +114,9 @@ impl Running {
     async fn start((fixture, gh): (Fixture, FakeGh)) -> Self {
         let (assistant, crew) = fixture.start().await;
         fixture.post_user("add hello.txt").await;
-        wait_until(|| !fixture.tasks().is_empty(), "the task").await;
+        fixture
+            .wait_through_steps(|| !fixture.tasks().is_empty(), "the task")
+            .await;
         let task = fixture.tasks().remove(0);
         Self {
             fixture,
@@ -125,6 +127,10 @@ impl Running {
         }
     }
 
+    async fn wait_until(&self, check: impl FnMut() -> bool, what: &str) {
+        self.fixture.wait_through_steps(check, what).await;
+    }
+
     fn open(&self) -> Vec<Card> {
         self.fixture
             .read(|reader| reader.open_decisions(self.task.id))
@@ -132,7 +138,7 @@ impl Running {
 
     async fn card(&self, title: &str) -> Card {
         let found = || self.open().into_iter().find(|card| card.title == title);
-        wait_until(|| found().is_some(), title).await;
+        self.wait_until(|| found().is_some(), title).await;
         found().expect("card")
     }
 
@@ -183,7 +189,7 @@ impl Running {
                 .into_iter()
                 .find(|result| result.contains(text))
         };
-        wait_until(|| found().is_some(), text).await;
+        self.wait_until(|| found().is_some(), text).await;
         found().expect("result")
     }
 
@@ -203,7 +209,7 @@ impl Running {
 
     async fn wait_done(&self) {
         let done = || task(&self.fixture, self.task.id).state == TaskState::Done;
-        wait_until(done, "the task to finish").await;
+        self.wait_until(done, "the task to finish").await;
     }
 
     async fn stop(self) {
@@ -362,7 +368,9 @@ async fn hears_about_the_problem(running: &Running, note: &str) {
                 && prompt.contains(note)
         })
     };
-    wait_until(told, "the assistant to hear about the problem").await;
+    running
+        .wait_until(told, "the assistant to hear about the problem")
+        .await;
 }
 
 async fn report_a_problem(running: &Running, note: &str) -> Card {
@@ -407,9 +415,13 @@ async fn a_wrong_report_asks_the_tester_again_without_a_code_change() {
         let with_card = |result: &&String| result.contains("testerCard");
         results.iter().filter(with_card).count()
     };
-    wait_until(|| shown() == 1, "the card in the result").await;
+    running
+        .wait_until(|| shown() == 1, "the card in the result")
+        .await;
     running.fixture.post_user("offer it again").await;
-    wait_until(|| shown() == 2, "the same card in the result").await;
+    running
+        .wait_until(|| shown() == 2, "the same card in the result")
+        .await;
     let open = running.open().into_iter().map(|card| card.id);
     assert_eq!(open.collect::<Vec<_>>(), [again.id]);
 
@@ -456,7 +468,7 @@ async fn a_problem_reported_during_a_settle_still_reaches_the_assistant() {
     let tester = running.card(WITH_TESTER).await;
     running.fixture.post_user("is it ready?").await;
     let asked = || running.prompts().join("\n").contains("is it ready?");
-    wait_until(asked, "the turn to start").await;
+    running.wait_until(asked, "the turn to start").await;
 
     let note = Some("no greeting");
     answer_with_note(&running.fixture, &tester, TESTER_PROBLEM_OPTION, note).await;
@@ -505,7 +517,9 @@ async fn the_clock_never_asks_the_tester_again_after_a_problem() {
         let open = running.open();
         open.iter().any(|card| card.body_html.contains("onflict"))
     };
-    wait_until(in_conflict, "the clock to see the conflict").await;
+    running
+        .wait_until(in_conflict, "the clock to see the conflict")
+        .await;
     tokio::time::sleep(Duration::from_millis(1000)).await;
 
     let titles = running.open().into_iter().map(|card| card.title);
@@ -664,7 +678,9 @@ async fn a_newer_commit_takes_the_question_about_untested_work_away() {
     };
     for round in 1..=2 {
         running.fixture.post_user("offer it").await;
-        wait_until(|| shown() == round, "the question").await;
+        running
+            .wait_until(|| shown() == round, "the question")
+            .await;
     }
     let asked = cards(&running.fixture, running.task.id)
         .into_iter()
@@ -674,7 +690,9 @@ async fn a_newer_commit_takes_the_question_about_untested_work_away() {
 
     commit_in(&running.worktree(), "hello again\n");
     running.fixture.post_user("offer the newer work").await;
-    wait_until(|| running.open().is_empty(), "the old question to go").await;
+    running
+        .wait_until(|| running.open().is_empty(), "the old question to go")
+        .await;
     assert_eq!(running.gh.commands("create"), 1);
     assert_eq!(running.pr(0)["isDraft"], true);
     running.stop().await;
@@ -705,7 +723,9 @@ async fn a_host_that_opens_nothing_without_a_difference_leaves_the_choice_to_the
             .into_iter()
             .find(|card| card.body_html.contains("No commits between"))
     };
-    wait_until(|| refused().is_some(), "the reason of the host").await;
+    running
+        .wait_until(|| refused().is_some(), "the reason of the host")
+        .await;
     let again = refused().expect("card");
     assert_eq!(running.open().len(), 1, "{:?}", running.open());
     assert_eq!(running.pr(0)["isDraft"], true);
@@ -767,11 +787,12 @@ async fn a_check_that_fails_on_the_second_target_holds_it_back_until_it_passes_t
     assert_eq!(option_ids(&failed), [CHECK_AGAIN_OPTION, "discard"]);
     assert_eq!(running.gh.commands("create"), 1);
     let prompts = || running.prompts().join("\n");
-    wait_until(
-        || prompts().contains("put onto the second target `test/integration`"),
-        "the failed check",
-    )
-    .await;
+    running
+        .wait_until(
+            || prompts().contains("put onto the second target `test/integration`"),
+            "the failed check",
+        )
+        .await;
 
     run_git(&running.repo(), &["tag", "-f", "needed", "main~1"]);
     answer(&running.fixture, &failed, CHECK_AGAIN_OPTION).await;
@@ -802,7 +823,9 @@ async fn a_refused_discard_never_asks_for_a_rebase_onto_the_second_target() {
                 .into_iter()
                 .find(|prompt| prompt.contains("Chosen option: Discard"))
         };
-        wait_until(|| heard().is_some(), "the refused discard").await;
+        running
+            .wait_until(|| heard().is_some(), "the refused discard")
+            .await;
         let heard = heard().expect("prompt");
         assert!(heard.contains(&newer), "{heard}");
         assert!(!heard.contains("rebase its task branch"), "{heard}");
@@ -946,7 +969,9 @@ async fn the_tester_is_not_asked_about_old_work_while_newer_work_is_on_its_way()
     };
     for round in 1..=2 {
         running.fixture.post_user("offer the newer work").await;
-        wait_until(|| refusals() == round, "the conflict").await;
+        running
+            .wait_until(|| refusals() == round, "the conflict")
+            .await;
     }
 
     let asked = cards(&running.fixture, running.task.id)
@@ -999,7 +1024,9 @@ async fn work_that_left_the_second_target_is_offered_again_after_a_reported_prob
     );
     report_a_problem(&running, "the fix is not there").await;
     running.fixture.post_user("the code is right").await;
-    wait_until(|| !running.open().is_empty(), "the next card").await;
+    running
+        .wait_until(|| !running.open().is_empty(), "the next card")
+        .await;
 
     let open = running.open();
     assert_eq!(open.len(), 1, "{open:?}");
@@ -1083,8 +1110,10 @@ async fn the_clock_follows_a_second_pull_request_that_ended_on_the_host() {
             .into_iter()
             .find(|card| card.title == "Closed before the test: Add hello.txt")
     };
-    wait_until(|| closed().is_some(), "the note").await;
-    wait_until(|| running.open().is_empty(), "the old card to go").await;
+    running.wait_until(|| closed().is_some(), "the note").await;
+    running
+        .wait_until(|| running.open().is_empty(), "the old card to go")
+        .await;
 
     running.fixture.post_user("offer it again").await;
     let card = running.card(INTO_SECOND).await;
@@ -1109,13 +1138,16 @@ async fn the_clock_moves_the_second_pull_request_when_its_target_moved_into_a_co
 
     commit_on(&other, SECOND, "notes.txt", "integration\n");
     running.set_pr(1, "mergeable", json!("CONFLICTING"));
-    wait_until(
-        || running.requests().len() == 3,
-        "a pull request from the branch for this target only",
-    )
-    .await;
+    running
+        .wait_until(
+            || running.requests().len() == 3,
+            "a pull request from the branch for this target only",
+        )
+        .await;
     let card = running.card(INTO_SECOND).await;
-    wait_until(|| running.open().len() == 1, "one card").await;
+    running
+        .wait_until(|| running.open().len() == 1, "one card")
+        .await;
     assert!(
         running.open()[0].body_html.contains(THIRD_URL),
         "{}",
@@ -1140,7 +1172,9 @@ async fn newer_work_reaches_an_open_second_pull_request_when_its_checks_passed()
             .iter()
             .any(|request| request.target == SECOND && request.head == newer)
     };
-    wait_until(offered, "the newer work in the second pull request").await;
+    running
+        .wait_until(offered, "the newer work in the second pull request")
+        .await;
 
     let card = running.card(INTO_SECOND).await;
     assert!(card.body_html.contains(SECOND_URL), "{}", card.body_html);
@@ -1192,13 +1226,17 @@ async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_c
             .into_iter()
             .find(|card| card.body_html.contains(&failed_for))
     };
-    wait_until(|| shown().is_some(), "the failed check on the second card").await;
+    running
+        .wait_until(|| shown().is_some(), "the failed check on the second card")
+        .await;
     let shown = shown().expect("card");
     assert!(shown.body_html.contains(SECOND_URL), "{}", shown.body_html);
 
     run_git(&repo, &["tag", "-f", "needed", "main~1"]);
     answer(&running.fixture, &shown, CHECK_AGAIN_OPTION).await;
-    wait_until(|| rounds().len() > checked.len(), "a new round of checks").await;
+    running
+        .wait_until(|| rounds().len() > checked.len(), "a new round of checks")
+        .await;
     assert_eq!(rounds()[checked.len()], prepared);
     let offered = || {
         running
@@ -1206,9 +1244,13 @@ async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_c
             .iter()
             .any(|request| request.target == SECOND && request.task_head == newer)
     };
-    wait_until(offered, "the newer work in the second pull request").await;
+    running
+        .wait_until(offered, "the newer work in the second pull request")
+        .await;
     running.card(INTO_SECOND).await;
-    wait_until(|| running.open().len() == 1, "one card").await;
+    running
+        .wait_until(|| running.open().len() == 1, "one card")
+        .await;
     running.stop().await;
 }
 
@@ -1220,14 +1262,16 @@ async fn press_check_again(running: &Running, offered: &Card) -> Card {
             .into_iter()
             .find(|card| option_ids(card).contains(&CHECK_AGAIN_OPTION))
     };
-    wait_until(|| held().is_some(), "a card that offers to check again").await;
+    running
+        .wait_until(|| held().is_some(), "a card that offers to check again")
+        .await;
     answer(&running.fixture, &held().expect("card"), CHECK_AGAIN_OPTION).await;
     let note = || {
         cards(&running.fixture, running.task.id)
             .into_iter()
             .find(|card| card.title == "Not updated yet: Add hello.txt")
     };
-    wait_until(|| note().is_some(), "the reason").await;
+    running.wait_until(|| note().is_some(), "the reason").await;
     note().expect("note")
 }
 
@@ -1264,11 +1308,12 @@ async fn checking_again_names_the_conflict_that_holds_finished_work_back() {
     for part in ["conflicts with", SECOND, "hello.txt", &newer[..12]] {
         assert!(note.body_html.contains(part), "{}", note.body_html);
     }
-    wait_until(
-        || running.prompts().join("\n").contains("conflicts with"),
-        "the assistant to hear about the conflict",
-    )
-    .await;
+    running
+        .wait_until(
+            || running.prompts().join("\n").contains("conflicts with"),
+            "the assistant to hear about the conflict",
+        )
+        .await;
 
     let solved = solve(
         &running.worktree(),
@@ -1287,7 +1332,9 @@ async fn checking_again_names_the_conflict_that_holds_finished_work_back() {
             .iter()
             .any(|request| request.target == SECOND && request.head == solved)
     };
-    wait_until(offered, "the solution in a second pull request").await;
+    running
+        .wait_until(offered, "the solution in a second pull request")
+        .await;
     running.stop().await;
 }
 
@@ -1308,7 +1355,9 @@ async fn conflict_after_opening(running: &Running, file: &str) -> String {
             .into_iter()
             .find(|prompt| prompt.contains("`git cherry-pick "))
     };
-    wait_until(|| heard().is_some(), "the steps to solve the conflict").await;
+    running
+        .wait_until(|| heard().is_some(), "the steps to solve the conflict")
+        .await;
     let heard = heard().expect("prompt");
     assert!(!heard.contains("new commits on its task branch"), "{heard}");
     heard
@@ -1333,7 +1382,9 @@ async fn checking_again_gives_the_assistant_the_steps_for_a_conflict_that_came_l
             .iter()
             .any(|request| request.target == SECOND && request.head == solved)
     };
-    wait_until(offered, "the solution in a second pull request").await;
+    running
+        .wait_until(offered, "the solution in a second pull request")
+        .await;
     running.stop().await;
 }
 
@@ -1369,33 +1420,36 @@ async fn the_clock_checks_no_older_commit_while_the_task_has_newer_work() {
     };
     let older = git_output(&running.worktree(), &["rev-parse", "HEAD"]);
     let target = commit_on(&other, SECOND, "notes.txt", "one\n");
-    wait_until(
-        || checked_against(&target) == [older.as_str()],
-        "the open pull request to be checked against its new target",
-    )
-    .await;
+    running
+        .wait_until(
+            || checked_against(&target) == [older.as_str()],
+            "the open pull request to be checked against its new target",
+        )
+        .await;
 
     let newer = commit_in(&running.worktree(), "hello again\n");
     let target = commit_on(&other, SECOND, "notes.txt", "two\n");
     let looks = running.gh.commands("view");
-    wait_until(
-        || running.gh.commands("view") >= looks + 6,
-        "the clock to look again",
-    )
-    .await;
+    running
+        .wait_until(
+            || running.gh.commands("view") >= looks + 6,
+            "the clock to look again",
+        )
+        .await;
     assert!(checked_against(&target).is_empty());
 
     running.fixture.post_user("offer the newer work").await;
-    wait_until(
-        || {
-            running
-                .requests()
-                .iter()
-                .any(|request| request.target == SECOND && request.head == newer)
-        },
-        "the newer work in the second pull request",
-    )
-    .await;
+    running
+        .wait_until(
+            || {
+                running
+                    .requests()
+                    .iter()
+                    .any(|request| request.target == SECOND && request.head == newer)
+            },
+            "the newer work in the second pull request",
+        )
+        .await;
     assert_eq!(checked_against(&target), [newer.as_str()]);
     running.stop().await;
 }
@@ -1431,13 +1485,16 @@ async fn work_that_is_not_settled_stays_off_the_second_target() {
         assert!(!on_origin.contains(&newer), "{on_origin}");
         assert!(on_origin.contains(&settled), "{on_origin}");
     };
-    wait_until(|| conflict_card().is_some(), "the conflict on the card").await;
+    running
+        .wait_until(|| conflict_card().is_some(), "the conflict on the card")
+        .await;
     let looks = running.gh.commands("view");
-    wait_until(
-        || running.gh.commands("view") >= looks + 6,
-        "the clock to look again",
-    )
-    .await;
+    running
+        .wait_until(
+            || running.gh.commands("view") >= looks + 6,
+            "the clock to look again",
+        )
+        .await;
     assert_untouched();
 
     let pressed = conflict_card().expect("card");
@@ -1447,29 +1504,31 @@ async fn work_that_is_not_settled_stays_off_the_second_target() {
             .into_iter()
             .find(|card| card.title == "Not updated yet: Add hello.txt")
     };
-    wait_until(|| note().is_some(), "the reason").await;
+    running.wait_until(|| note().is_some(), "the reason").await;
     let reason = note().expect("note").body_html;
     assert!(reason.contains("not finished yet"), "{reason}");
     assert!(reason.contains(&newer[..12]), "{reason}");
-    wait_until(
-        || running.prompts().join("\n").contains("not finished yet"),
-        "the assistant to hear the reason",
-    )
-    .await;
+    running
+        .wait_until(
+            || running.prompts().join("\n").contains("not finished yet"),
+            "the assistant to hear the reason",
+        )
+        .await;
     assert!(conflict_card().is_some(), "{:?}", running.open());
     assert_untouched();
 
     running.fixture.post_user("offer the newer work").await;
-    wait_until(
-        || {
-            running
-                .open()
-                .iter()
-                .any(|card| card.body_html.contains(THIRD_URL))
-        },
-        "the pull request with the settled work",
-    )
-    .await;
+    running
+        .wait_until(
+            || {
+                running
+                    .open()
+                    .iter()
+                    .any(|card| card.body_html.contains(THIRD_URL))
+            },
+            "the pull request with the settled work",
+        )
+        .await;
     assert_eq!(running.pr(1)["state"], "CLOSED");
     let on_second = format!("{own_branch}:hello.txt");
     run_git(
@@ -1550,7 +1609,9 @@ async fn the_clock_moves_work_that_is_behind_once_for_each_tip() {
             .iter()
             .any(|card| card.body_html.contains(THIRD_URL))
     };
-    wait_until(moved, "the pull request on the tip").await;
+    running
+        .wait_until(moved, "the pull request on the tip")
+        .await;
     assert!(running.stands_on(&tip), "{}", running.pr(2));
     assert_eq!(running.pr(1)["state"], "CLOSED");
     assert_eq!(on_origin(), before, "the task branch stays as it is");
@@ -1562,7 +1623,7 @@ async fn the_clock_moves_work_that_is_behind_once_for_each_tip() {
         open.iter()
             .any(|card| card.body_html.contains("crewdeck makes no new one"))
     };
-    wait_until(stuck, "the reason of the host").await;
+    running.wait_until(stuck, "the reason of the host").await;
     let (requests, opened) = (running.requests(), opened_events(&running));
     let shown = cards(&running.fixture, running.task.id).len();
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1571,7 +1632,9 @@ async fn the_clock_moves_work_that_is_behind_once_for_each_tip() {
     assert_eq!(cards(&running.fixture, running.task.id).len(), shown);
 
     let tip = commit_on(&other, SECOND, "notes.txt", "more\n");
-    wait_until(|| running.stands_on(&tip), "the commit on the new tip").await;
+    running
+        .wait_until(|| running.stands_on(&tip), "the commit on the new tip")
+        .await;
     running.set_pr(2, "mergeStateStatus", json!("CLEAN"));
     let card = running.card(INTO_SECOND).await;
     assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
@@ -1597,7 +1660,9 @@ async fn the_clock_joins_a_conflict_that_only_the_host_sees() {
             .iter()
             .any(|card| card.body_html.contains(THIRD_URL))
     };
-    wait_until(moved, "the pull request on the tip").await;
+    running
+        .wait_until(moved, "the pull request on the tip")
+        .await;
 
     assert!(running.stands_on(&tip), "{}", running.pr(2));
     let head = running.second_head();
@@ -1625,7 +1690,9 @@ async fn settling_and_checking_again_move_work_that_is_behind_too() {
                 let mut open = running.open().into_iter();
                 open.find(|card| option_ids(card).contains(&CHECK_AGAIN_OPTION))
             };
-            wait_until(|| held().is_some(), "the refused merge").await;
+            running
+                .wait_until(|| held().is_some(), "the refused merge")
+                .await;
             let held = held().expect("card");
             answer(&running.fixture, &held, CHECK_AGAIN_OPTION).await;
         }
@@ -1635,7 +1702,9 @@ async fn settling_and_checking_again_move_work_that_is_behind_too() {
                 .iter()
                 .any(|card| card.body_html.contains(THIRD_URL))
         };
-        wait_until(moved, "the pull request on the tip").await;
+        running
+            .wait_until(moved, "the pull request on the tip")
+            .await;
         assert!(running.stands_on(&tip), "{}", running.pr(2));
         assert_eq!(running.gh.commands("merge"), 0);
         running.stop().await;
@@ -1656,7 +1725,9 @@ async fn a_solution_made_by_hand_is_reviewed_again_on_the_new_tip() {
     let tip = commit_on(&other, SECOND, "notes.txt", "integration\n");
     running.set_pr(1, "mergeStateStatus", json!("BEHIND"));
     running.fixture.post_user("offer it again").await;
-    wait_until(|| running.stands_on(&tip), "the solution on the tip").await;
+    running
+        .wait_until(|| running.stands_on(&tip), "the solution on the tip")
+        .await;
 
     let moved = running.second_head();
     assert_ne!(moved, solved);
@@ -1688,7 +1759,9 @@ async fn work_that_moves_to_a_new_tip_passes_its_own_checks_first() {
     assert_eq!(checked(), std::slice::from_ref(&open));
 
     running.set_pr(1, "mergeStateStatus", json!("BEHIND"));
-    wait_until(|| running.second_head() != open, "the commit on the tip").await;
+    running
+        .wait_until(|| running.second_head() != open, "the commit on the tip")
+        .await;
 
     assert!(running.stands_on(&tip), "{}", running.pr(2));
     assert_eq!(checked(), [open, running.second_head()]);

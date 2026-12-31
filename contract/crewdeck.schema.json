@@ -2,6 +2,50 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "crewdeck contract",
   "$defs": {
+    "AboutComputer": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComputerAgent"
+          }
+        },
+        "freeDiskBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComputerTool"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "agents",
+        "missing"
+      ]
+    },
+    "AddComputer": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "address"
+      ]
+    },
     "AddDirection": {
       "type": "object",
       "properties": {
@@ -119,6 +163,51 @@
         "service",
         "name",
         "value"
+      ]
+    },
+    "AddedComputer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "added"
+            },
+            "computers": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ComputerView"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "computers"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notAdded"
+            },
+            "problem": {
+              "$ref": "#/$defs/ComputerProblem"
+            },
+            "publicHost": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "problem"
+          ]
+        }
       ]
     },
     "AddedHook": {
@@ -682,6 +771,136 @@
       },
       "required": [
         "message"
+      ]
+    },
+    "ComputerAgent": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentKind"
+        },
+        "status": {
+          "$ref": "#/$defs/AgentStatus"
+        }
+      },
+      "required": [
+        "agent",
+        "status"
+      ]
+    },
+    "ComputerConnection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connecting"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "connected"
+            },
+            "about": {
+              "$ref": "#/$defs/AboutComputer"
+            },
+            "publicHost": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "about"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notConnected"
+            },
+            "problem": {
+              "$ref": "#/$defs/ComputerProblem"
+            },
+            "tryingAgain": {
+              "type": "boolean"
+            },
+            "publicHost": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "problem",
+            "tryingAgain"
+          ]
+        }
+      ]
+    },
+    "ComputerId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "ComputerProblem": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "ComputerTool": {
+      "type": "string",
+      "enum": [
+        "git",
+        "gh"
+      ]
+    },
+    "ComputerView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "connection": {
+          "$ref": "#/$defs/ComputerConnection"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "address",
+        "connection"
       ]
     },
     "Conversation": {
