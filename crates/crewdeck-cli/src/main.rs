@@ -7,6 +7,7 @@ mod moving;
 mod second_targets;
 mod service;
 mod service_keys;
+mod tickets;
 
 use std::collections::HashSet;
 use std::fs;
@@ -46,6 +47,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use second_targets::SecondTargetCommand;
+use tickets::TicketsCommand;
 
 macro_rules! print_line {
     ($($line:tt)*) => {{
@@ -112,6 +114,10 @@ enum Command {
     SecondTarget {
         #[command(subcommand)]
         command: SecondTargetCommand,
+    },
+    Tickets {
+        #[command(subcommand)]
+        command: TicketsCommand,
     },
     ReviewerModel {
         model: String,
@@ -396,6 +402,7 @@ impl Command {
             | Self::ReviewerAgent { agent: Some(_) } => true,
             Self::Check { command } => !matches!(command, CheckCommand::List { .. }),
             Self::SecondTarget { command } => !matches!(command, SecondTargetCommand::Show { .. }),
+            Self::Tickets { command } => !matches!(command, TicketsCommand::Show { .. }),
             Self::Schedule { command } => match command {
                 ScheduleCommand::Create { .. }
                 | ScheduleCommand::Pause { .. }
@@ -442,6 +449,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::SecondTarget { command } => {
             second_targets::run(&data_dir, cli.project, command).await
         }
+        Command::Tickets { command } => tickets::run(&data_dir, cli.project, command).await,
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::BuilderModel { model } => {
             builder_model(&data_dir, cli.project, model.as_deref()).await
@@ -1858,6 +1866,7 @@ mod tests {
                         ["schedule", "list"],
                         ["check", "list"],
                         ["second-target", "show"],
+                        ["tickets", "show"],
                     ]
                     .contains(&path);
                     assert_eq!(acts, !reads, "{path:?}");

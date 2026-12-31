@@ -243,6 +243,8 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["check", "clean"],
         &["second-target", "set", "staging"],
         &["second-target", "remove"],
+        &["tickets", "set", "dev.azure.com/example/Shop"],
+        &["tickets", "remove"],
         &["hook", "list"],
         &["hook", "add", "--kind", "slack", "--name", "a"],
         &["hook", "on", id],
@@ -1278,6 +1280,37 @@ fn a_second_target_is_set_shown_and_removed_through_the_running_core() {
         "tasks of this project now open one pull request\n"
     );
     assert_eq!(second(&["show", "--json"]), "null\n");
+}
+
+#[test]
+fn ticket_settings_need_a_connected_organization_and_can_be_shown_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let project = repo.to_str().unwrap();
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    printed(&data, &["say", "hello", "--project", project]);
+    let tickets = |args: &[&'static str]| {
+        let mut all = vec!["tickets", "--project", project];
+        all.extend(args);
+        all
+    };
+
+    assert_eq!(printed(&data, &tickets(&["show"])), "No tickets.\n");
+    let refused = run_cli(&data, &tickets(&["set", "dev.azure.com/example/Shop"]));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(
+        stderr.contains("add dev.azure.com/example with its access token"),
+        "{stderr}"
+    );
+    assert_eq!(printed(&data, &tickets(&["show", "--json"])), "null\n");
+    assert_eq!(
+        printed(&data, &tickets(&["remove"])),
+        "tasks of this project no longer use tickets\n"
+    );
 }
 
 #[test]
