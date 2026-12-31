@@ -10,9 +10,10 @@ use crewdeck_git::{
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding, CommitIntoTarget,
-    DecisionOption, ProjectId, PullRequestNeed, SecondTarget, TESTER_CONFIRMED_OPTION,
-    TESTER_PROBLEM_OPTION, TaskEvent, TaskEventKind, TaskId, TaskPullRequest, TaskPullRequestState,
-    second_target_events,
+    DecisionOption, OPEN_FOR_TESTER_OPTION, ProjectId, PullRequestNeed, SecondTarget,
+    TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION, TaskEvent, TaskEventKind, TaskId,
+    TaskPullRequest, TaskPullRequestState, UntestedCard, WITHOUT_TESTER_OPTION,
+    second_target_events, untested_cards,
 };
 
 use super::{
@@ -29,6 +30,7 @@ use crate::finish::{
 use crate::on_heap;
 use crate::prompt::TESTER_PROBLEM_GUIDANCE;
 
+const ASKED_AGAIN: &str = "the task or its second target changed after this card was shown";
 const BACK_TO_TESTER: &str = "this task's work goes to the tester again first";
 
 pub(crate) struct SecondReview {
@@ -56,6 +58,23 @@ impl Second {
             .iter()
             .rev()
             .find(|request| request.state == TaskPullRequestState::Merged)
+    }
+
+    fn untested_card(&self) -> Option<&Card> {
+        untested_cards(&self.state.events, &self.state.cards)
+            .find(|asked| asked.target == self.target() && asked.head == self.inspection.head)
+            .map(|asked| asked.card)
+    }
+
+    fn choice_without_test(&self) -> Option<&str> {
+        self.untested_card().and_then(decision_answer)
+    }
+
+    fn goes_on_with(&self, commit: &SecondCommit) -> bool {
+        self.choice_without_test() == Some(OPEN_FOR_TESTER_OPTION)
+            || self.requests.iter().any(|request| {
+                request.state == TaskPullRequestState::Open && request.head == commit.head
+            })
     }
 
     fn message(&self) -> String {
@@ -115,7 +134,7 @@ pub(super) fn is_in_second_stage(
 ) -> bool {
     latest_second(events, requests).is_some_and(|request| {
         request.state == TaskPullRequestState::Open || open_tester_card(request, cards).is_some()
-    })
+    }) || open_untested_cards(events, cards).next().is_some()
 }
 
 fn latest_second<'a>(
@@ -141,6 +160,15 @@ fn tester_card<'a>(request: &TaskPullRequest, cards: &'a [Card]) -> Option<&'a C
 
 fn open_tester_card<'a>(request: &TaskPullRequest, cards: &'a [Card]) -> Option<&'a Card> {
     tester_card(request, cards).filter(|card| is_open_decision(card))
+}
+
+fn open_untested_cards<'a>(
+    events: &'a [TaskEvent],
+    cards: &'a [Card],
+) -> impl Iterator<Item = &'a Card> {
+    untested_cards(events, cards)
+        .map(|asked| asked.card)
+        .filter(|card| is_open_decision(card))
 }
 
 impl<C> PullRequestFinish<C>
@@ -202,6 +230,9 @@ where
         let Some(second) = self.second(task_id).await? else {
             return Ok(None);
         };
+        if second.choice_without_test() == Some(WITHOUT_TESTER_OPTION) {
+            return Ok(None);
+        }
         let message = second.message();
         let wanted = second.wanted(&message);
         let work = second
@@ -209,9 +240,14 @@ where
             .second_work(&wanted)
             .await
             .map_err(|error| map_git_error(&error))?;
+        let opens_anyway = matches!(work, SecondWork::NothingToAdd(_))
+            && second.choice_without_test() == Some(OPEN_FOR_TESTER_OPTION);
         let commit = match work {
             SecondWork::NothingNew => return self.nothing_new(&second).await,
-            SecondWork::Ready(commit) => {
+            SecondWork::NothingToAdd(commit) if !second.goes_on_with(&commit) => {
+                return self.ask_untested(&second, &commit, None).await.map(Some);
+            }
+            SecondWork::Ready(commit) | SecondWork::NothingToAdd(commit) => {
                 self.withdraw_older_cards(&second).await?;
                 commit
             }
@@ -232,13 +268,55 @@ where
         if let Some(step) = on_heap(|| self.not_ready_for_second(&second, &commit)).await? {
             return Ok(Some(step));
         }
-        self.open_second(forge, &second, &commit).await
+        self.open_second(forge, &second, &commit, opens_anyway)
+            .await
+    }
+
+    async fn ask_untested(
+        &self,
+        second: &Second,
+        commit: &SecondCommit,
+        refused: Option<&crewdeck_forge::Error>,
+    ) -> Result<PreparePullRequest, AssistantToolError> {
+        let state = &second.state;
+        let (task_id, target) = (state.task.id, second.target().to_owned());
+        let open = second
+            .untested_card()
+            .filter(|card| is_open_decision(card))
+            .cloned();
+        let posted = open.is_none();
+        let card = match open {
+            Some(card) => card,
+            None => {
+                self.withdraw_older_cards(second).await?;
+                self.withdraw_second_card(state, ASKED_AGAIN).await?;
+                self.store
+                    .writer()
+                    .emit_untested_card(
+                        task_id,
+                        target.clone(),
+                        second.inspection.head.clone(),
+                        format!("No tester has this work: {}", state.task.title),
+                        untested_card_body(second, commit, refused),
+                        untested_card_shape(),
+                    )
+                    .await
+                    .map_err(map_store_error)?
+            }
+        };
+        Ok(PreparePullRequest::Untested {
+            task: self.local().ensure_waiting(task_id).await?,
+            card: Box::new(card),
+            posted,
+            target,
+        })
     }
 
     async fn nothing_new(
         &self,
         second: &Second,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
+        self.withdraw_untested_cards(&second.state).await?;
         let open = second
             .requests
             .iter()
@@ -253,10 +331,8 @@ where
                 words.host
             )));
         }
-        match second.delivered() {
-            Some(delivered) => self.with_tester(second, delivered).await,
-            None => Ok(None),
-        }
+        let delivered = second.delivered().ok_or_else(ended_just_now)?;
+        self.with_tester(second, delivered).await
     }
 
     async fn withdraw_older_cards(&self, second: &Second) -> Result<(), AssistantToolError> {
@@ -269,6 +345,13 @@ where
             .filter_map(|request| open_tester_card(request, &state.cards));
         for card in testers.chain(first) {
             self.expire(card.id, BACK_TO_TESTER).await?;
+        }
+        self.withdraw_untested_cards(state).await
+    }
+
+    async fn withdraw_untested_cards(&self, state: &LocalState) -> Result<(), AssistantToolError> {
+        for card in open_untested_cards(&state.events, &state.cards) {
+            self.expire(card.id, ASKED_AGAIN).await?;
         }
         Ok(())
     }
@@ -317,12 +400,22 @@ where
         forge: &Forge,
         second: &Second,
         commit: &SecondCommit,
+        opens_anyway: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         let task_id = second.state.task.id;
-        let opened = forge
+        let opened = match forge
             .open_second_pr(task_id, second.target(), &second.inspection.head, commit)
             .await
-            .map_err(|error| not_opened(&error))?;
+        {
+            Ok(opened) => opened,
+            Err(error) if opens_anyway => {
+                return self
+                    .ask_untested(second, commit, Some(&error))
+                    .await
+                    .map(Some);
+            }
+            Err(error) => return Err(not_opened(&error)),
+        };
         for event in &second.state.events {
             if let TaskEventKind::OnSecondTarget { step } = &event.kind
                 && let TaskEventKind::PullRequestMergeCardPosted { card_id, url, .. } =
@@ -376,10 +469,7 @@ where
         {
             return Ok(step);
         }
-        Err(AssistantToolError::Refused(
-            "the pull request into the second target ended just now; call settle_task with outcome done again"
-                .to_owned(),
-        ))
+        Err(ended_just_now())
     }
 
     async fn with_tester(
@@ -475,6 +565,7 @@ where
             self.withdraw_second_card(&state, words.merged_reason)
                 .await?;
             if never_asked {
+                self.withdraw_untested_cards(&state).await?;
                 self.post_tester_card(&state, delivered).await?;
             }
         }
@@ -756,7 +847,7 @@ where
             .iter()
             .find(|request| request.tester_card_id == Some(card_id))
         else {
-            return Ok(PullRequestAnswer::NotPullRequest);
+            return self.answer_untested_card(&card).await;
         };
         if decision_answer(&card) != Some(TESTER_CONFIRMED_OPTION) {
             return Ok(PullRequestAnswer::TesterProblem {
@@ -767,13 +858,48 @@ where
             return Ok(PullRequestAnswer::TesterConfirmed);
         }
         let forge = self.forge().await;
-        on_heap(|| self.offer_first_after_test(&forge, task_id)).await
+        on_heap(|| self.offer_first(&forge, task_id, PullRequestAnswer::TesterConfirmed)).await
     }
 
-    async fn offer_first_after_test(
+    async fn answer_untested_card(
+        &self,
+        card: &Card,
+    ) -> Result<PullRequestAnswer, AssistantToolError> {
+        let task_id = card.task_id;
+        let state = self.local().state(task_id).await?;
+        let Some(UntestedCard { target, head, .. }) =
+            untested_cards(&state.events, &state.cards).find(|asked| asked.card.id == card.id)
+        else {
+            return Ok(PullRequestAnswer::NotPullRequest);
+        };
+        if is_finished(state.task.state) {
+            return Ok(PullRequestAnswer::WithoutTester);
+        }
+        let still_fits = self
+            .second(task_id)
+            .await?
+            .is_some_and(|second| second.target() == target && second.inspection.head == head);
+        if !still_fits {
+            return Ok(PullRequestAnswer::SecondRefused {
+                reason: format!(
+                    "the answer is for commit {head} and `{target}`, and the task or its second target changed since; call settle_task with outcome done again"
+                ),
+            });
+        }
+        if decision_answer(card) != Some(WITHOUT_TESTER_OPTION) {
+            return Ok(PullRequestAnswer::OpenForTester {
+                target: target.to_owned(),
+            });
+        }
+        let forge = self.forge().await;
+        on_heap(|| self.offer_first(&forge, task_id, PullRequestAnswer::WithoutTester)).await
+    }
+
+    async fn offer_first(
         &self,
         forge: &Forge,
         task_id: TaskId,
+        offered: PullRequestAnswer,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         match self.finish_ended(forge, task_id, None).await? {
             EndedFinish::StillOpen => {}
@@ -786,7 +912,7 @@ where
             .await
             .map_err(|error| map_forge_error(&error))?;
         self.refresh_in_turn(forge, task_id).await?;
-        Ok(PullRequestAnswer::TesterConfirmed)
+        Ok(offered)
     }
 
     pub(super) async fn mark_first_ready(
@@ -809,20 +935,76 @@ where
     }
 }
 
-fn tester_card_shape() -> CardShape {
-    let option = |id: &str, label: &str| DecisionOption {
-        id: id.to_owned(),
-        label: label.to_owned(),
-        recommended: false,
-    };
+fn ended_just_now() -> AssistantToolError {
+    AssistantToolError::Refused(
+        "the pull request into the second target ended just now; call settle_task with outcome done again"
+            .to_owned(),
+    )
+}
+
+fn question(options: [(&str, &str); 2]) -> CardShape {
     CardShape::Decision {
-        options: vec![
-            option(TESTER_CONFIRMED_OPTION, "Tester confirmed"),
-            option(TESTER_PROBLEM_OPTION, "Tester found a problem"),
-        ],
+        options: options
+            .map(|(id, label)| DecisionOption {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                recommended: false,
+            })
+            .to_vec(),
         answer: None,
         expired_at_ms: None,
     }
+}
+
+fn tester_card_shape() -> CardShape {
+    question([
+        (TESTER_CONFIRMED_OPTION, "Tester confirmed"),
+        (TESTER_PROBLEM_OPTION, "Tester found a problem"),
+    ])
+}
+
+fn untested_card_shape() -> CardShape {
+    question([
+        (OPEN_FOR_TESTER_OPTION, "Open it for the tester anyway"),
+        (WITHOUT_TESTER_OPTION, "Go on without the tester"),
+    ])
+}
+
+fn untested_card_body(
+    second: &Second,
+    commit: &SecondCommit,
+    refused: Option<&crewdeck_forge::Error>,
+) -> String {
+    let request = request_words(&second.state.events).request;
+    let target = escape_html(second.target());
+    let why = if commit.made == SecondCommitMade::ByCrewmate {
+        format!(
+            "The change conflicts with <code>{target}</code>, and the solution a crewmate made by hand adds nothing there. crewdeck cannot tell whether <code>{target}</code> has this change, so it may be missing."
+        )
+    } else {
+        format!(
+            "crewdeck compared them: <code>{target}</code> already has the whole change of this task, so a {request} would show no difference."
+        )
+    };
+    let refused = refused
+        .map(|error| {
+            format!(
+                "<p>crewdeck could not open the {request} into <code>{target}</code>: {}</p>",
+                escape_html(&error.to_string())
+            )
+        })
+        .unwrap_or_default();
+    let left_open = second
+        .requests
+        .iter()
+        .filter(|request| request.state == TaskPullRequestState::Open)
+        .filter_map(|request| request.url.as_deref())
+        .map(|url| format!("<p>An older {request} into <code>{target}</code> is still open. Close it there if you go on without the tester.</p>{}", address_html(url)))
+        .collect::<String>();
+    format!(
+        "{refused}<p>The tester has not seen this work.</p><p>{why}</p>{left_open}<p class=\"faint\">commit <code>{}</code></p><p><strong>Open it for the tester anyway</strong> opens a {request} into <code>{target}</code>, when the code host allows one without a difference.</p><p><strong>Go on without the tester</strong> shows the card that merges the first {request}. Nothing is merged before you press Merge there.</p>",
+        escape_html(&second.inspection.head),
+    )
 }
 
 fn tester_card_body(request: &str, target: &str, url: &str, head: &str) -> String {
@@ -852,7 +1034,7 @@ fn conflict_guidance(target: &str, folder: &Path, fix: &SecondFix, in_cloud: boo
          {who}. The task folder is `{}`:\n\
          1. `git switch --no-track -c {branch} {target_commit}`\n\
          2. `git cherry-pick {own_change}`, then solve the conflicts: keep what `{target}` has and add only this task's change.\n\
-         3. If Git stopped, `git add` the solved files and run `git -c core.editor=true commit --allow-empty`. Commit also when nothing is left to add, because `{target}` then has the whole change already and crewdeck reads that from the empty commit.\n\
+         3. If Git stopped, `git add` the solved files and run `git -c core.editor=true cherry-pick --continue`. Only if Git then says that the cherry-pick is empty, run `git cherry-pick --skip`; crewdeck asks the user how to go on, because no tester would see the work.\n\
          4. Run the project's tests, and commit a fix on this branch if one is needed.\n\
          5. `git switch {task_branch}`\n\
          Then call settle_task with outcome done again; crewdeck checks that solution, has it reviewed when the project asks for review, and opens the pull request. Never merge or rebase `{target}` into the task branch, and never push a branch.",

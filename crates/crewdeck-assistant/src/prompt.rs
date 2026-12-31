@@ -304,6 +304,12 @@ pub(crate) fn with_tester_guidance(target: &str) -> String {
     )
 }
 
+pub(crate) fn untested_guidance(target: &str) -> String {
+    format!(
+        "No tester has seen this work, because crewdeck found nothing to add to the second target `{target}`. A card says why and asks the user how to go on. Do not say that the work is with the tester, and do not offer the first pull request yourself. You need to do nothing until the user answers. If the user says instead that `{target}` lacks the change because a crewmate's solution left it out, have the crewmate add it with a new commit on the branch it made for `{target}`, switch back to the task branch, and then call settle_task with outcome done again."
+    )
+}
+
 pub(crate) fn batch_reviewer_brief(
     tasks: &[(String, &Task)],
     passed_checks: &RequiredChecks,
@@ -935,6 +941,9 @@ fn describe_action(action: &TurnAction, tasks: &[KeyedTask]) -> String {
         ActionKind::WaitingForTester => format!(
             "settle_task on task {task} found the work with the tester; its card is waiting for the user's answer and the task is not settled yet"
         ),
+        ActionKind::AskedAboutUntestedWork => format!(
+            "settle_task on task {task} found nothing to add to the second target; a card asks the user how to go on without a test, and the task is not settled yet"
+        ),
         ActionKind::WaitedForChecks { started: true } => {
             format!("started the required checks on task {task}")
         }
@@ -1048,6 +1057,15 @@ fn pull_request_text(
         PullRequestAnswer::TesterProblem { target } => {
             return format!(
                 "The tester found a problem in this task's work, which is merged into `{target}`.\n{}\nCard: {title}\nChosen option: {label}\n{TESTER_PROBLEM_GUIDANCE}",
+                task_context(context)
+            );
+        }
+        PullRequestAnswer::WithoutTester => {
+            "the user goes on without the tester, and the card of the first pull request is shown now. The user presses Merge there".to_owned()
+        }
+        PullRequestAnswer::OpenForTester { target } => {
+            return format!(
+                "The user wants a pull request into `{target}` for this task, although crewdeck found nothing to add there.\n{}\nCard: {title}\nChosen option: {label}\nCall settle_task with outcome done now; crewdeck then opens it, or shows a card that says why it could not. Never push a branch or open a pull request yourself or through a crewmate.",
                 task_context(context)
             );
         }

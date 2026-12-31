@@ -4,10 +4,12 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{CardId, ProjectId, TaskEvent, TaskEventKind, UnknownVariant};
+use crate::{Card, CardId, ProjectId, TaskEvent, TaskEventKind, UnknownVariant};
 
 pub const TESTER_CONFIRMED_OPTION: &str = "tester-confirmed";
 pub const TESTER_PROBLEM_OPTION: &str = "tester-problem";
+pub const OPEN_FOR_TESTER_OPTION: &str = "open-for-tester";
+pub const WITHOUT_TESTER_OPTION: &str = "without-tester";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +93,30 @@ impl TaskEventKind {
                 | Self::PullRequestMergeRefused { .. }
         )
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UntestedCard<'a> {
+    pub card: &'a Card,
+    pub target: &'a str,
+    pub head: &'a str,
+}
+
+pub fn untested_cards<'a>(
+    events: &'a [TaskEvent],
+    cards: &'a [Card],
+) -> impl Iterator<Item = UntestedCard<'a>> {
+    events.iter().rev().filter_map(|event| match &event.kind {
+        TaskEventKind::UntestedWorkCardPosted {
+            card_id,
+            target,
+            head,
+        } => cards
+            .iter()
+            .find(|card| card.id == *card_id)
+            .map(|card| UntestedCard { card, target, head }),
+        _ => None,
+    })
 }
 
 #[must_use]

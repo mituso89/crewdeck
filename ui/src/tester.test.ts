@@ -24,5 +24,6 @@ describe("isWithTester", () => {
     expect(isWithTester("t2", [card("tester-confirmed")])).toBe(false);
     expect(isWithTester("t1", [card("tester-confirmed", 5)])).toBe(false);
     expect(isWithTester("t1", [card("merge")])).toBe(false);
+    expect(isWithTester("t1", [card("open-for-tester"), card("without-tester")])).toBe(false);
   });
 });

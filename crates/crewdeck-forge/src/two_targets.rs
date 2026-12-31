@@ -1,6 +1,8 @@
 use crewdeck_git::{Delivered, Git, SecondCommit, SecondCommitMade};
 use crewdeck_store::OpenedPullRequest;
-use crewdeck_types::{TESTER_CONFIRMED_OPTION, TaskId, TaskPullRequestState};
+use crewdeck_types::{
+    TESTER_CONFIRMED_OPTION, TaskId, TaskPullRequestState, WITHOUT_TESTER_OPTION, untested_cards,
+};
 
 use crate::{
     Error, Forge, PullRequest, PullRequestState, READ_ATTEMPTS, Result, TaskState, card,
@@ -157,6 +159,14 @@ impl Forge {
         let Some(target) = wanted.map(|wanted| wanted.branch) else {
             return Ok(None);
         };
+        let asked = untested_cards(&state.events, &state.cards)
+            .filter(|asked| asked.target == target)
+            .collect::<Vec<_>>();
+        if let Some(asked) = asked.iter().find(|asked| asked.head == head)
+            && card::decision_answer(asked.card) == Some(WITHOUT_TESTER_OPTION)
+        {
+            return Ok(None);
+        }
         let first_url = state.record.as_ref().map(|record| record.url.as_str());
         let (first, others): (Vec<_>, Vec<_>) = requests
             .iter()
@@ -165,7 +175,7 @@ impl Forge {
             .into_iter()
             .filter(|request| request.target == target)
             .collect::<Vec<_>>();
-        if sent.is_empty() {
+        if sent.is_empty() && asked.is_empty() {
             return Ok(None);
         }
         let delivered = sent

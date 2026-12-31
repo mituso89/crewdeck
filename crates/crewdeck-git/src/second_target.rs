@@ -32,6 +32,7 @@ pub struct Delivered<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecondWork {
     NothingNew,
+    NothingToAdd(SecondCommit),
     Ready(SecondCommit),
     Conflict(SecondFix),
 }
@@ -65,12 +66,6 @@ struct OwnChange {
     after: String,
 }
 
-struct NewWork {
-    target: String,
-    own: OwnChange,
-    solved: Option<String>,
-}
-
 impl Git {
     #[must_use]
     pub fn second_branch_name(task_id: TaskId) -> String {
@@ -78,24 +73,36 @@ impl Git {
     }
 
     pub async fn has_new_work_for_second(&self, wanted: &SecondTarget<'_>) -> Result<bool> {
-        Ok(self.new_work(wanted).await?.is_some())
+        let (first, target) = self.both_targets(wanted).await?;
+        Ok(self.own_change(wanted, &first, &target).await?.is_some())
     }
 
     pub async fn second_work(&self, wanted: &SecondTarget<'_>) -> Result<SecondWork> {
-        let Some(NewWork {
-            target,
-            own,
-            solved,
-        }) = self.new_work(wanted).await?
-        else {
+        let (first, target) = self.both_targets(wanted).await?;
+        let Some(own) = self.own_change(wanted, &first, &target).await? else {
             return Ok(SecondWork::NothingNew);
         };
+        let solved = self.solved(wanted, &own.after, &target).await?;
+        let adds_nothing = match &solved {
+            Some(solved) => self.already_has(&target, None, solved).await?,
+            None => {
+                own.unclear.is_empty()
+                    && self
+                        .already_has(&target, Some(&own.start), wanted.head)
+                        .await?
+            }
+        };
         let ready = |head: String, made| {
-            SecondWork::Ready(SecondCommit {
+            let commit = SecondCommit {
                 target: target.clone(),
                 head,
                 made,
-            })
+            };
+            if adds_nothing {
+                SecondWork::NothingToAdd(commit)
+            } else {
+                SecondWork::Ready(commit)
+            }
         };
         if let Some(solved) = solved {
             return Ok(ready(solved, SecondCommitMade::ByCrewmate));
@@ -206,23 +213,11 @@ impl Git {
         Ok(())
     }
 
-    async fn new_work(&self, wanted: &SecondTarget<'_>) -> Result<Option<NewWork>> {
-        let first = self.target_from_origin(wanted.first).await?;
-        let target = self.target_from_origin(wanted.second).await?;
-        let Some(own) = self.own_change(wanted, &first, &target).await? else {
-            return Ok(None);
-        };
-        let solved = self.solved(wanted, &own.after, &target).await?;
-        if let Some(solved) = &solved
-            && self.already_has(&target, None, solved).await?
-        {
-            return Ok(None);
-        }
-        Ok(Some(NewWork {
-            target,
-            own,
-            solved,
-        }))
+    async fn both_targets(&self, wanted: &SecondTarget<'_>) -> Result<(String, String)> {
+        Ok((
+            self.target_from_origin(wanted.first).await?,
+            self.target_from_origin(wanted.second).await?,
+        ))
     }
 
     async fn own_change(
@@ -248,7 +243,8 @@ impl Git {
         let same = match &merged {
             Ok(tree) => *tree == self.tree_id(wanted.head).await?,
             Err(_) => {
-                self.already_has(target, Some(&start), wanted.head).await?
+                self.already_has(delivered.task_head, Some(&start), wanted.head)
+                    .await?
                     && self
                         .already_has(wanted.head, Some(&earlier_start), delivered.task_head)
                         .await?
@@ -284,17 +280,54 @@ impl Git {
         earlier_start: &str,
         delivered: Delivered<'_>,
     ) -> Result<bool> {
-        let again = match self
-            .merge_from(Some(earlier_start), target, delivered.task_head)
-            .await?
+        let Delivered {
+            task_head, commit, ..
+        } = delivered;
+        let mut again = None;
+        if commit != task_head
+            && let Some(start) = self.start_of_delivered(target, commit).await?
         {
-            Ok(tree) => Ok(tree),
-            Err(_) => self.merge_from(None, target, delivered.commit).await?,
-        };
+            again = self.merge_from(Some(&start), target, commit).await?.ok();
+        }
+        if again.is_none() {
+            again = self
+                .merge_from(Some(earlier_start), target, task_head)
+                .await?
+                .ok();
+        }
         Ok(match again {
-            Ok(tree) => tree != self.tree_id(target).await?,
-            Err(_) => false,
+            Some(tree) => tree != self.tree_id(target).await?,
+            None => false,
         })
+    }
+
+    async fn start_of_delivered(&self, target: &str, commit: &str) -> Result<Option<String>> {
+        if !self.is_ancestor(&self.repo, commit, target).await? {
+            return self.fork_of(target, commit).await.map(Some);
+        }
+        let merges = self
+            .run(
+                &self.repo,
+                argv![
+                    "rev-list",
+                    "--ancestry-path",
+                    "--merges",
+                    "--parents",
+                    format!("{commit}..{target}"),
+                    "--",
+                ],
+            )
+            .await?;
+        let merges = String::from_utf8_lossy(&merges.stdout).into_owned();
+        let before = merges.lines().rev().find_map(|line| {
+            let mut commits = line.split(' ').skip(1);
+            let before = commits.next()?;
+            commits.any(|merged| merged == commit).then_some(before)
+        });
+        match before {
+            Some(before) => self.fork_of(before, commit).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     async fn already_has(&self, ours: &str, start: Option<&str>, theirs: &str) -> Result<bool> {
@@ -352,7 +385,7 @@ impl Git {
     }
 
     async fn adds_only_own_commits(&self, target: &str, solved: &str) -> Result<bool> {
-        if solved == target || !self.is_ancestor(&self.repo, target, solved).await? {
+        if !self.is_ancestor(&self.repo, target, solved).await? {
             return Ok(false);
         }
         let merges = self

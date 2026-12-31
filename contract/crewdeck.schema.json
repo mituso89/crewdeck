@@ -5129,6 +5129,30 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "untestedWorkCardPosted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "target": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "target",
+            "head"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "localMergeCardPosted"
             },
             "cardId": {

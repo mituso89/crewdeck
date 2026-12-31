@@ -194,6 +194,56 @@ impl Writer {
         .await
     }
 
+    pub async fn emit_untested_card(
+        &self,
+        task_id: TaskId,
+        target: String,
+        head: String,
+        title: String,
+        body_html: String,
+        shape: CardShape,
+    ) -> Result<Card> {
+        let (kind, options) = validate_card_shape(&shape)?;
+        let cards_version = self.cards_version.clone();
+        self.write_with_hook(
+            move |tx, now| {
+                queries::require_task(tx, task_id)?;
+                let card = insert_card(
+                    tx,
+                    CardDraft {
+                        id: CardId::new(),
+                        task_id,
+                        title,
+                        body_html,
+                        shape,
+                        kind,
+                        options,
+                        posted_by: CardOrigin::Assistant,
+                        purpose: CardPurpose::Decision,
+                        remember_command: None,
+                        resume_on_resolve: false,
+                    },
+                    now,
+                )?;
+                queries::append_event(
+                    tx,
+                    task_id,
+                    now,
+                    TaskEventKind::UntestedWorkCardPosted {
+                        card_id: card.id,
+                        target,
+                        head,
+                    },
+                )?;
+                Ok(card)
+            },
+            move |_| {
+                cards_version.send_modify(|version| *version += 1);
+            },
+        )
+        .await
+    }
+
     pub async fn emit_tester_card(
         &self,
         task_id: TaskId,

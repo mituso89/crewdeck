@@ -331,6 +331,7 @@ When a [required check](checks.md#when-a-check-fails) failed, the card offers `c
 See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
 The finding details, changed file list and diff described there are shown only in the desktop app, not by `crewdeck-cli cards`.
 With a [second target](two-pull-requests.md), the tester's card offers `tester-confirmed` and `tester-problem`; `answer` cannot add a note, so the assistant then asks what the tester saw.
+The card about [work that no tester has](two-pull-requests.md#when-there-is-nothing-to-add-for-the-tester) offers `open-for-tester` and `without-tester`.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
 `crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.

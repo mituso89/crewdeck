@@ -90,8 +90,9 @@ pub use schedule::{
     parse_time,
 };
 pub use second_target::{
-    SecondTarget, TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION, TaskPullRequest,
-    TaskPullRequestState, second_target_events,
+    OPEN_FOR_TESTER_OPTION, SecondTarget, TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION,
+    TaskPullRequest, TaskPullRequestState, UntestedCard, WITHOUT_TESTER_OPTION,
+    second_target_events, untested_cards,
 };
 pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use service_key::{

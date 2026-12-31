@@ -53,7 +53,7 @@ If someone merges the second pull request on the code host, crewdeck sees that w
 If someone closes it there, a note says so; tell the assistant to offer the work again, and crewdeck opens a new one.
 If the tester's branch is reset or the merge is reverted before the tester answered, tell the assistant to offer the work again, and crewdeck opens a new pull request with the whole change.
 After `Tester confirmed`, a reset of that branch changes nothing.
-If the first target then conflicts with the work and the crewmate solves that on the task branch, the tester is asked again only when the solution adds or removes something that the tester's branch does not show.
+If the first target then conflicts with the work and the crewmate solves that on the task branch, the tester is asked again only when the task's change is not the one that the tester confirmed.
 If someone merges the first pull request on the code host before the tester answered, the task is done, and the open card goes away.
 
 `Discard` on the second card works as on the first: it removes the task's worktree and branch on this computer, keeps the work, and leaves both pull requests on the code host.
@@ -68,8 +68,6 @@ So crewdeck never merges it into the task branch: that work would then reach the
 - When it does not fit, crewdeck puts only the task's own change on a branch of its own, `crewdeck/second/<task-id>`, that starts from the tester's branch.
   The second pull request comes from there, and one that was already open from the task branch is closed.
 - When Git cannot do that by itself, the assistant gives the crewmate exact steps to solve the conflict on a separate local branch.
-  When the tester's branch turns out to have the whole change already, the crewmate says so with an empty commit there.
-  crewdeck then opens no new pull request for it, and goes on with the tester's card, or with the first pull request when the tester confirmed already or nothing was ever sent to the tester.
   A crewmate in Devin's cloud cannot do that, because the commits are only on your computer; the assistant then gives you the steps.
 
 The commit on the separate branch is not the commit that was checked and reviewed for the first target.
@@ -79,6 +77,27 @@ A commit that a crewmate made by hand also gets a [review](guide.md#review) of i
 `crewdeck/second/<task-id>` is the only branch that crewdeck may replace on the code host, because a later fix starts again from the tester's branch.
 It replaces only a commit that it pushed there itself; if someone else pushed to that branch, crewdeck stops and says so.
 The task branch is never force pushed.
+
+## When there is nothing to add for the tester
+
+Sometimes crewdeck has nothing to put into the tester's branch, although no tester confirmed this work:
+
+- crewdeck compares the branches with Git and sees that the tester's branch already has the whole change, for example because someone put it there by hand.
+- A crewmate solved a conflict by hand, and the solution adds nothing. The change may then be missing there.
+
+crewdeck does not take that as a test.
+The first pull request stays held back, and a card says that the tester has not seen this work, and why.
+The task board does not show `With the tester` for it.
+The card has two buttons:
+
+- `Open it for the tester anyway`: crewdeck opens the second pull request, after the same checks and review as always.
+  Some code hosts refuse a pull request without a difference; a new card then shows the reason and asks again.
+- `Go on without the tester`: crewdeck shows the card that merges the first pull request.
+  Nothing is merged before you press `Merge` there.
+
+Your choice counts only for the commit on the card.
+A newer commit of the task gets a new look, and the old card goes away.
+If a crewmate's solution left the change out, tell the assistant; the crewmate can add it, and crewdeck then opens the second pull request as usual.
 
 ## When a required check fails for the second target
 

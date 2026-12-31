@@ -272,6 +272,17 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
         eprintln!("a pull request for branch {branch} already exists");
         return Ok(1);
     }
+    let new_commits = format!("refs/heads/{base}..refs/heads/{branch}");
+    if state.remote.is_some()
+        && branch_head(state, base)?.is_some()
+        && branch_head(state, branch)?.is_some()
+        && remote_git(state, &["rev-list", "--count", &new_commits])? == "0"
+    {
+        eprintln!(
+            "pull request create failed: GraphQL: No commits between {base} and {branch} (createPullRequest)"
+        );
+        return Ok(1);
+    }
     let number = state.next_number;
     state.next_number += 1;
     let url = format!("https://github.com/acme/demo/pull/{number}");

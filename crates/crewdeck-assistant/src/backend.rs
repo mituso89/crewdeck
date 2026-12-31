@@ -26,7 +26,8 @@ use crate::keyed_task::task_json;
 use crate::on_heap;
 use crate::prompt::{
     ENDED_GUIDANCE, PULL_REQUEST_GUIDANCE, SECOND_TARGET_GUIDANCE, attachment_list, crewmate_brief,
-    failed_checks_guidance, overtaken_guidance, second_reviewer_brief, with_tester_guidance,
+    failed_checks_guidance, overtaken_guidance, second_reviewer_brief, untested_guidance,
+    with_tester_guidance,
 };
 use crate::pull_request::{
     BatchPress, Look, PreparePullRequest, PullRequestAnswer, PullRequestFinish, SecondReview,
@@ -70,6 +71,7 @@ pub(crate) enum ActionKind {
     WaitingOnLocalMerge,
     WaitingOnPullRequest,
     WaitingForTester,
+    AskedAboutUntestedWork,
     WaitedForReview { started: bool },
     WaitedForChecks { started: bool },
     ShowedFailedChecks,
@@ -228,6 +230,8 @@ where
                     })
                 } else if value.get("testerCard").is_some() {
                     Some(ActionKind::WaitingForTester)
+                } else if value.get("untestedCard").is_some() {
+                    Some(ActionKind::AskedAboutUntestedWork)
                 } else if value.get("waitingFor").and_then(Value::as_str) == Some(PULL_REQUEST_WAIT)
                 {
                     Some(ActionKind::WaitingOnPullRequest)
@@ -1232,6 +1236,22 @@ where
                     "waitingFor": PULL_REQUEST_WAIT,
                     "posted": posted,
                     "withTester": with_tester_guidance(&target),
+                })))
+            }
+            PreparePullRequest::Untested {
+                task,
+                card,
+                posted,
+                target,
+            } => {
+                self.journal_standalone(task_id, &ActionKind::AskedAboutUntestedWork)
+                    .await?;
+                Ok(Some(json!({
+                    "task": task_json(&task, Some(project)),
+                    "untestedCard": card,
+                    "waitingFor": PULL_REQUEST_WAIT,
+                    "posted": posted,
+                    "notTested": untested_guidance(&target),
                 })))
             }
             PreparePullRequest::SecondChecks(outcome) => {

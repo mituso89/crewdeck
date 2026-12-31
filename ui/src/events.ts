@@ -67,6 +67,8 @@ export function eventWords(event: TaskEvent): string {
       return "Merge dropped";
     case "onSecondTarget":
       return `Second target: ${eventWords({ ...event, kind: kind.step })}`;
+    case "untestedWorkCardPosted":
+      return "Asked how to go on without a test";
     case "localMergeCardPosted":
       return "Merge question sent";
     case "localMerged":
@@ -139,6 +141,7 @@ export function eventDot(event: TaskEvent): EventDot {
     kind.type === "agentSelfApprovalConfigured" ||
     kind.type === "startTextMissing" ||
     kind.type === "pullRequestMergeCardPosted" ||
+    kind.type === "untestedWorkCardPosted" ||
     kind.type === "localMergeCardPosted"
   ) {
     return "hot";

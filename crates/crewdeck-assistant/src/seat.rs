@@ -480,6 +480,9 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingForTester => {
             "The work is with the tester; its card waits for what the tester says.".to_owned()
         }
+        ActionKind::AskedAboutUntestedWork => {
+            "No tester has this work; a card asks how to go on.".to_owned()
+        }
         ActionKind::WaitedForChecks { started: true } => "Started the required checks.".to_owned(),
         ActionKind::WaitedForChecks { started: false } => {
             "The required checks are still running.".to_owned()
@@ -668,6 +671,7 @@ where
                     answer @ (PullRequestAnswer::Refused { .. }
                     | PullRequestAnswer::SecondRefused { .. }
                     | PullRequestAnswer::TesterProblem { .. }
+                    | PullRequestAnswer::OpenForTester { .. }
                     | PullRequestAnswer::Held { .. }
                     | PullRequestAnswer::CheckedAgain {
                         ready_to_push: true,
@@ -1428,14 +1432,22 @@ mod tests {
 
     #[test]
     fn a_task_with_the_tester_is_not_called_settled_or_waiting_for_a_merge() {
-        let waiting = [TurnAction {
-            task_id: TaskId::new(),
-            kind: ActionKind::WaitingForTester,
-            confirmed: true,
-        }];
-        assert_eq!(
-            action_reply(&waiting).as_deref(),
-            Some("The work is with the tester; its card waits for what the tester says.")
-        );
+        for (kind, reply) in [
+            (
+                ActionKind::WaitingForTester,
+                "The work is with the tester; its card waits for what the tester says.",
+            ),
+            (
+                ActionKind::AskedAboutUntestedWork,
+                "No tester has this work; a card asks how to go on.",
+            ),
+        ] {
+            let waiting = [TurnAction {
+                task_id: TaskId::new(),
+                kind,
+                confirmed: true,
+            }];
+            assert_eq!(action_reply(&waiting).as_deref(), Some(reply));
+        }
     }
 }

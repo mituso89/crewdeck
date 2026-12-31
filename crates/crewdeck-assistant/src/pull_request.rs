@@ -64,6 +64,12 @@ pub(crate) enum PreparePullRequest {
         posted: bool,
         target: String,
     },
+    Untested {
+        task: Task,
+        card: Box<Card>,
+        posted: bool,
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +84,8 @@ pub(crate) enum PullRequestAnswer {
     WithTester { target: String },
     TesterConfirmed,
     TesterProblem { target: String },
+    WithoutTester,
+    OpenForTester { target: String },
 }
 
 enum EndedFinish {
@@ -309,7 +317,9 @@ where
             | PullRequestAnswer::NotPullRequest
             | PullRequestAnswer::WithTester { .. }
             | PullRequestAnswer::TesterConfirmed
-            | PullRequestAnswer::TesterProblem { .. } => Err(AssistantToolError::Refused(format!(
+            | PullRequestAnswer::TesterProblem { .. }
+            | PullRequestAnswer::WithoutTester
+            | PullRequestAnswer::OpenForTester { .. } => Err(AssistantToolError::Refused(format!(
                 "pull request card {card_id} was answered and a new card is shown"
             ))),
         }

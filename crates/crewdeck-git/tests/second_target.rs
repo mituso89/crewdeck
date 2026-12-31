@@ -476,22 +476,14 @@ async fn a_conflict_with_the_first_target_after_the_test_is_not_new_work() {
 }
 
 #[tokio::test]
-async fn an_empty_solution_says_that_the_second_target_has_everything() {
+async fn a_solution_made_by_hand_stays_tested_after_a_conflict_with_the_first_target() {
     let fixture = Fixture::new();
     fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two in test")]));
     let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
-    let first_round = wanted(&worktree, &delivered);
-    let fix = fixture.conflict(&first_round).await;
-    git(
-        &worktree.path,
-        &["branch", "--no-track", &fix.branch, &fix.target],
-    );
-    fixture.conflict(&first_round).await;
-    git(&worktree.path, &["branch", "-q", "-D", &fix.branch]);
-    let in_test = with(&[("two", "TWO in test")]);
-    let solved = fixture.solve(&worktree, &fix, &in_test);
+    let fix = fixture.conflict(&wanted(&worktree, &delivered)).await;
+    let solved = fixture.solve(&worktree, &fix, &with(&[("two", "TWO in test")]));
     fixture.squash_into_second(&solved);
-
+    fixture.change_on(SECOND, "found.txt", "found\n");
     fixture.change_on("dev", "shared.txt", &with(&[("two", "two on dev")]));
     let head = fixture.take_dev_in(&worktree, &with(&[("two", "TWO")]));
     let tested = SecondTarget {
@@ -501,12 +493,136 @@ async fn an_empty_solution_says_that_the_second_target_has_everything() {
         }),
         ..wanted(&worktree, &head)
     };
-    let fix = fixture.conflict(&tested).await;
-    assert!(fixture.is_new(&tested).await);
-    fixture.solve(&worktree, &fix, &in_test);
-
     assert_eq!(fixture.work(&tested).await, SecondWork::NothingNew);
     assert!(!fixture.is_new(&tested).await);
+
+    let head = commit(&worktree.path, "found.txt", "found\n", "more");
+    let more = SecondTarget {
+        head: &head,
+        ..tested
+    };
+    assert!(
+        fixture.is_new(&more).await,
+        "no round that the tester confirmed holds the new file"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_solution_is_no_proof_that_the_second_target_has_the_change() {
+    let in_test = with(&[("two", "two in test")]);
+    for skipped in [false, true] {
+        let fixture = Fixture::new();
+        fixture.change_on(SECOND, "shared.txt", &in_test);
+        let (worktree, head) = fixture.task(&with(&[("two", "TWO")])).await;
+        let wanted = wanted(&worktree, &head);
+        let fix = fixture.conflict(&wanted).await;
+        let empty = if skipped {
+            git(
+                &worktree.path,
+                &["branch", "--no-track", &fix.branch, &fix.target],
+            );
+            fix.target.clone()
+        } else {
+            fixture.solve(&worktree, &fix, &in_test)
+        };
+
+        let SecondWork::NothingToAdd(offered) = fixture.work(&wanted).await else {
+            panic!("an empty solution adds nothing");
+        };
+        assert_eq!(offered.head, empty);
+        assert_eq!(offered.made, SecondCommitMade::ByCrewmate);
+        assert!(fixture.is_new(&wanted).await, "the tester has not seen it");
+
+        git(&worktree.path, &["switch", "-q", &fix.branch]);
+        let right = with(&[("two", "TWO in test")]);
+        let solved = commit(&worktree.path, "shared.txt", &right, "now with the change");
+        git(&worktree.path, &["switch", "-q", &fix.task_branch]);
+        assert_eq!(fixture.ready(&wanted).await.head, solved);
+    }
+}
+
+#[tokio::test]
+async fn a_change_that_someone_else_put_into_the_second_target_was_not_tested() {
+    let fixture = Fixture::new();
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+    let both = with(&[("two", "TWO"), ("eight", "EIGHT")]);
+    fixture.change_on(SECOND, "shared.txt", &with(&[("two", "TWO")]));
+    let first_round = wanted(&worktree, &delivered);
+    let SecondWork::NothingToAdd(offered) = fixture.work(&first_round).await else {
+        panic!("the second target has the change");
+    };
+    assert_ne!(offered.made, SecondCommitMade::ByCrewmate);
+    assert!(fixture.is_new(&first_round).await);
+
+    fixture.change_on(SECOND, "shared.txt", &both);
+    let head = commit(&worktree.path, "shared.txt", &both, "more");
+    let next = SecondTarget {
+        delivered: Some(taken(&delivered)),
+        ..wanted(&worktree, &head)
+    };
+    assert!(matches!(
+        fixture.work(&next).await,
+        SecondWork::NothingToAdd(_)
+    ));
+    assert!(fixture.is_new(&next).await);
+}
+
+#[tokio::test]
+async fn a_solution_that_differs_outside_the_conflict_counts_as_delivered_until_it_leaves() {
+    for squashed in [true, false] {
+        let case = format!("squashed: {squashed}");
+        let fixture = Fixture::new();
+        fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two in test")]));
+        fixture.change_on(SECOND, "0041_other.sql", "other\n");
+        let (worktree, _) = fixture.task(&with(&[("two", "TWO")])).await;
+        let dir = &worktree.path;
+        let delivered = commit(dir, "0041_mine.sql", "mine\n", "add a migration");
+        let fix = fixture.conflict(&wanted(&worktree, &delivered)).await;
+        fixture.solve(&worktree, &fix, &with(&[("two", "TWO")]));
+        git(dir, &["switch", "-q", &fix.branch]);
+        git(dir, &["mv", "0041_mine.sql", "0042_mine.sql"]);
+        git(dir, &["commit", "-q", "-m", "use a free number"]);
+        let solved = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["switch", "-q", &fix.task_branch]);
+        if squashed {
+            fixture.squash_into_second(&solved);
+        } else {
+            fixture.merge_into_second(&solved);
+        }
+        let unanswered = SecondTarget {
+            delivered: Some(Delivered {
+                task_head: &delivered,
+                commit: &solved,
+                tester_answered: false,
+            }),
+            ..wanted(&worktree, &delivered)
+        };
+        assert_eq!(fixture.work(&unanswered).await, SecondWork::NothingNew);
+        let head = commit(dir, "more.txt", "more\n", "more");
+        let next = SecondTarget {
+            head: &head,
+            ..unanswered
+        };
+        let ready = fixture.ready(&next).await;
+        let files = git(
+            &fixture.repo,
+            &["ls-tree", "--name-only", &ready.head, "--", "."],
+        );
+        assert_eq!(
+            files.lines().collect::<Vec<_>>(),
+            ["0041_other.sql", "0042_mine.sql", "more.txt", "shared.txt"],
+            "{case}"
+        );
+
+        let revert: &[&str] = if squashed {
+            &["revert", "--no-edit", "HEAD"]
+        } else {
+            &["revert", "--no-edit", "-m", "1", "HEAD"]
+        };
+        fixture.on_second(&[revert]);
+        let gone = fixture.conflict(&next).await;
+        assert_eq!(gone.files, ["shared.txt"], "{case}");
+    }
 }
 
 #[tokio::test]

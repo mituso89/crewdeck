@@ -1,6 +1,9 @@
 use crewdeck_forge::FirstPullRequest;
 use crewdeck_git::{SecondCommit, SecondCommitMade};
-use crewdeck_types::{DecisionOption, SecondTarget, TESTER_CONFIRMED_OPTION, TaskPullRequestState};
+use crewdeck_types::{
+    DecisionOption, OPEN_FOR_TESTER_OPTION, SecondTarget, TESTER_CONFIRMED_OPTION,
+    TaskPullRequestState, WITHOUT_TESTER_OPTION,
+};
 
 use super::*;
 
@@ -331,21 +334,77 @@ async fn the_first_one_waits_until_the_tester_confirmed_the_work() {
             SECOND_URL.to_owned(),
             "With the tester".to_owned(),
             "body".to_owned(),
-            CardShape::Decision {
-                options: [TESTER_CONFIRMED_OPTION, "tester-problem"]
-                    .map(|id| DecisionOption {
-                        id: id.to_owned(),
-                        label: id.to_owned(),
-                        recommended: false,
-                    })
-                    .to_vec(),
-                answer: None,
-                expired_at_ms: None,
-            },
+            question([TESTER_CONFIRMED_OPTION, "tester-problem"]),
         )
         .await
         .unwrap();
     assert!(problem().await.unwrap().contains(not_confirmed));
     fixture.answer(card.id, TESTER_CONFIRMED_OPTION).await;
     assert_eq!(problem().await, None);
+}
+
+fn question(options: [&str; 2]) -> CardShape {
+    CardShape::Decision {
+        options: options
+            .map(|id| DecisionOption {
+                id: id.to_owned(),
+                label: id.to_owned(),
+                recommended: false,
+            })
+            .to_vec(),
+        answer: None,
+        expired_at_ms: None,
+    }
+}
+
+#[tokio::test]
+async fn only_the_user_releases_work_that_no_tester_has_and_only_for_that_commit() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    let writer = fixture.store.writer();
+    writer
+        .set_second_target(SecondTarget {
+            project_id: task.project_id,
+            branch: SECOND.to_owned(),
+            first_draft: true,
+            first_label: None,
+            first_assignee: None,
+        })
+        .await
+        .unwrap();
+    fixture.forge.mark_first_pr_ready(task.id).await.unwrap();
+    let ask = async |head: &str| {
+        let shape = question([OPEN_FOR_TESTER_OPTION, WITHOUT_TESTER_OPTION]);
+        let (title, body) = ("No tester has this work".to_owned(), "body".to_owned());
+        writer
+            .emit_untested_card(
+                task.id,
+                SECOND.to_owned(),
+                head.to_owned(),
+                title,
+                body,
+                shape,
+            )
+            .await
+            .unwrap()
+            .id
+    };
+    let is_held = async || match fixture.forge.merge_card(task.id, None).await.unwrap() {
+        MergeCardOutcome::Waiting { problem, .. } => problem.is_some_and(|problem| {
+            problem.contains("the tester has not confirmed this work in test/integration yet")
+        }),
+        other => panic!("expected a card: {other:?}"),
+    };
+
+    let other = ask(&"b".repeat(40)).await;
+    fixture.answer(other, WITHOUT_TESTER_OPTION).await;
+    assert!(is_held().await, "the choice was for another commit");
+    let anyway = ask(&head).await;
+    assert!(is_held().await);
+    fixture.answer(anyway, OPEN_FOR_TESTER_OPTION).await;
+    assert!(is_held().await);
+    let without = ask(&head).await;
+    fixture.answer(without, WITHOUT_TESTER_OPTION).await;
+    assert!(!is_held().await);
+    assert_eq!(fixture.merges_sent(), 0);
 }
