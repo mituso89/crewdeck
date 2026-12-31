@@ -5,13 +5,26 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use crewdeck_app::{
-    AppState, add_project_check, clean_check_folder, delete_project_check, remove_project,
-    set_check_minutes, settings,
-};
+use crewdeck_app::AppState;
 use crewdeck_core::MemorySecretStore;
 use crewdeck_git::Git;
-use crewdeck_types::{AddProjectCheck, RemoveProject, SetCheckMinutes};
+use crewdeck_types::{
+    AddProjectCheck, CheckId, CoreCommand, ProjectId, RemoveProject, SetCheckMinutes, SettingsView,
+};
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    add_project_check(input: AddProjectCheck) -> Settings(SettingsView) = CoreCommand::AddProjectCheck(input);
+    clean_check_folder(project_id: ProjectId) -> CheckFolderRemoved(bool) = CoreCommand::CleanCheckFolder { project_id };
+    delete_project_check(check_id: CheckId) -> Settings(SettingsView) = CoreCommand::DeleteProjectCheck { check_id };
+    remove_project(input: RemoveProject) -> Settings(SettingsView) = CoreCommand::RemoveProject(input);
+    set_check_minutes(input: SetCheckMinutes) -> Settings(SettingsView) = CoreCommand::SetCheckMinutes(input);
+    settings() -> Settings(SettingsView) = CoreCommand::Settings;
+}
 
 fn git(repo: &Path, args: &[&str]) {
     let output = Command::new("git")
@@ -39,6 +52,7 @@ async fn every_change_of_a_required_check_returns_the_new_settings() {
     .unwrap();
     let repo = dir.path().join("repo");
     let project = state
+        .core
         .store
         .writer()
         .create_project("harbor", repo.to_str().unwrap())
@@ -97,7 +111,7 @@ async fn the_check_folder_is_removed_when_the_cache_folder_is_somewhere_else() {
         dir.path().join("cache"),
     )
     .unwrap();
-    let project = crewdeck_core::ensure_project(&state.store, &repo)
+    let project = crewdeck_core::ensure_project(&state.core.store, &repo)
         .await
         .unwrap();
     let folder = data

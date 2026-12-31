@@ -16,8 +16,8 @@ fn an_app_keeps_a_value() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let value = SecretText::new("made-up".to_owned());
-    state.secrets.save("test-entry", &value).unwrap();
-    assert_eq!(state.secrets.read("test-entry").unwrap(), Some(value));
+    state.core.secrets.save("test-entry", &value).unwrap();
+    assert_eq!(state.core.secrets.read("test-entry").unwrap(), Some(value));
 }
 
 #[test]

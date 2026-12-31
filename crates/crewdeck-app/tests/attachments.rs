@@ -7,16 +7,26 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
 use crewdeck_acp::{AgentProfile, Launch};
-use crewdeck_app::{
-    AppState, attachment_content, checked_picture, conversation, picture_support, read_dropped,
-    submit_text,
-};
+use crewdeck_app::{AppState, checked_picture, read_dropped};
 use crewdeck_core::MemorySecretStore;
 use crewdeck_types::{
-    AgentKind, NewAttachment, PictureSupport, ProjectId, SubmitText, WorkerLocation,
+    AgentKind, AttachmentContent, AttachmentId, Conversation, CoreCommand, InboxMessage,
+    NewAttachment, PictureSupport, ProjectId, SubmitText, WorkerLocation,
 };
 use serde_json::json;
 use tempfile::TempDir;
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    attachment_content(attachment_id: AttachmentId) -> AttachmentContent(AttachmentContent) = CoreCommand::AttachmentContent { attachment_id };
+    conversation() -> Conversation(Conversation) = CoreCommand::Conversation;
+    picture_support(project_id: ProjectId) -> PictureSupport(PictureSupport) = CoreCommand::PictureSupport { project_id };
+    submit_text(input: SubmitText) -> Message(InboxMessage) = CoreCommand::SubmitText(input);
+}
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\x9cc\xf8\x0f\0\x01\x01\x01\0\xb18\xf6\x14\0\0\0\0IEND\xaeB`\x82";
 const PNG_BASE64: &str =
@@ -38,6 +48,7 @@ async fn fixture() -> Fixture {
     )
     .unwrap();
     let project = state
+        .core
         .store
         .writer()
         .create_project("demo", dir.path().to_string_lossy().into_owned())
@@ -69,10 +80,9 @@ impl Fixture {
         .map_err(|error| error.message)
     }
 
-    async fn support(&self, crew: &[AgentProfile]) -> PictureSupport {
-        picture_support(&self.state, crew, self.project)
-            .await
-            .unwrap()
+    async fn support(&mut self, crew: Vec<AgentProfile>) -> PictureSupport {
+        Arc::get_mut(&mut self.state.core).unwrap().profiles.crew = crew;
+        picture_support(&self.state, self.project).await.unwrap()
     }
 
     fn crew(&self, image: bool) -> Vec<AgentProfile> {
@@ -150,25 +160,25 @@ async fn content_that_did_not_arrive_whole_refuses_the_message() {
 
 #[tokio::test]
 async fn picture_support_asks_the_agent_and_remembers_the_answer() {
-    let fixture = fixture().await;
-    let refused = fixture.support(&fixture.crew(false)).await;
+    let mut fixture = fixture().await;
+    let refused = fixture.support(fixture.crew(false)).await;
     assert!(
         matches!(&refused, PictureSupport::Refused { reason } if reason.contains("Devin")),
         "{refused:?}"
     );
     assert!(fixture.submit("look", PNG_BASE64).await.is_err());
     assert_eq!(
-        fixture.support(&fixture.crew(true)).await,
+        fixture.support(fixture.crew(true)).await,
         PictureSupport::Accepted
     );
-    assert_eq!(fixture.support(&[]).await, PictureSupport::Accepted);
+    assert_eq!(fixture.support(Vec::new()).await, PictureSupport::Accepted);
     fixture.submit("look", PNG_BASE64).await.unwrap();
 }
 
 #[tokio::test]
 async fn picture_support_is_unknown_when_the_agent_cannot_be_asked() {
-    let fixture = fixture().await;
-    let unknown = fixture.support(&[]).await;
+    let mut fixture = fixture().await;
+    let unknown = fixture.support(Vec::new()).await;
     assert!(
         matches!(unknown, PictureSupport::Unknown { .. }),
         "{unknown:?}"
@@ -177,15 +187,16 @@ async fn picture_support_is_unknown_when_the_agent_cannot_be_asked() {
 
 #[tokio::test]
 async fn a_cloud_project_refuses_pictures_without_starting_an_agent() {
-    let fixture = fixture().await;
+    let mut fixture = fixture().await;
     fixture
         .state
+        .core
         .store
         .writer()
         .set_project_worker_location(fixture.project, WorkerLocation::Cloud)
         .await
         .unwrap();
-    let refused = fixture.support(&fixture.crew(true)).await;
+    let refused = fixture.support(fixture.crew(true)).await;
     assert!(
         matches!(&refused, PictureSupport::Refused { reason } if reason.contains("cloud")),
         "{refused:?}"
