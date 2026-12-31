@@ -901,7 +901,8 @@ async fn newer_work_reaches_an_open_second_pull_request_when_its_checks_passed()
 
 #[tokio::test]
 async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_card() {
-    let (fixture, gh) = fixture_with(8, &[], &[]).await;
+    let (mut fixture, gh) = fixture_with(8, &[], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
     let other = other_computer(&fixture);
     let repo = fixture.dir.path().join("repo");
     commit_on(&other, SECOND, "notes.txt", "integration\n");
@@ -910,7 +911,7 @@ async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_c
     run_git(&repo, &["tag", "needed", "main~1"]);
     add_check(&fixture, "git merge-base --is-ancestor needed HEAD").await;
     let running = Running::start((fixture, gh)).await;
-    let older = running.card(INTO_SECOND).await;
+    running.card(INTO_SECOND).await;
     let before = running.requests();
 
     run_git(&repo, &["tag", "-f", "needed", &main]);
@@ -919,19 +920,34 @@ async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_c
     let failed = running.card(FAILED).await;
     assert!(failed.body_html.contains(SECOND), "{}", failed.body_html);
     assert_eq!(option_ids(&failed), [CHECK_AGAIN_OPTION, "discard"]);
-    assert!(
+    assert_eq!(running.requests().last(), before.last());
+    let rounds = || {
+        events(&running.fixture, running.task.id)
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                TaskEventKind::ChecksStarted { base, head, .. } if base == SECOND => Some(head),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let checked = rounds();
+    let prepared = checked.last().expect("a round for the newer work").clone();
+    assert_ne!(prepared, before.last().expect("second").head);
+    let failed_for = format!("did not pass for commit {}", &prepared[..12]);
+    let shown = || {
         running
             .open()
-            .iter()
-            .any(|card| card.body_html.contains(SECOND_URL)),
-        "{:?}",
-        running.open()
-    );
-    assert_eq!(running.requests().last(), before.last());
-    assert!(older.body_html.contains(SECOND_URL), "{}", older.body_html);
+            .into_iter()
+            .find(|card| card.body_html.contains(&failed_for))
+    };
+    wait_until(|| shown().is_some(), "the failed check on the second card").await;
+    let shown = shown().expect("card");
+    assert!(shown.body_html.contains(SECOND_URL), "{}", shown.body_html);
 
     run_git(&repo, &["tag", "-f", "needed", "main~1"]);
-    answer(&running.fixture, &failed, CHECK_AGAIN_OPTION).await;
+    answer(&running.fixture, &shown, CHECK_AGAIN_OPTION).await;
+    wait_until(|| rounds().len() > checked.len(), "a new round of checks").await;
+    assert_eq!(rounds()[checked.len()], prepared);
     let offered = || {
         running
             .requests()
@@ -941,6 +957,85 @@ async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_c
     wait_until(offered, "the newer work in the second pull request").await;
     running.card(INTO_SECOND).await;
     wait_until(|| running.open().len() == 1, "one card").await;
+    running.stop().await;
+}
+
+async fn press_check_again(running: &Running, offered: &Card) -> Card {
+    answer(&running.fixture, offered, "merge").await;
+    let held = || {
+        running
+            .open()
+            .into_iter()
+            .find(|card| option_ids(card).contains(&CHECK_AGAIN_OPTION))
+    };
+    wait_until(|| held().is_some(), "a card that offers to check again").await;
+    answer(&running.fixture, &held().expect("card"), CHECK_AGAIN_OPTION).await;
+    let note = || {
+        cards(&running.fixture, running.task.id)
+            .into_iter()
+            .find(|card| card.title == "Not updated yet: Add hello.txt")
+    };
+    wait_until(|| note().is_some(), "the reason").await;
+    note().expect("note")
+}
+
+#[tokio::test]
+async fn checking_again_says_that_newer_work_is_not_finished_without_a_conflict() {
+    let running = Running::start(fixture_with(1, &[], &[]).await).await;
+    let offered = running.card(INTO_SECOND).await;
+    let before = running.requests();
+    let newer = commit_in(&running.worktree(), "half done\n");
+
+    let note = press_check_again(&running, &offered).await;
+    assert!(
+        note.body_html.contains("not finished yet"),
+        "{}",
+        note.body_html
+    );
+    assert!(note.body_html.contains(&newer[..12]), "{}", note.body_html);
+    assert_eq!(running.requests(), before);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn checking_again_names_the_conflict_that_holds_finished_work_back() {
+    let later = [immediate_turn(), immediate_turn(), settle_turn()];
+    let running = Running::start(fixture_with(2, &later, &[]).await).await;
+    let offered = running.card(INTO_SECOND).await;
+    let other = other_computer(&running.fixture);
+    commit_on(&other, SECOND, "hello.txt", "integration\n");
+    let newer = commit_in(&running.worktree(), "hello again\n");
+    running.fixture.post_user("offer the newer work").await;
+    let refused = running.settle_result("git cherry-pick").await;
+
+    let note = press_check_again(&running, &offered).await;
+    for part in ["conflicts with", SECOND, "hello.txt", &newer[..12]] {
+        assert!(note.body_html.contains(part), "{}", note.body_html);
+    }
+    wait_until(
+        || running.prompts().join("\n").contains("conflicts with"),
+        "the assistant to hear about the conflict",
+    )
+    .await;
+
+    let solved = solve(
+        &running.worktree(),
+        &Steps::read(&refused),
+        "integration\nhello again\n",
+    );
+    let held = running
+        .open()
+        .into_iter()
+        .find(|card| option_ids(card).contains(&CHECK_AGAIN_OPTION))
+        .expect("the second card");
+    answer(&running.fixture, &held, CHECK_AGAIN_OPTION).await;
+    let offered = || {
+        running
+            .requests()
+            .iter()
+            .any(|request| request.target == SECOND && request.head == solved)
+    };
+    wait_until(offered, "the solution in a second pull request").await;
     running.stop().await;
 }
 

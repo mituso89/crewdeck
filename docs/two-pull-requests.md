@@ -83,6 +83,8 @@ The task branch is never force pushed.
 Only work that passed the checks and review for the first pull request, and is in it, goes to the tester's branch.
 While a crewmate has newer commits that are not finished, crewdeck leaves the second pull request as it is.
 `Check again` on its card then shows a note that says so.
+When the newer work is finished but not in the second pull request yet, `Check again` runs its failed checks for the tester's branch again.
+If there is a conflict to solve first, a note names the files.
 
 When both pull requests come from the task branch, newer work is in both as soon as crewdeck pushes it.
 The second card then says that this work is not ready for the tester's branch yet, and offers no `Merge` until the checks for that branch have passed.

@@ -2,7 +2,7 @@ use crewdeck_git::Git;
 use crewdeck_store::PullRequestCardDetails;
 use crewdeck_types::{
     Card, CardId, CardShape, CareLevel, CheckStanding, DecisionOption, PullRequestEnd,
-    PullRequestNeed, TaskEvent, TaskEventKind, unsettled_pull_request_merge,
+    PullRequestNeed, TaskEvent, TaskEventKind, TaskPullRequest, unsettled_pull_request_merge,
 };
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
@@ -36,6 +36,12 @@ impl PullRequestRecord {
             task_head
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FirstWork {
+    pub(crate) head: String,
+    pub(crate) into_second: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,8 +243,10 @@ pub(crate) fn merge_problem(
     now_ms: i64,
 ) -> Option<Problem> {
     if status.head != record.head {
-        if state.first_head.as_ref() == Some(&status.head) {
-            return Some(newer_work_problem(status, work));
+        if let Some(first) = &state.first_work
+            && first.head == status.head
+        {
+            return Some(newer_work_problem(first, status, work));
         }
         return Some(Problem::needs(
             PullRequestNeed::Attention,
@@ -274,7 +282,7 @@ pub(crate) fn merge_problem(
                 ))
             })
         })
-        .or_else(|| local_problem(state.words, record, work))
+        .or_else(|| local_problem(state, record, work))
         .or_else(|| {
             (status.checks.is_empty() && just_pushed).then(|| {
                 Problem::waiting(
@@ -284,7 +292,7 @@ pub(crate) fn merge_problem(
         })
 }
 
-fn newer_work_problem(status: &PullRequest, work: &TaskWork) -> Problem {
+fn newer_work_problem(first: &FirstWork, status: &PullRequest, work: &TaskWork) -> Problem {
     let text = format!(
         "The task's newer work, commit {}, is in the {} now, but it is not ready for {} yet",
         short_head(&status.head),
@@ -295,7 +303,7 @@ fn newer_work_problem(status: &PullRequest, work: &TaskWork) -> Problem {
         return Problem::waiting(format!("{text}."));
     }
     Problem {
-        text: match work.checks.hold_back_reason(&status.head) {
+        text: match work.checks.hold_back_reason(&first.into_second) {
             Some(reason) => format!("{text}: {reason}."),
             None => format!("{text}."),
         },
@@ -304,15 +312,21 @@ fn newer_work_problem(status: &PullRequest, work: &TaskWork) -> Problem {
     }
 }
 
-fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
-    let held_back = work.checks.hold_back_reason(record.commit_for(&work.head));
+fn local_problem(
+    state: &TaskState,
+    record: &PullRequestRecord,
+    work: &TaskWork,
+) -> Option<Problem> {
+    let held_back = work
+        .checks
+        .hold_back_reason(state.commit_for(record, &work.head));
     let need =
         (work.checks.standing() == CheckStanding::Failed).then_some(PullRequestNeed::FailedCheck);
     if work.head != record.task_head {
         let text = format!(
             "The task on this computer is now at commit {}, which is not in the {}.",
             short_head(&work.head),
-            words.request
+            state.words.request
         );
         return Some(Problem {
             text: match held_back {
@@ -475,6 +489,32 @@ pub(crate) fn latest_pull_request(events: &[TaskEvent]) -> Option<PullRequestRec
         }),
         _ => None,
     })
+}
+
+pub(crate) fn first_work(
+    events: &[TaskEvent],
+    of_second: &[TaskEvent],
+    requests: &[TaskPullRequest],
+) -> Option<FirstWork> {
+    let head = latest_pull_request(events)?.head;
+    let shown = latest_pull_request(of_second)?.url;
+    let target = &requests
+        .iter()
+        .find(|request| request.url.as_ref() == Some(&shown))?
+        .target;
+    let into_second = events
+        .iter()
+        .skip_while(|event| {
+            !matches!(&event.kind, TaskEventKind::PullRequestOpened { head: opened, .. } if *opened == head)
+        })
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::ChecksStarted { base, head, .. } if base == target => Some(head),
+            _ => None,
+        })
+        .last()
+        .unwrap_or(&head)
+        .clone();
+    Some(FirstWork { head, into_second })
 }
 
 pub(crate) fn recorded_merge(events: &[TaskEvent]) -> Option<&str> {

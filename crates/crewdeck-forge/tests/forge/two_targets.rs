@@ -418,6 +418,69 @@ async fn newer_work_that_crewdeck_pushed_is_not_blamed_on_someone_else() {
 }
 
 #[tokio::test]
+async fn the_second_card_names_the_failed_commit_of_its_own_branch() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    let own_commit = |of: &str| {
+        let tree = format!("{of}^{{tree}}");
+        git(
+            &fixture.repo,
+            &argv!["commit-tree", "-p", "main", "-m", "own change", tree],
+        )
+    };
+    let commit = SecondCommit {
+        target: "main".to_owned(),
+        head: own_commit(&head),
+        made: SecondCommitMade::OwnChange,
+    };
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &head, &commit)
+        .await
+        .unwrap();
+    let writer = fixture.store.writer();
+    let command = "git --version".parse().unwrap();
+    writer
+        .add_project_check(task.project_id, command, 30)
+        .await
+        .unwrap();
+    let worktree = fixture.worktrees.join(task.id.to_string());
+    write_file(&worktree, "feature.txt", "better feature\n");
+    git(&worktree, &argv!["commit", "-qam", "better"]);
+    let newer = git(&worktree, &argv!["rev-parse", "HEAD"]);
+    fixture
+        .forge
+        .open_first_pr(task.id, &newer, &first_as_asked())
+        .await
+        .unwrap();
+    let prepared = own_commit(&newer);
+    let change = CommitIntoTarget {
+        project_id: task.project_id,
+        base: SECOND.to_owned(),
+        base_head: fixture.remote_branch_head(SECOND),
+        head: prepared.clone(),
+    };
+    writer.start_checks(task.id, change, false).await.unwrap();
+    let waiting = fixture.store.reader().unwrap().next_waiting_check();
+    let run = waiting.unwrap().unwrap().id;
+    writer.begin_check_run(run).await.unwrap();
+    writer
+        .end_check_run(run, CheckResult::Failed, String::new())
+        .await
+        .unwrap();
+
+    let second = fixture.forge.on_second_target();
+    let outcome = second.merge_card(task.id, None).await.unwrap();
+    let MergeCardOutcome::Waiting { card, problem, .. } = outcome else {
+        panic!("expected a card for the second target, got {outcome:?}");
+    };
+    let problem = problem.unwrap_or_default();
+    let failed = format!("did not pass for commit {}", &prepared[..12]);
+    assert!(problem.contains(&failed), "{problem}");
+    assert_eq!(option_ids(&card)[0], CHECK_AGAIN_OPTION_ID);
+}
+
+#[tokio::test]
 async fn the_first_one_waits_until_the_tester_confirmed_the_work() {
     let fixture = Fixture::new();
     let (task, head, _) = fixture.opened_first().await;

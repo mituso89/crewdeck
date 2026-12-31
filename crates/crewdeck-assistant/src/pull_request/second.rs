@@ -51,7 +51,8 @@ struct Second {
 pub(super) enum SecondRefresh {
     NotShown,
     Shown,
-    WorkNotFinished { reason: String },
+    ReadyToSettle,
+    HeldBack { reason: String },
 }
 
 impl SecondRefresh {
@@ -94,11 +95,16 @@ impl Second {
             .map(|asked| asked.card)
     }
 
+    fn open_request(&self) -> Option<&TaskPullRequest> {
+        latest_second(&self.state.events, &self.requests)
+            .filter(|request| request.state == TaskPullRequestState::Open)
+    }
+
     fn card_shows(&self, commit: &str) -> bool {
-        latest_second(&self.state.events, &self.requests).is_some_and(|request| {
-            request.state == TaskPullRequestState::Open && request.head == commit
-        }) && open_merge_card(&second_target_events(&self.state.events), &self.state.cards)
-            .is_some()
+        self.open_request()
+            .is_some_and(|request| request.head == commit)
+            && open_merge_card(&second_target_events(&self.state.events), &self.state.cards)
+                .is_some()
     }
 
     fn choice_without_test(&self) -> Option<&str> {
@@ -400,7 +406,9 @@ where
         commit: &SecondCommit,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         let change = second.change(commit);
-        let checks = self.look_at_second_checks(second, change.clone()).await?;
+        let checks = self
+            .look_at_second_checks(second, change.clone(), false)
+            .await?;
         if !matches!(checks, ChecksOutcome::Pass(_)) {
             return Ok(Some(PreparePullRequest::SecondChecks(checks)));
         }
@@ -420,6 +428,7 @@ where
         &self,
         second: &Second,
         change: CommitIntoTarget,
+        again: bool,
     ) -> Result<ChecksOutcome, AssistantToolError> {
         let local = self.local();
         let state = local.state(second.state.task.id).await?;
@@ -430,6 +439,7 @@ where
                 inspection: second.inspection.clone(),
                 has_request_card: second.card_shows(&change.head),
                 change,
+                again,
             })
             .await
     }
@@ -680,20 +690,18 @@ where
                 on_heap(|| self.discard_second(forge, card, &url)).await
             }
             MergeOutcome::CheckedAgain => {
-                match on_heap(|| self.refresh_second(forge, task_id)).await {
+                match on_heap(|| self.refresh_second(forge, task_id, true)).await {
                     Err(AssistantToolError::Refused(reason)) => {
                         Ok(PullRequestAnswer::SecondRefused { reason })
                     }
                     Err(error) => Err(error),
-                    Ok(SecondRefresh::WorkNotFinished { reason }) => {
+                    Ok(SecondRefresh::HeldBack { reason }) => {
                         self.post_note(task_id, "Not updated yet", &reason).await?;
                         Ok(PullRequestAnswer::SecondRefused { reason })
                     }
-                    Ok(SecondRefresh::NotShown | SecondRefresh::Shown) => {
-                        Ok(PullRequestAnswer::CheckedAgain {
-                            ready_to_push: false,
-                        })
-                    }
+                    Ok(refreshed) => Ok(PullRequestAnswer::CheckedAgain {
+                        ready_to_push: matches!(refreshed, SecondRefresh::ReadyToSettle),
+                    }),
                 }
             }
             MergeOutcome::Refused { reason } => {
@@ -764,6 +772,7 @@ where
         &self,
         forge: &Forge,
         task_id: TaskId,
+        again: bool,
     ) -> Result<SecondRefresh, AssistantToolError> {
         let state = self.local().state(task_id).await?;
         let requests = self.requests(task_id).await?;
@@ -787,15 +796,58 @@ where
         if self.check_second_commit(task_id, false).await? {
             shown = refresh_card(&on_second, task_id).await?;
         }
-        if self.second_card_need(task_id).await? == Some(PullRequestNeed::Conflict) {
-            if let Some(second) = self.second(task_id).await?
-                && let Some(reason) = second.unfinished_work()
-            {
-                return Ok(SecondRefresh::WorkNotFinished { reason });
+        let in_conflict = self.second_card_need(task_id).await? == Some(PullRequestNeed::Conflict);
+        if (in_conflict || again)
+            && let Some(second) = self.second(task_id).await?
+        {
+            if let Some(reason) = second.unfinished_work() {
+                return Ok(SecondRefresh::HeldBack { reason });
             }
-            on_heap(|| self.offer_second(forge, task_id)).await?;
+            let has_newer_work = second
+                .open_request()
+                .is_some_and(|request| request.task_head != second.inspection.head);
+            if !again {
+                on_heap(|| self.offer_second(forge, task_id)).await?;
+            } else if in_conflict || has_newer_work {
+                let looked = on_heap(|| self.check_newest_work(&second)).await?;
+                refresh_card(&on_second, task_id).await?;
+                return Ok(looked);
+            }
         }
         Ok(SecondRefresh::of(shown.as_ref()))
+    }
+
+    async fn check_newest_work(
+        &self,
+        second: &Second,
+    ) -> Result<SecondRefresh, AssistantToolError> {
+        let message = second.message();
+        let work = second
+            .git
+            .second_work(&second.wanted(&message))
+            .await
+            .map_err(|error| map_git_error(&error))?;
+        let commit = match work {
+            SecondWork::NothingNew => return Ok(SecondRefresh::ReadyToSettle),
+            SecondWork::Conflict(fix) => {
+                return Ok(SecondRefresh::HeldBack {
+                    reason: format!(
+                        "The task's work at commit {} conflicts with {} in {}. The conflict must be solved by hand before the checks can run.",
+                        short(&second.inspection.head),
+                        second.target(),
+                        fix.files.join(", ")
+                    ),
+                });
+            }
+            SecondWork::Ready(commit) | SecondWork::NothingToAdd(commit) => commit,
+        };
+        let checks = self
+            .look_at_second_checks(second, second.change(&commit), true)
+            .await?;
+        Ok(match checks {
+            ChecksOutcome::Pass(_) => SecondRefresh::ReadyToSettle,
+            ChecksOutcome::Waiting { .. } | ChecksOutcome::Failed(_) => SecondRefresh::Shown,
+        })
     }
 
     async fn check_second_commit(
@@ -887,10 +939,12 @@ where
             CheckStanding::Passed if on_card => ChecksNews::Handled,
             CheckStanding::Passed => ChecksNews::Passed,
             CheckStanding::Missing | CheckStanding::Waiting => ChecksNews::Handled,
-            CheckStanding::Failed => match self.look_at_second_checks(&second, change).await? {
-                ChecksOutcome::Failed(failed) => ChecksNews::Failed(failed),
-                ChecksOutcome::Pass(_) | ChecksOutcome::Waiting { .. } => ChecksNews::Handled,
-            },
+            CheckStanding::Failed => {
+                match self.look_at_second_checks(&second, change, false).await? {
+                    ChecksOutcome::Failed(failed) => ChecksNews::Failed(failed),
+                    ChecksOutcome::Pass(_) | ChecksOutcome::Waiting { .. } => ChecksNews::Handled,
+                }
+            }
         };
         if on_card {
             self.show_checks(task_id).await?;

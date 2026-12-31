@@ -401,7 +401,7 @@ where
             return Ok(true);
         }
         let first = self.refresh_in_turn(forge, task_id).await?;
-        let second = on_heap(|| self.refresh_second(forge, task_id)).await?;
+        let second = on_heap(|| self.refresh_second(forge, task_id, false)).await?;
         Ok(first || !matches!(second, SecondRefresh::NotShown))
     }
 

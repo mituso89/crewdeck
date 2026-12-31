@@ -31,7 +31,7 @@ use crewdeck_types::{
 };
 use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
-use card::{CardDraft, MergeCardRecord, PullRequestRecord};
+use card::{CardDraft, FirstWork, MergeCardRecord, PullRequestRecord};
 use connection::Connections;
 use ending::{Ended, Standing, TaskWork};
 use host::{CodeHost, MergeReply, NewPullRequest};
@@ -122,7 +122,7 @@ struct TaskState {
     review_html: Option<String>,
     record: Option<PullRequestRecord>,
     is_on_second_target: bool,
-    first_head: Option<String>,
+    first_work: Option<FirstWork>,
     words: HostWords,
 }
 
@@ -131,6 +131,15 @@ impl TaskState {
         self.record
             .clone()
             .ok_or(Error::NoPullRequest(self.task.id))
+    }
+
+    fn commit_for<'a>(&'a self, record: &'a PullRequestRecord, task_head: &'a str) -> &'a str {
+        match &self.first_work {
+            Some(first) if task_head != record.task_head && task_head == first.head => {
+                &first.into_second
+            }
+            _ => record.commit_for(task_head),
+        }
     }
 }
 
@@ -648,7 +657,7 @@ impl Forge {
         let mut work = self.task_work(state, &record).await;
         if joint.is_none() {
             match self
-                .checks_into(state, &status.base, record.commit_for(&work.head))
+                .checks_into(state, &status.base, state.commit_for(&record, &work.head))
                 .await
             {
                 Ok(checks) => work.checks = checks,
@@ -961,7 +970,7 @@ impl Forge {
         let mut work = self.task_work(state, record).await;
         if let Ok(Standing::Open(status)) = &standing {
             match self
-                .checks_into(state, &status.base, record.commit_for(&work.head))
+                .checks_into(state, &status.base, state.commit_for(record, &work.head))
                 .await
             {
                 Ok(checks) => work.checks = checks,
@@ -1115,7 +1124,7 @@ impl Forge {
 
     async fn state(&self, task_id: TaskId) -> Result<TaskState> {
         let on_second_target = self.on_second_target;
-        let (task, project, events, cards, requests, first_head) = self
+        let (task, project, events, cards, requests, first_work) = self
             .read_store(move |reader| {
                 let task =
                     reader
@@ -1132,11 +1141,12 @@ impl Forge {
                 })?;
                 let mut events = reader.events(task_id)?;
                 let mut requests = Vec::new();
-                let mut first_head = None;
+                let mut first_work = None;
                 if on_second_target {
-                    first_head = card::latest_pull_request(&events).map(|first| first.head);
-                    events = second_target_events(&events);
                     requests = reader.task_pull_requests(task_id)?;
+                    let of_second = second_target_events(&events);
+                    first_work = card::first_work(&events, &of_second, &requests);
+                    events = of_second;
                 }
                 Ok((
                     task,
@@ -1144,7 +1154,7 @@ impl Forge {
                     events,
                     reader.cards(task_id)?,
                     requests,
-                    first_head,
+                    first_work,
                 ))
             })
             .await?;
@@ -1169,7 +1179,7 @@ impl Forge {
             cards,
             record,
             is_on_second_target: on_second_target,
-            first_head,
+            first_work,
         };
         if let Some(record) = &state.record {
             let is_own_change = record.task_head != record.head

@@ -71,6 +71,7 @@ pub(crate) struct SecondChange {
     pub(crate) inspection: Inspection,
     pub(crate) change: CommitIntoTarget,
     pub(crate) has_request_card: bool,
+    pub(crate) again: bool,
 }
 
 impl<C> LocalFinish<C>
@@ -198,6 +199,7 @@ where
             inspection,
             change,
             has_request_card,
+            again,
         } = second;
         let checked = Checked {
             on_card: CommitIntoTarget {
@@ -213,7 +215,7 @@ where
             inspection,
             change,
         };
-        self.look_at_checks(&checked, false, None).await
+        self.look_at_checks(&checked, again, None).await
     }
 
     pub(super) async fn check_card_again(
