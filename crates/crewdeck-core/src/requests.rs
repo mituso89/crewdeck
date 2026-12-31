@@ -61,7 +61,7 @@ pub struct Core {
     pub checks: AgentChecks,
     pub inside_wsl: bool,
     pub host: Arc<dyn Host>,
-    legacy_key: Arc<LegacyKey>,
+    legacy_key: LegacyKey,
     crew: watch::Sender<Option<Crew>>,
     pub(crate) running: Arc<RunningRequests>,
 }
@@ -198,7 +198,7 @@ impl Core {
             checks: AgentChecks::default(),
             inside_wsl,
             host,
-            legacy_key: Arc::default(),
+            legacy_key: LegacyKey::default(),
             crew: watch::Sender::new(None),
             running: Arc::default(),
         }
@@ -503,11 +503,9 @@ impl Core {
     }
 
     async fn remove_anthropic_key(&self) -> Result<(), CommandError> {
-        let secrets = Arc::clone(&self.secrets);
-        let legacy_key = Arc::clone(&self.legacy_key);
-        tokio::task::spawn_blocking(move || legacy_key.remove(&*secrets))
+        self.legacy_key
+            .remove(Arc::clone(&self.secrets))
             .await
-            .map_err(refused)?
             .map_err(refused)
     }
 
@@ -525,12 +523,7 @@ impl Core {
                 ))
             })
             .await?;
-        let secrets = Arc::clone(&self.secrets);
-        let legacy_key = Arc::clone(&self.legacy_key);
-        let state = tokio::task::spawn_blocking(move || legacy_key.state(&*secrets))
-            .await
-            .unwrap_or(LegacyKeyState::Unavailable);
-        let anthropic_key = match state {
+        let anthropic_key = match self.legacy_key.state(Arc::clone(&self.secrets)).await {
             LegacyKeyState::Saved => Some(KeyState::Saved),
             LegacyKeyState::Missing => None,
             LegacyKeyState::Unavailable => stored

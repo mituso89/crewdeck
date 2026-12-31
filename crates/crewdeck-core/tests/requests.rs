@@ -17,6 +17,8 @@ use crewdeck_types::{
 
 #[path = "support/core.rs"]
 mod core;
+#[path = "requests/legacy_key.rs"]
+mod legacy_key;
 
 use core::{direction, numbered, open_core};
 
