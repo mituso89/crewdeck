@@ -36,6 +36,12 @@ impl Forge {
         let state = self.state(task_id).await?;
         ensure_task_is_here(&state)?;
         let first = state.record()?;
+        if first.head != task_head {
+            return Err(Error::Worktree(crewdeck_git::Error::HeadMoved {
+                expected: task_head.to_owned(),
+                actual: first.head,
+            }));
+        }
         let git = self.git(&state.project);
         let (host, repo) = self.host_of_origin(&git).await?;
         let dir = git.repo();

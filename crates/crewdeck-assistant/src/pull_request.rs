@@ -3,7 +3,7 @@ mod second;
 
 pub(crate) use batch::{BatchPress, Look};
 pub(crate) use second::SecondReview;
-use second::{first_pull_request, is_in_second_stage};
+use second::{SecondRefresh, first_pull_request, is_in_second_stage};
 
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
@@ -402,7 +402,7 @@ where
         }
         let first = self.refresh_in_turn(forge, task_id).await?;
         let second = on_heap(|| self.refresh_second(forge, task_id)).await?;
-        Ok(first || second)
+        Ok(first || !matches!(second, SecondRefresh::NotShown))
     }
 
     async fn refresh_in_turn(

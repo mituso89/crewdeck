@@ -152,6 +152,39 @@ async fn a_conflict_moves_the_second_pull_request_to_its_own_branch() {
 }
 
 #[tokio::test]
+async fn work_that_is_not_in_the_first_pull_request_never_reaches_the_second_target() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    let tree = format!("{head}^{{tree}}");
+    let newer = git(
+        &fixture.repo,
+        &argv!["commit-tree", "-p", &head, "-m", "newer work", tree],
+    );
+    let commit = SecondCommit {
+        target: "main".to_owned(),
+        head: newer.clone(),
+        made: SecondCommitMade::OwnChange,
+    };
+
+    let error = fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &newer, &commit)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            Error::Worktree(crewdeck_git::Error::HeadMoved { .. })
+        ),
+        "{error}"
+    );
+    let on_origin = git(&fixture.repo, &argv!["ls-remote", "origin"]);
+    assert!(!on_origin.contains(&newer), "{on_origin}");
+    assert_eq!(fixture.gh_commands_named("create").len(), 1);
+}
+
+#[tokio::test]
 async fn the_second_pull_request_needs_the_first_one_at_the_same_commit_and_another_target() {
     let fixture = Fixture::new();
     let (task, _, head) = fixture.task_with_worktree().await;

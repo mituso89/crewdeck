@@ -80,6 +80,10 @@ A commit that a crewmate made by hand also gets a [review](guide.md#review) of i
 It replaces only a commit that it pushed there itself; if someone else pushed to that branch, crewdeck stops and says so.
 The task branch is never force pushed.
 
+Only work that passed the checks and review for the first pull request, and is in it, goes to the tester's branch.
+While a crewmate has newer commits that are not finished, crewdeck leaves the second pull request as it is.
+`Check again` on its card then shows a note that says so.
+
 ## When there is nothing to add for the tester
 
 Sometimes crewdeck has nothing to put into the tester's branch, although no tester confirmed this work:

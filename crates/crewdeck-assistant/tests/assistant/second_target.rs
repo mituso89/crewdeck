@@ -874,6 +874,91 @@ async fn the_clock_moves_the_second_pull_request_when_its_target_moved_into_a_co
 }
 
 #[tokio::test]
+async fn work_that_is_not_settled_stays_off_the_second_target() {
+    let later = [immediate_turn(), settle_turn()];
+    let (mut fixture, gh) = fixture_with(1, &later, &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let other = other_computer(&fixture);
+    let repo = fixture.dir.path().join("repo");
+    commit_on(&other, "main", "notes.txt", "main\n");
+    run_git(&repo, &["pull", "-q", "--ff-only", "origin", "main"]);
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    let settled = git_output(&running.worktree(), &["rev-parse", "HEAD"]);
+    let newer = commit_in(&running.worktree(), "half done\n");
+    commit_on(&other, SECOND, "notes.txt", "integration\n");
+    running.set_pr(1, "mergeable", json!("CONFLICTING"));
+
+    let conflict_card = || {
+        running
+            .open()
+            .into_iter()
+            .find(|card| card.body_html.contains("conflicts with"))
+    };
+    let own_branch = format!("refs/heads/{}", Git::second_branch_name(running.task.id));
+    let assert_untouched = || {
+        assert_eq!(running.requests().len(), 2, "{:?}", running.requests());
+        assert_eq!(running.pr(1)["state"], "OPEN");
+        let on_origin = git_output(&repo, &["ls-remote", "origin"]);
+        assert!(!on_origin.contains(&own_branch), "{on_origin}");
+        assert!(!on_origin.contains(&newer), "{on_origin}");
+        assert!(on_origin.contains(&settled), "{on_origin}");
+    };
+    wait_until(|| conflict_card().is_some(), "the conflict on the card").await;
+    let looks = running.gh.commands("view");
+    wait_until(
+        || running.gh.commands("view") >= looks + 6,
+        "the clock to look again",
+    )
+    .await;
+    assert_untouched();
+
+    let pressed = conflict_card().expect("card");
+    answer(&running.fixture, &pressed, CHECK_AGAIN_OPTION).await;
+    let note = || {
+        cards(&running.fixture, running.task.id)
+            .into_iter()
+            .find(|card| card.title == "Not updated yet: Add hello.txt")
+    };
+    wait_until(|| note().is_some(), "the reason").await;
+    let reason = note().expect("note").body_html;
+    assert!(reason.contains("not finished yet"), "{reason}");
+    assert!(reason.contains(&newer[..12]), "{reason}");
+    wait_until(
+        || running.prompts().join("\n").contains("not finished yet"),
+        "the assistant to hear the reason",
+    )
+    .await;
+    assert!(conflict_card().is_some(), "{:?}", running.open());
+    assert_untouched();
+
+    running.fixture.post_user("offer the newer work").await;
+    wait_until(
+        || {
+            running
+                .open()
+                .iter()
+                .any(|card| card.body_html.contains(THIRD_URL))
+        },
+        "the pull request with the settled work",
+    )
+    .await;
+    assert_eq!(running.pr(1)["state"], "CLOSED");
+    let on_second = format!("{own_branch}:hello.txt");
+    run_git(
+        &repo,
+        &[
+            "fetch",
+            "-q",
+            "origin",
+            &format!("+{own_branch}:{own_branch}"),
+        ],
+    );
+    assert_eq!(git_output(&repo, &["show", &on_second]), "half done");
+    running.stop().await;
+}
+
+#[tokio::test]
 async fn a_first_pull_request_that_was_merged_by_hand_ends_the_task_while_the_tester_looks() {
     let (mut fixture, gh) = fixture_with(1, &[], &[]).await;
     fixture.pull_request_poll = Duration::from_millis(50);

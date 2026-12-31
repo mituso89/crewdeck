@@ -25,7 +25,7 @@ use crate::backend::{
 };
 use crate::finish::{
     ChecksOutcome, LocalMergeAnswer, LocalState, SecondChange, decision_answer, is_open_decision,
-    latest_ended_change, local_refusal_reason, map_git_error, review_html_at,
+    latest_ended_change, local_refusal_reason, map_git_error, pushed, review_html_at, short,
 };
 use crate::on_heap;
 use crate::prompt::TESTER_PROBLEM_GUIDANCE;
@@ -48,9 +48,37 @@ struct Second {
     inspection: Inspection,
 }
 
+pub(super) enum SecondRefresh {
+    NotShown,
+    Shown,
+    WorkNotFinished { reason: String },
+}
+
+impl SecondRefresh {
+    fn of(card: Option<&MergeCardOutcome>) -> Self {
+        if card.is_some() {
+            Self::Shown
+        } else {
+            Self::NotShown
+        }
+    }
+}
+
 impl Second {
     fn target(&self) -> &str {
         &self.setting.branch
+    }
+
+    fn unfinished_work(&self) -> Option<String> {
+        let head = &self.inspection.head;
+        (!pushed(&self.state.events, head)).then(|| {
+            let request = request_words(&self.state.events).request;
+            format!(
+                "The task has newer work at commit {} that is not finished yet. The {request} into {} stays as it is until that work has passed its checks and review and is in the task's first {request}.",
+                short(head),
+                self.target()
+            )
+        })
     }
 
     fn delivered(&self) -> Option<&TaskPullRequest> {
@@ -230,6 +258,9 @@ where
         let Some(second) = self.second(task_id).await? else {
             return Ok(None);
         };
+        if let Some(reason) = second.unfinished_work() {
+            return Err(AssistantToolError::Refused(reason));
+        }
         if second.choice_without_test() == Some(WITHOUT_TESTER_OPTION) {
             return Ok(None);
         }
@@ -646,9 +677,15 @@ where
                         Ok(PullRequestAnswer::SecondRefused { reason })
                     }
                     Err(error) => Err(error),
-                    Ok(_) => Ok(PullRequestAnswer::CheckedAgain {
-                        ready_to_push: false,
-                    }),
+                    Ok(SecondRefresh::WorkNotFinished { reason }) => {
+                        self.post_note(task_id, "Not updated yet", &reason).await?;
+                        Ok(PullRequestAnswer::SecondRefused { reason })
+                    }
+                    Ok(SecondRefresh::NotShown | SecondRefresh::Shown) => {
+                        Ok(PullRequestAnswer::CheckedAgain {
+                            ready_to_push: false,
+                        })
+                    }
                 }
             }
             MergeOutcome::Refused { reason } => {
@@ -719,33 +756,38 @@ where
         &self,
         forge: &Forge,
         task_id: TaskId,
-    ) -> Result<bool, AssistantToolError> {
+    ) -> Result<SecondRefresh, AssistantToolError> {
         let state = self.local().state(task_id).await?;
         let requests = self.requests(task_id).await?;
         if is_finished(state.task.state)
             || !is_in_second_stage(&state.events, &state.cards, &requests)
         {
-            return Ok(false);
+            return Ok(SecondRefresh::NotShown);
         }
         if !matches!(
             self.finish_ended(forge, task_id, None).await?,
             EndedFinish::StillOpen
         ) {
-            return Ok(true);
+            return Ok(SecondRefresh::Shown);
         }
         let on_second = forge.on_second_target();
         let mut shown = refresh_card(&on_second, task_id).await?;
         if !matches!(shown, Some(MergeCardOutcome::Waiting { .. })) {
             self.follow_second(forge, task_id).await?;
-            return Ok(shown.is_some());
+            return Ok(SecondRefresh::of(shown.as_ref()));
         }
         if self.check_second_commit(task_id, false).await? {
             shown = refresh_card(&on_second, task_id).await?;
         }
         if self.second_card_need(task_id).await? == Some(PullRequestNeed::Conflict) {
+            if let Some(second) = self.second(task_id).await?
+                && let Some(reason) = second.unfinished_work()
+            {
+                return Ok(SecondRefresh::WorkNotFinished { reason });
+            }
             on_heap(|| self.offer_second(forge, task_id)).await?;
         }
-        Ok(shown.is_some())
+        Ok(SecondRefresh::of(shown.as_ref()))
     }
 
     async fn check_second_commit(
