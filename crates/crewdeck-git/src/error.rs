@@ -212,6 +212,10 @@ pub enum Error {
     )]
     TaskBranchDiverged { branch: String },
     #[error(
+        "the branch `{branch}` on origin has commits that crewdeck did not push, so nothing was pushed; crewdeck makes that branch itself for the second target, so move those commits somewhere else and delete the branch on origin, then try again"
+    )]
+    SecondBranchChanged { branch: String },
+    #[error(
         "the work was built on newer commits of `{base}` than this computer has; pull `{base}` here first, then try again"
     )]
     BaseBehindMovedTask { base: String },
