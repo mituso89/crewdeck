@@ -1,6 +1,6 @@
 use crewdeck_types::{
-    Card, CardId, CardPurpose, CardShape, ProjectId, SecondTarget, TaskEvent, TaskEventKind,
-    TaskId, TaskPullRequestState,
+    Card, CardId, CardPurpose, CardShape, ProjectId, SecondTarget, TESTER_PROBLEM_OPTION,
+    TaskEvent, TaskEventKind, TaskId, TaskPullRequestState,
 };
 use rusqlite::{Transaction, params};
 use uuid::Uuid;
@@ -87,14 +87,15 @@ fn save_opened(
     Ok(())
 }
 
-fn is_expired(card: &Card) -> bool {
-    matches!(
-        card.shape,
+fn still_counts(card: &Card) -> bool {
+    match &card.shape {
         CardShape::Decision {
-            expired_at_ms: Some(_),
+            answer,
+            expired_at_ms,
             ..
-        }
-    )
+        } => expired_at_ms.is_none() && answer.as_deref() != Some(TESTER_PROBLEM_OPTION),
+        CardShape::Note => true,
+    }
 }
 
 impl Writer {
@@ -269,7 +270,7 @@ impl Writer {
                 };
                 if let Some(card_id) = merged.tester_card_id
                     && let Some(card) = queries::card(tx, card_id)?
-                    && !is_expired(&card)
+                    && still_counts(&card)
                 {
                     return Ok(card);
                 }

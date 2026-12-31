@@ -18,11 +18,13 @@ struct Fixture {
 
 fn tester_shape() -> CardShape {
     CardShape::Decision {
-        options: vec![DecisionOption {
-            id: "tester-confirmed".to_owned(),
-            label: "Tester confirmed".to_owned(),
-            recommended: false,
-        }],
+        options: ["tester-confirmed", "tester-problem"]
+            .map(|id| DecisionOption {
+                id: id.to_owned(),
+                label: id.to_owned(),
+                recommended: false,
+            })
+            .to_vec(),
         answer: None,
         expired_at_ms: None,
     }
@@ -204,9 +206,20 @@ async fn one_tester_card_is_shown_for_merged_work() {
         .unwrap();
     let again = fixture.tester_card("u2").await.unwrap();
     assert_ne!(again.id, card.id);
+    writer
+        .answer_decision(again.id, "tester-problem", None)
+        .await
+        .unwrap();
+    let newest = fixture.tester_card("u2").await.unwrap();
+    assert_ne!(newest.id, again.id);
     let reader = fixture.store.reader().unwrap();
     let requests = reader.task_pull_requests(fixture.task).unwrap();
-    assert_eq!(requests[0].tester_card_id, Some(again.id));
+    assert_eq!(requests[0].tester_card_id, Some(newest.id));
+    writer
+        .answer_decision(newest.id, "tester-confirmed", None)
+        .await
+        .unwrap();
+    assert_eq!(fixture.tester_card("u2").await.unwrap().id, newest.id);
 }
 
 #[tokio::test]

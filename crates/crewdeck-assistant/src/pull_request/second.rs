@@ -280,6 +280,7 @@ where
         &self,
         forge: &Forge,
         task_id: TaskId,
+        may_ask_again: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         self.follow_second(forge, task_id).await?;
         let Some(second) = self.second(task_id).await? else {
@@ -301,7 +302,7 @@ where
         let opens_anyway = matches!(work, SecondWork::NothingToAdd(_))
             && second.choice_without_test() == Some(OPEN_FOR_TESTER_OPTION);
         let commit = match work {
-            SecondWork::NothingNew => return self.nothing_new(&second).await,
+            SecondWork::NothingNew => return self.nothing_new(&second, may_ask_again).await,
             SecondWork::NothingToAdd(commit) if !second.goes_on_with(&commit) => {
                 return self.ask_untested(&second, &commit, None).await.map(Some);
             }
@@ -364,6 +365,7 @@ where
     async fn nothing_new(
         &self,
         second: &Second,
+        may_ask_again: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         self.withdraw_untested_cards(&second.state).await?;
         let open = second
@@ -381,7 +383,7 @@ where
             )));
         }
         let delivered = second.delivered().ok_or_else(ended_just_now)?;
-        self.with_tester(second, delivered).await
+        self.with_tester(second, delivered, may_ask_again).await
     }
 
     async fn withdraw_older_cards(&self, second: &Second) -> Result<(), AssistantToolError> {
@@ -519,7 +521,7 @@ where
     ) -> Result<PreparePullRequest, AssistantToolError> {
         if let Some(second) = self.second(task_id).await?
             && let Some(delivered) = second.delivered()
-            && let Some(step) = self.with_tester(&second, delivered).await?
+            && let Some(step) = self.with_tester(&second, delivered, false).await?
         {
             return Ok(step);
         }
@@ -530,20 +532,29 @@ where
         &self,
         second: &Second,
         delivered: &TaskPullRequest,
+        may_ask_again: bool,
     ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
         let shown = tester_card(delivered, &second.state.cards);
-        match shown.and_then(decision_answer) {
+        let answer = shown.and_then(decision_answer);
+        match answer {
             Some(TESTER_CONFIRMED_OPTION) => return Ok(None),
-            Some(_) => {
+            Some(_) if !may_ask_again => {
                 return Err(AssistantToolError::Refused(format!(
                     "the tester found a problem in the work that is merged into `{}`, and the task has no newer change yet. {TESTER_PROBLEM_GUIDANCE}",
                     second.target(),
                 )));
             }
-            None => {}
+            _ => {}
         }
-        let posted = open_tester_card(delivered, &second.state.cards).is_none();
-        let card = self.post_tester_card(&second.state, delivered).await?;
+        let open = open_tester_card(delivered, &second.state.cards).cloned();
+        let posted = open.is_none();
+        let card = match open {
+            Some(card) => card,
+            None => {
+                self.post_tester_card(&second.state, delivered, answer.is_some())
+                    .await?
+            }
+        };
         Ok(Some(PreparePullRequest::WithTester {
             task: self.local().ensure_waiting(second.state.task.id).await?,
             card: Box::new(card),
@@ -556,6 +567,7 @@ where
         &self,
         state: &LocalState,
         delivered: &TaskPullRequest,
+        had_problem: bool,
     ) -> Result<Card, AssistantToolError> {
         let url = delivered.url.clone().unwrap_or_default();
         self.store
@@ -569,6 +581,7 @@ where
                     &delivered.target,
                     &url,
                     &delivered.head,
+                    had_problem,
                 ),
                 tester_card_shape(),
             )
@@ -620,7 +633,7 @@ where
                 .await?;
             if never_asked {
                 self.withdraw_untested_cards(&state).await?;
-                self.post_tester_card(&state, delivered).await?;
+                self.post_tester_card(&state, delivered, false).await?;
             }
         }
         Ok(())
@@ -816,7 +829,7 @@ where
                 .open_request()
                 .is_some_and(|request| request.task_head != second.inspection.head);
             if !again {
-                on_heap(|| self.offer_second(forge, task_id)).await?;
+                on_heap(|| self.offer_second(forge, task_id, false)).await?;
             } else if in_conflict || has_newer_work {
                 let looked = on_heap(|| self.check_newest_work(&second)).await?;
                 refresh_card(&on_second, task_id).await?;
@@ -969,9 +982,17 @@ where
         let card = self.card(card_id).await?;
         let task_id = card.task_id;
         let requests = self.requests(task_id).await?;
+        let has_problem = decision_answer(&card) == Some(TESTER_PROBLEM_OPTION);
+        let replaced = || {
+            requests
+                .iter()
+                .rev()
+                .find(|request| has_problem && request.tester_card_id.is_some())
+        };
         let Some(tested) = requests
             .iter()
             .find(|request| request.tester_card_id == Some(card_id))
+            .or_else(replaced)
         else {
             return self.answer_untested_card(&card).await;
         };
@@ -1133,10 +1154,23 @@ fn untested_card_body(
     )
 }
 
-fn tester_card_body(request: &str, target: &str, url: &str, head: &str) -> String {
+fn tester_card_body(
+    request: &str,
+    target: &str,
+    url: &str,
+    head: &str,
+    had_problem: bool,
+) -> String {
     let target = escape_html(target);
+    let state = if had_problem {
+        format!(
+            "The tester reported a problem in this work, which was merged into <code>{target}</code>. No code changed since then."
+        )
+    } else {
+        format!("This work is merged into <code>{target}</code>, so the tester can try it there.")
+    };
     format!(
-        "<p>This work is merged into <code>{target}</code>, so the tester can try it there.</p>{}<p class=\"faint\">commit <code>{}</code></p><p><strong>Tester confirmed</strong> shows the card that merges the first {request}. Nothing is merged before you press Merge there.</p><p><strong>Tester found a problem</strong> sends your note to the crewmate, so write what the tester saw. When it is fixed, crewdeck opens a new {request} into <code>{target}</code>.</p>",
+        "<p>{state}</p>{}<p class=\"faint\">commit <code>{}</code></p><p><strong>Tester confirmed</strong> shows the card that merges the first {request}. Nothing is merged before you press Merge there.</p><p><strong>Tester found a problem</strong> sends your note to the crewmate, so write what the tester saw. When it is fixed, crewdeck opens a new {request} into <code>{target}</code>.</p>",
         address_html(url),
         escape_html(head),
     )

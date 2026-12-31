@@ -355,6 +355,168 @@ async fn a_problem_goes_to_the_crewmate_and_the_fix_gets_a_new_pull_request() {
     running.stop().await;
 }
 
+async fn hears_about_the_problem(running: &Running, note: &str) {
+    let told = || {
+        running.prompts().iter().any(|prompt| {
+            prompt.contains("The tester found a problem in this task's work")
+                && prompt.contains(note)
+        })
+    };
+    wait_until(told, "the assistant to hear about the problem").await;
+}
+
+async fn report_a_problem(running: &Running, note: &str) -> Card {
+    let tester = running.card(WITH_TESTER).await;
+    answer_with_note(&running.fixture, &tester, TESTER_PROBLEM_OPTION, Some(note)).await;
+    hears_about_the_problem(running, note).await;
+    tester
+}
+
+#[tokio::test]
+async fn a_wrong_report_asks_the_tester_again_without_a_code_change() {
+    let later = [
+        immediate_turn(),
+        settle_turn(),
+        settle_turn(),
+        immediate_turn(),
+        settle_turn(),
+    ];
+    let (mut fixture, gh) = fixture_with(1, &later, &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let running = Running::start((fixture, gh)).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    let reported = report_a_problem(&running, "no greeting on the start page").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(running.open().is_empty(), "{:?}", running.open());
+
+    running.fixture.post_user("the report was wrong").await;
+    let again = running.card(WITH_TESTER).await;
+    assert_ne!(again.id, reported.id);
+    assert_eq!(option_ids(&again), option_ids(&reported));
+    for part in [
+        "The tester reported a problem",
+        "No code changed",
+        SECOND_URL,
+    ] {
+        assert!(again.body_html.contains(part), "{}", again.body_html);
+    }
+
+    let shown = || {
+        let results = running.settle_results();
+        let with_card = |result: &&String| result.contains("testerCard");
+        results.iter().filter(with_card).count()
+    };
+    wait_until(|| shown() == 1, "the card in the result").await;
+    running.fixture.post_user("offer it again").await;
+    wait_until(|| shown() == 2, "the same card in the result").await;
+    let open = running.open().into_iter().map(|card| card.id);
+    assert_eq!(open.collect::<Vec<_>>(), [again.id]);
+
+    report_a_problem(&running, "now the greeting is too small").await;
+    assert!(running.open().is_empty(), "{:?}", running.open());
+    running.fixture.post_user("that is by design").await;
+    let last = running.card(WITH_TESTER).await;
+    answer(&running.fixture, &last, TESTER_CONFIRMED_OPTION).await;
+    let first = running.card(INTO_FIRST).await;
+    assert!(option_ids(&first).contains(&"merge"), "{}", first.body_html);
+    assert_eq!(running.gh.commands("create"), 2);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_new_commit_takes_the_second_question_to_the_tester_away() {
+    let later = [immediate_turn(), settle_turn(), settle_turn()];
+    let running = Running::start(fixture_with(1, &later, &[]).await).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    report_a_problem(&running, "no greeting").await;
+    running.fixture.post_user("the report was wrong").await;
+    running.card(WITH_TESTER).await;
+
+    commit_in(&running.worktree(), "hello again\n");
+    running.fixture.post_user("there is a fix after all").await;
+    let card = running.card(INTO_SECOND).await;
+    assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_problem_reported_during_a_settle_still_reaches_the_assistant() {
+    let dir = tempfile::tempdir().expect("folder");
+    let reported = dir.path().join("reported");
+    let mut late_settle = settle_turn();
+    let steps = late_settle["steps"].as_array_mut().expect("steps");
+    steps.insert(0, json!({"type":"waitForFile","path":reported}));
+    let (fixture, gh) = fixture_with(1, &[late_settle], &[]).await;
+    let running = Running::start((fixture, gh)).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    running.fixture.post_user("is it ready?").await;
+    let asked = || running.prompts().join("\n").contains("is it ready?");
+    wait_until(asked, "the turn to start").await;
+
+    let note = Some("no greeting");
+    answer_with_note(&running.fixture, &tester, TESTER_PROBLEM_OPTION, note).await;
+    std::fs::write(&reported, "").expect("signal");
+    hears_about_the_problem(&running, "no greeting").await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_clock_never_asks_the_tester_again_after_a_problem() {
+    const OTHER: &str = "test/other";
+    let later = [immediate_turn(), settle_turn()];
+    let (mut fixture, gh) = fixture_with(1, &later, &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let repo = fixture.dir.path().join("repo");
+    run_git(&repo, &["push", "-q", "origin", "main:test/other"]);
+    let running = Running::start((fixture, gh)).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    report_a_problem(&running, "no greeting").await;
+
+    let writer = running.fixture.store.writer();
+    let test_in = async |branch: &str| {
+        writer
+            .set_second_target(SecondTarget {
+                project_id: running.fixture.project.id,
+                branch: branch.to_owned(),
+                first_draft: true,
+                first_label: None,
+                first_assignee: None,
+            })
+            .await
+            .expect("second target")
+    };
+    test_in(OTHER).await;
+    running
+        .fixture
+        .post_user("test it in the other place")
+        .await;
+    running
+        .card("Merge \"Add hello.txt\" into test/other?")
+        .await;
+    test_in(SECOND).await;
+    running.set_pr(2, "mergeable", json!("CONFLICTING"));
+    let in_conflict = || {
+        let open = running.open();
+        open.iter().any(|card| card.body_html.contains("onflict"))
+    };
+    wait_until(in_conflict, "the clock to see the conflict").await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+
+    let titles = running.open().into_iter().map(|card| card.title);
+    let titles = titles.collect::<Vec<_>>();
+    assert!(
+        !titles.iter().any(|title| title == WITH_TESTER),
+        "{titles:?}"
+    );
+    running.stop().await;
+}
+
 struct Steps {
     branch: String,
     target: String,

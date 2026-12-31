@@ -258,7 +258,7 @@ where
         }
         .map_err(|error| not_opened(&error))?;
         if second.is_some()
-            && let Some(step) = on_heap(|| self.offer_second(&forge, task_id)).await?
+            && let Some(step) = on_heap(|| self.offer_second(&forge, task_id, true)).await?
         {
             return Ok(step);
         }

@@ -517,18 +517,25 @@ async fn the_first_one_waits_until_the_tester_confirmed_the_work() {
         .record_pull_request_merged(task.id, SECOND_URL, head.as_str())
         .await
         .unwrap();
-    let card = writer
-        .emit_tester_card(
-            task.id,
-            SECOND_URL.to_owned(),
-            "With the tester".to_owned(),
-            "body".to_owned(),
-            question([TESTER_CONFIRMED_OPTION, "tester-problem"]),
-        )
-        .await
-        .unwrap();
+    let ask = async || {
+        writer
+            .emit_tester_card(
+                task.id,
+                SECOND_URL.to_owned(),
+                "With the tester".to_owned(),
+                "body".to_owned(),
+                question([TESTER_CONFIRMED_OPTION, "tester-problem"]),
+            )
+            .await
+            .unwrap()
+    };
+    let card = ask().await;
     assert!(problem().await.unwrap().contains(not_confirmed));
-    fixture.answer(card.id, TESTER_CONFIRMED_OPTION).await;
+    fixture.answer(card.id, "tester-problem").await;
+    assert!(problem().await.unwrap().contains(not_confirmed));
+    let newest = ask().await;
+    assert!(problem().await.unwrap().contains(not_confirmed));
+    fixture.answer(newest.id, TESTER_CONFIRMED_OPTION).await;
     assert_eq!(problem().await, None);
 }
 
