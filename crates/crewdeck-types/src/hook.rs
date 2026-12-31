@@ -4,6 +4,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::service_key::send_optional_secret;
 use crate::{CardPurpose, HookId, HookMessageId, KeyLink, ProjectId, SecretText, UnknownVariant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -238,7 +239,7 @@ pub struct HookRun {
     pub ended_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AddHook {
     pub name: String,
@@ -246,6 +247,7 @@ pub struct AddHook {
     pub kind: HookKind,
     #[serde(default)]
     pub events: Vec<HookEvent>,
+    #[serde(serialize_with = "send_optional_secret")]
     pub address: Option<SecretText>,
     pub command: Option<Vec<String>>,
 }

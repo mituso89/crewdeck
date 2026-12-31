@@ -8,15 +8,16 @@ use crewdeck_types::{
     AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AddedHook, AgentModel,
     AgentModelOption, AgentSession, AgentStatusView, AllowAndRemember, AnswerCard,
     AttachmentContent, Card, CardSharing, ClipboardPicture, CodeHostView, CommandError,
-    Conversation, CreateSchedule, Direction, DroppedFiles, FileDrag, HookMessage, InboxMessage,
-    KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MoveResult,
-    MoveTask, MoveView, MovedTasks, NotificationsChanged, OpenMovedTask, PictureSupport, Project,
-    ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey,
-    SaveCodeHost, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
-    SetFinishMode, SetHookEnabled, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel,
-    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards,
-    SetWorkerLocation, SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged,
-    SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
+    Conversation, CoreRequest, CreateSchedule, Direction, DroppedFiles, FileDrag, HookMessage,
+    InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles,
+    MergeReview, MoveResult, MoveTask, MoveView, MovedTasks, NotificationsChanged, OpenMovedTask,
+    PictureSupport, Project, ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject,
+    ReplaceServiceKey, SaveCodeHost, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent,
+    SetCheckMinutes, SetFinishMode, SetHookEnabled, SetKeyBindings, SetProjectAgent,
+    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
+    SetSchedulePaused, SetShareCards, SetWorkerLocation, SettingsView, ShareCard, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, Task, TaskEvent, TaskRecord,
+    TaskStartedAgain, Timer, UpdateDirection, UpdateView,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -162,6 +163,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<AddHook>();
     generator.subschema_for::<AddedHook>();
     generator.subschema_for::<SetHookEnabled>();
+    generator.subschema_for::<CoreRequest>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

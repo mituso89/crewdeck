@@ -3,6 +3,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::service_key::send_secret;
 use crate::task::UnknownVariant;
 use crate::{CodeHostId, KeyLink, SecretText};
 
@@ -74,10 +75,11 @@ pub enum CodeHostToken {
     Missing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveCodeHost {
     pub kind: CodeHostKind,
     pub address: String,
+    #[serde(serialize_with = "send_secret")]
     pub token: SecretText,
 }

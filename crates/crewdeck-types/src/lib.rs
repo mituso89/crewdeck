@@ -16,6 +16,7 @@ mod moving;
 mod program_env;
 mod project;
 mod remembered;
+mod request;
 mod review;
 mod schedule;
 mod secret_names;
@@ -56,8 +57,8 @@ pub use hook::{
     HookMessage, HookPullRequest, HookResult, HookRun, HookTask, HookWaitingCard, SetHookEnabled,
 };
 pub use ids::{
-    AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, DirectionId, HookId, HookMessageId,
-    InboxMessageId, ProjectId, ScheduleId, ServiceKeyId, TaskId, TimerId,
+    AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, DeviceId, DirectionId, HookId,
+    HookMessageId, InboxMessageId, ProjectId, RequestId, ScheduleId, ServiceKeyId, TaskId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -76,6 +77,7 @@ pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
     command_path_parts,
 };
+pub use request::{CoreCommand, CoreRequest};
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels,
     builder_model_identity, builder_models, builder_session, built_with_model, can_run_limited,
