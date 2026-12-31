@@ -40,11 +40,13 @@ impl OtherSide {
         script(
             &ssh,
             &format!(
-                "[ \"$3\" = -G ] && echo 'hostname 203.0.113.7' && exit\necho \"$@\" > '{}/args'\nfor last; do :; done\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
+                "[ \"$3\" = -G ] && exec sh '{}/resolve'\necho \"$@\" > '{}/args'\nfor last; do :; done\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
+                dir.path().display(),
                 dir.path().display(),
                 home.display()
             ),
         );
+        script(&dir.path().join("resolve"), "echo 'hostname 203.0.113.7'");
         let setup = SshSetup {
             program: ssh,
             user_config: None,
@@ -60,9 +62,17 @@ impl OtherSide {
 
     fn with_cli(text: &str) -> Self {
         let side = Self::new();
-        let cli = "home/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli";
-        script(&side.dir.path().join(cli), text);
+        side.set_cli(text);
         side
+    }
+
+    fn set_cli(&self, text: &str) {
+        let cli = "home/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli";
+        script(&self.dir.path().join(cli), text);
+    }
+
+    fn set_resolve(&self, text: &str) {
+        script(&self.dir.path().join("resolve"), text);
     }
 
     async fn add(&self) -> AddedComputer {
@@ -74,7 +84,7 @@ impl OtherSide {
 
     async fn problem(&self) -> ComputerProblem {
         match self.add().await {
-            AddedComputer::NotAdded { problem } => problem,
+            AddedComputer::NotAdded { problem, .. } => problem,
             AddedComputer::Added { computers } => panic!("added {computers:?}"),
         }
     }
@@ -100,6 +110,99 @@ fn answers(result: &str) -> String {
     format!(
         "read -r line; id=${{line#*:}}; id=${{id%%,*}}; echo \"$line\" >> \"$HOME/asked\"; echo '{{\"id\":'$id',\"result\":{result}}}'"
     )
+}
+
+fn turned_off() -> String {
+    let refused = r#"{"kind":"refused","reason":"turnedOff","message":""}"#;
+    format!("{HELLO}\n{}\ncat > /dev/null", answers(refused))
+}
+
+fn problems() -> [(String, &'static str); 5] {
+    let ssh_ends = |says: &str| format!("echo '{says}' >&2; exit 255");
+    [
+        (turned_off(), "does not let other computers in"),
+        (
+            ssh_ends("Permission denied (publickey)."),
+            "refused the sign-in",
+        ),
+        (
+            ssh_ends("Host key verification failed."),
+            "does not know the host key",
+        ),
+        (
+            ssh_ends("REMOTE HOST IDENTIFICATION HAS CHANGED!"),
+            "is not the one",
+        ),
+        (ssh_ends("Connection timed out"), "cannot be reached"),
+    ]
+}
+
+#[tokio::test]
+async fn a_computer_that_is_not_added_still_warns_about_a_public_address() {
+    for (cli, says) in problems() {
+        let side = OtherSide::with_cli(&cli);
+        for (resolved, expected) in [("203.0.113.7", Some("203.0.113.7")), ("192.168.1.20", None)] {
+            side.set_resolve(&format!("echo 'hostname {resolved}'"));
+            let AddedComputer::NotAdded {
+                problem,
+                public_host,
+            } = side.add().await
+            else {
+                panic!("added");
+            };
+            assert!(problem.message.contains(says), "{problem:?}");
+            assert_eq!(public_host.as_deref(), expected, "{says}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_saved_computer_that_does_not_connect_still_warns_about_a_public_address() {
+    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+    side.add().await;
+    for (cli, says) in problems() {
+        side.set_cli(&cli);
+        for (resolved, expected) in [("203.0.113.7", Some("203.0.113.7")), ("192.168.1.20", None)] {
+            side.computers.stop().await;
+            side.set_resolve(&format!("echo 'hostname {resolved}'"));
+            side.computers.start().await.unwrap();
+            let view = side
+                .until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+                .await;
+            let ComputerConnection::NotConnected {
+                problem,
+                public_host,
+                ..
+            } = view.connection
+            else {
+                panic!("connected");
+            };
+            assert!(problem.message.contains(says), "{problem:?}");
+            assert_eq!(public_host.as_deref(), expected, "{says}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_look_at_the_address_that_fails_or_hangs_changes_nothing_else() {
+    for resolve in ["exit 1", "exec sleep 60"] {
+        let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+        side.set_resolve(resolve);
+        let added = tokio::time::timeout(Duration::from_secs(30), side.add());
+        let AddedComputer::Added { computers } = added.await.unwrap() else {
+            panic!("not added");
+        };
+        assert!(
+            matches!(
+                computers[0].connection,
+                ComputerConnection::Connected {
+                    public_host: None,
+                    ..
+                }
+            ),
+            "{computers:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -155,12 +258,14 @@ async fn a_request_from_the_other_side_is_never_carried_out_and_ends_the_connect
     let ComputerConnection::NotConnected {
         problem,
         trying_again,
+        public_host,
     } = view.connection
     else {
         panic!("still connected");
     };
     assert!(problem.message.contains("did not ask for"), "{problem:?}");
     assert!(trying_again);
+    assert_eq!(public_host.as_deref(), Some("203.0.113.7"));
     let replies = fs::read_to_string(side.dir.path().join("home/replies")).unwrap_or_default();
     assert_eq!(replies, "");
 }
@@ -181,13 +286,12 @@ async fn a_side_that_never_stops_talking_is_given_up() {
     assert!(problem.message.contains("did not ask for"), "{problem:?}");
     let side = OtherSide::with_cli("tr '\\0' x < /dev/zero");
     let problem = side.problem().await;
-    assert!(!problem.message.is_empty());
+    assert!(problem.message.contains("was lost"), "{problem:?}");
 }
 
 #[tokio::test]
 async fn a_side_that_lets_no_computer_in_is_not_added() {
-    let refused = r#"{"kind":"refused","reason":"turnedOff","message":""}"#;
-    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(refused)));
+    let side = OtherSide::with_cli(&turned_off());
     let problem = side.problem().await;
     assert!(
         problem.message.contains("does not let other computers in"),

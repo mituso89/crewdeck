@@ -195,6 +195,12 @@
             },
             "problem": {
               "$ref": "#/$defs/ComputerProblem"
+            },
+            "publicHost": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -830,6 +836,12 @@
             },
             "tryingAgain": {
               "type": "boolean"
+            },
+            "publicHost": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

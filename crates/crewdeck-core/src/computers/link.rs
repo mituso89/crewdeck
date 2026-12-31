@@ -6,7 +6,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::task::JoinHandle;
 
-use super::network::public_host;
 use super::problem::LinkProblem;
 use super::ssh::{SshSetup, says_not_found};
 use super::wire::{LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRequest, LinkResult};
@@ -24,7 +23,6 @@ pub(super) struct Link {
     output: BufReader<ChildStdout>,
     errors: JoinHandle<KeptOutput>,
     last_id: u64,
-    pub public_host: Option<String>,
 }
 
 impl Link {
@@ -43,14 +41,10 @@ impl Link {
             output: BufReader::new(output),
             errors: tokio::spawn(read_kept(errors, ERRORS_MAX_BYTES)),
             last_id: 0,
-            public_host: None,
         };
-        let (greeted, public_host) = tokio::join!(
-            tokio::time::timeout(OPEN_WAIT, link.greeting()),
-            public_host(&ssh, address),
-        );
-        greeted.unwrap_or_else(|_| Err(LinkProblem::too_slow(address)))?;
-        link.public_host = public_host;
+        tokio::time::timeout(OPEN_WAIT, link.greeting())
+            .await
+            .unwrap_or_else(|_| Err(LinkProblem::too_slow(address)))?;
         Ok(link)
     }
 

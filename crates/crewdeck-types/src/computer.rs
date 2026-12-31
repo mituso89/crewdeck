@@ -34,6 +34,7 @@ pub enum ComputerConnection {
     NotConnected {
         problem: ComputerProblem,
         trying_again: bool,
+        public_host: Option<String>,
     },
 }
 
@@ -80,6 +81,11 @@ pub struct AddComputer {
     rename_all_fields = "camelCase"
 )]
 pub enum AddedComputer {
-    Added { computers: Vec<ComputerView> },
-    NotAdded { problem: ComputerProblem },
+    Added {
+        computers: Vec<ComputerView>,
+    },
+    NotAdded {
+        problem: ComputerProblem,
+        public_host: Option<String>,
+    },
 }

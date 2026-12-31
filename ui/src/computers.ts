@@ -26,7 +26,7 @@ export function diskText(bytes: number): string {
   if (gigabytes >= 10) {
     return `${Math.floor(gigabytes)} GB`;
   }
-  return gigabytes >= 1 ? `${gigabytes.toFixed(1)} GB` : `${Math.floor(bytes / 1e6)} MB`;
+  return gigabytes >= 1 ? `${(Math.floor(bytes / 1e8) / 10).toFixed(1)} GB` : `${Math.floor(bytes / 1e6)} MB`;
 }
 
 export function computerSentence({ connection, name, address }: ComputerView): string {

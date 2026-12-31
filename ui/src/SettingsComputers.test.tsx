@@ -126,10 +126,32 @@ describe("Settings > Computers", () => {
   });
 
   it("warns about an address that looks public", async () => {
-    await render([computer("c1", "build", connected), computer("c2", "rented", { ...connected, publicHost: "203.0.113.7" })]);
+    const notConnected: ComputerConnection = { kind: "notConnected", problem: refused, tryingAgain: false };
+    await render([
+      computer("c1", "build", connected),
+      computer("c2", "rented", { ...connected, publicHost: "203.0.113.7" }),
+      computer("c3", "home", notConnected),
+      computer("c4", "hosted", { ...notConnected, publicHost: "198.51.100.4" }),
+    ]);
     const rows = [...container.querySelectorAll(".settings-row")].map((row) => row.textContent ?? "");
     expect(rows[0]).not.toContain("looks public");
     expect(rows[1]).toContain("The address 203.0.113.7 looks public.");
+    expect(rows[2]).not.toContain("looks public");
+    expect(rows[3]).toContain("The address 198.51.100.4 looks public.");
+  });
+
+  it("warns about a public address next to the problem when a computer is not added", async () => {
+    added = { kind: "notAdded", problem: refused, publicHost: "203.0.113.7" };
+    await render([]);
+    await click("mac-mini");
+    await submit();
+    const alert = () => container.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(alert()).toContain(refused.message);
+    expect(alert()).toContain("The address 203.0.113.7 looks public.");
+    added = { kind: "notAdded", problem: refused, publicHost: null };
+    await submit();
+    expect(alert()).toContain(refused.message);
+    expect(alert()).not.toContain("looks public");
   });
 
   it("adds a computer from a name of the SSH settings", async () => {
@@ -197,7 +219,8 @@ describe("Settings > Computers", () => {
 
 describe("the words about a computer", () => {
   it("round the free disk space down", () => {
-    expect([999_999, 640_000_000, 1_250_000_000, 11_999_000_000].map(diskText)).toEqual(["0 MB", "640 MB", "1.3 GB", "11 GB"]);
+    const sizes = [999_999, 640_000_000, 1_250_000_000, 9_960_000_000, 11_999_000_000];
+    expect(sizes.map(diskText)).toEqual(["0 MB", "640 MB", "1.2 GB", "9.9 GB", "11 GB"]);
   });
 
   it("suggest only names that fit what is typed", () => {

@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 
-import type { ComputerProblem, ComputerView } from "@contract";
+import type { ComputerView } from "@contract";
 
 import {
   addComputerCopy,
@@ -14,7 +14,7 @@ import {
 } from "./computers";
 import { SettingsRow } from "./SettingsControls";
 import { useBusyAction } from "./useBusyAction";
-import type { ComputerActions } from "./useComputers";
+import type { ComputerActions, NotAdded } from "./useComputers";
 
 function CommandToRun({ command }: { command: string }) {
   return (
@@ -92,11 +92,11 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
         <div className="computer-agents">{agentsText(connection.about)}</div>
       )}
       {!removing && missing && <div className="agent-warning">{missing}</div>}
-      {!removing && connection.kind === "connected" && connection.publicHost && (
-        <div className="agent-warning">{publicHostText(connection.publicHost)}</div>
-      )}
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
+      )}
+      {!removing && connection.kind !== "connecting" && connection.publicHost && (
+        <div className="agent-warning">{publicHostText(connection.publicHost)}</div>
       )}
     </SettingsRow>
   );
@@ -104,21 +104,21 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
 
 export function AddComputerRow({ actions }: { actions: ComputerActions }) {
   const [address, setAddress] = useState("");
-  const [problem, setProblem] = useState<ComputerProblem | null>(null);
+  const [notAdded, setNotAdded] = useState<NotAdded | null>(null);
   const { busy, error, setError, run } = useBusyAction();
   const names = matchingNames(actions.names, address);
   const change = (next: string) => {
     setAddress(next);
-    setProblem(null);
+    setNotAdded(null);
     setError(null);
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    setProblem(null);
+    setNotAdded(null);
     run(
       async () => {
         const found = await actions.add(address);
-        setProblem(found);
+        setNotAdded(found);
         if (!found) {
           setAddress("");
         }
@@ -155,10 +155,11 @@ export function AddComputerRow({ actions }: { actions: ComputerActions }) {
           </div>
         )}
         {error && <div className="settings-error">{error}</div>}
-        {problem && (
+        {notAdded && (
           <div role="alert">
-            <div className="settings-error">{problem.message}</div>
-            {problem.command && <CommandToRun command={problem.command} />}
+            <div className="settings-error">{notAdded.problem.message}</div>
+            {notAdded.problem.command && <CommandToRun command={notAdded.problem.command} />}
+            {notAdded.publicHost && <div className="agent-warning">{publicHostText(notAdded.publicHost)}</div>}
           </div>
         )}
       </form>

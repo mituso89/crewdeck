@@ -220,7 +220,7 @@ async fn add(computers: &Computers, address: &str) -> AddedComputer {
 
 async fn problem(computers: &Computers, address: &str) -> ComputerProblem {
     match add(computers, address).await {
-        AddedComputer::NotAdded { problem } => problem,
+        AddedComputer::NotAdded { problem, .. } => problem,
         AddedComputer::Added { computers } => panic!("added {computers:?}"),
     }
 }
@@ -328,7 +328,7 @@ async fn a_lost_connection_opens_again_by_itself() {
     })
     .await;
     assert!(
-        matches!(lost, ComputerConnection::NotConnected { trying_again: true, ref problem } if problem.message.contains("was lost")),
+        matches!(lost, ComputerConnection::NotConnected { trying_again: true, ref problem, .. } if problem.message.contains("was lost")),
         "{lost:?}"
     );
     about(&computers).await;

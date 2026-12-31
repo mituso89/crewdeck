@@ -3,20 +3,20 @@ use std::time::Duration;
 
 use tokio::net::lookup_host;
 
-use super::ssh::Ssh;
+use super::ssh::SshSetup;
 
 const LOOK_WAIT: Duration = Duration::from_secs(5);
 const SSH_PORT: u16 = 22;
 
-pub(super) async fn public_host(ssh: &Ssh, address: &str) -> Option<String> {
-    tokio::time::timeout(LOOK_WAIT, resolved_public(ssh, address))
+pub(super) async fn public_host(setup: &SshSetup, address: &str) -> Option<String> {
+    tokio::time::timeout(LOOK_WAIT, resolved_public(setup, address))
         .await
         .ok()
         .flatten()
 }
 
-async fn resolved_public(ssh: &Ssh, address: &str) -> Option<String> {
-    let settings = ssh.resolved(address).await?;
+async fn resolved_public(setup: &SshSetup, address: &str) -> Option<String> {
+    let settings = setup.ready().await.ok()?.resolved(address).await?;
     let host = host_name(&settings)?;
     looks_public(host).await.then(|| host.to_owned())
 }
@@ -109,14 +109,13 @@ mod tests {
             system_config: None,
             folder: dir.path().join("computers"),
         };
-        let ssh = setup.ready().await.unwrap();
         for (address, public) in [
             ("open", Some("203.0.113.7")),
             ("behind", None),
             ("home", None),
             ("me@203.0.113.9", Some("203.0.113.9")),
         ] {
-            let found = super::public_host(&ssh, address).await;
+            let found = super::public_host(&setup, address).await;
             assert_eq!(found.as_deref(), public, "{address}");
         }
     }

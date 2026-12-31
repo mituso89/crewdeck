@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ComputerProblem, ComputerView } from "@contract";
+import type { AddedComputer, ComputerView } from "@contract";
 
 import { addComputer, checkComputer, computers, computerSuggestions, errorText, onComputersChanged, removeComputer } from "./ipc";
+
+export type NotAdded = Extract<AddedComputer, { kind: "notAdded" }>;
 
 export interface ComputerActions {
   list: ComputerView[] | null;
   names: string[];
   error: string | null;
-  add: (address: string) => Promise<ComputerProblem | null>;
+  add: (address: string) => Promise<NotAdded | null>;
   check: (computerId: string) => Promise<void>;
   remove: (computerId: string) => Promise<void>;
 }
@@ -69,7 +71,7 @@ export function useComputers(): ComputerActions {
     async (address: string) => {
       const added = await addComputer({ address });
       if (added.kind === "notAdded") {
-        return added.problem;
+        return added;
       }
       await show(computers());
       loadNames();

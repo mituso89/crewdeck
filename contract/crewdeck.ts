@@ -43,7 +43,7 @@ export interface AddServiceKey {
 
 export type AddedComputer =
   | { kind: "added"; computers: ComputerView[] }
-  | { kind: "notAdded"; problem: ComputerProblem };
+  | { kind: "notAdded"; problem: ComputerProblem; publicHost?: string | null };
 
 export interface AddedHook {
   hookId: HookId;
@@ -183,7 +183,7 @@ export interface ComputerAgent {
 export type ComputerConnection =
   | { kind: "connecting" }
   | { kind: "connected"; about: AboutComputer; publicHost?: string | null }
-  | { kind: "notConnected"; problem: ComputerProblem; tryingAgain: boolean };
+  | { kind: "notConnected"; problem: ComputerProblem; tryingAgain: boolean; publicHost?: string | null };
 
 export type ComputerId = string;
 

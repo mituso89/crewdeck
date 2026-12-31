@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 pub use about::answer_link;
 use link::Link;
 use names::ssh_names;
+use network::public_host;
 use problem::{LinkProblem, plain};
 use saved::SavedComputers;
 pub use ssh::SshSetup;
@@ -75,7 +76,7 @@ impl Computers {
     pub async fn start(&self) -> Result<(), CommandError> {
         let _changing = self.changing.lock().await;
         for computer in self.saved.list().await? {
-            self.keep(computer, ComputerConnection::Connecting, None);
+            self.keep(computer, ComputerConnection::Connecting, None, None);
         }
         Ok(())
     }
@@ -113,11 +114,16 @@ impl Computers {
         let address =
             computer_address(&input.address).map_err(|message| CommandError { message })?;
         self.refuse_listed(&address)?;
-        let (link, about) = match self.first_answer(&address).await {
+        let (first, public_host) = tokio::join!(
+            self.first_answer(&address),
+            public_host(&self.setup, &address),
+        );
+        let (link, about) = match first {
             Ok(first) => first,
             Err(problem) => {
                 return Ok(AddedComputer::NotAdded {
                     problem: problem.shown(&address),
+                    public_host,
                 });
             }
         };
@@ -126,9 +132,9 @@ impl Computers {
         let computer = self.saved.add(&address).await?;
         let connected = ComputerConnection::Connected {
             about,
-            public_host: link.public_host.clone(),
+            public_host: public_host.clone(),
         };
-        self.keep(computer, connected, Some(link));
+        self.keep(computer, connected, Some(link), public_host);
         Ok(AddedComputer::Added {
             computers: self.list(),
         })
@@ -191,7 +197,13 @@ impl Computers {
         }
     }
 
-    fn keep(&self, computer: Computer, connection: ComputerConnection, link: Option<Link>) {
+    fn keep(
+        &self,
+        computer: Computer,
+        connection: ComputerConnection,
+        link: Option<Link>,
+        public_host: Option<String>,
+    ) {
         let connection = Arc::new(Mutex::new(connection));
         let wake = Arc::new(Notify::new());
         let keeper = Keeper {
@@ -200,6 +212,7 @@ impl Computers {
             connection: Arc::clone(&connection),
             wake: Arc::clone(&wake),
             changed: self.changed.clone(),
+            public_host,
         };
         let kept = Kept {
             computer,
@@ -226,16 +239,24 @@ struct Keeper {
     connection: Arc<Mutex<ComputerConnection>>,
     wake: Arc<Notify>,
     changed: watch::Sender<u64>,
+    public_host: Option<String>,
 }
 
 impl Keeper {
-    async fn keep_connected(self, mut link: Option<Link>) {
+    async fn keep_connected(mut self, mut link: Option<Link>) {
         let mut retry = FIRST_RETRY;
         let mut told = link.as_ref().map(|_| Instant::now());
         loop {
             let opened = match link.take() {
                 Some(link) => Ok(link),
-                None => Link::open(&self.setup, &self.address).await,
+                None => {
+                    let (opened, public_host) = tokio::join!(
+                        Link::open(&self.setup, &self.address),
+                        public_host(&self.setup, &self.address),
+                    );
+                    self.public_host = public_host;
+                    opened
+                }
             };
             let problem = match opened {
                 Ok(link) => {
@@ -269,7 +290,7 @@ impl Keeper {
                     told = Some(Instant::now());
                     self.show(ComputerConnection::Connected {
                         about: shown_about(about),
-                        public_host: link.public_host.clone(),
+                        public_host: self.public_host.clone(),
                     });
                 }
                 Ok(LinkResult::Pong) => {}
@@ -291,6 +312,7 @@ impl Keeper {
         self.show(ComputerConnection::NotConnected {
             problem: problem.shown(&self.address),
             trying_again: problem.trying_again_helps(),
+            public_host: self.public_host.clone(),
         });
     }
 
