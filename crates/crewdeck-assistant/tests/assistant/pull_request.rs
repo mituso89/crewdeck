@@ -203,6 +203,11 @@ async fn start_in_cloud(poll: Duration) -> Started {
     ]))
     .await;
     fixture.pull_request_poll = poll;
+    work_in_cloud(&fixture).await;
+    started(fixture, gh).await
+}
+
+pub(crate) async fn work_in_cloud(fixture: &Fixture) {
     fixture
         .store
         .writer()
@@ -221,17 +226,11 @@ async fn start_in_cloud(poll: Duration) -> Started {
     );
     let mut crew_script = base_script(
         "crew-session",
-        &json!([
-            cloud_work_turn(&fixture),
-            immediate_turn(),
-            immediate_turn()
-        ]),
+        &json!([cloud_work_turn(fixture), immediate_turn(), immediate_turn()]),
     );
     crew_script["configOptions"] = cloud_options();
     crew_script["configOptions"][0]["options"] = json!([{"value":"acme/demo","name":"acme/demo"}]);
     fixture.replace_crew_script(&crew_script);
-
-    started(fixture, gh).await
 }
 
 pub(crate) fn note(fixture: &Fixture, task_id: TaskId, title: &str) -> Option<Card> {

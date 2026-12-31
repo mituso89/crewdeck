@@ -53,6 +53,7 @@ pub(super) enum SecondRefresh {
     Shown,
     ReadyToSettle,
     HeldBack { reason: String },
+    Conflict { reason: String, guidance: String },
 }
 
 impl SecondRefresh {
@@ -148,6 +149,19 @@ impl Second {
                 .any(|request| request.branch == own_branch),
             message,
         }
+    }
+
+    fn conflict_guidance(&self, fix: &SecondFix) -> String {
+        conflict_guidance(
+            self.target(),
+            &self.dir,
+            fix,
+            works_in_cloud(
+                &self.state.project,
+                &self.state.sessions,
+                &self.state.events,
+            ),
+        )
     }
 
     fn change(&self, commit: &SecondCommit) -> CommitIntoTarget {
@@ -297,16 +311,7 @@ where
             }
             SecondWork::Conflict(fix) => {
                 self.withdraw_older_cards(&second).await?;
-                return Err(AssistantToolError::Refused(conflict_guidance(
-                    second.target(),
-                    &second.dir,
-                    &fix,
-                    works_in_cloud(
-                        &second.state.project,
-                        &second.state.sessions,
-                        &second.state.events,
-                    ),
-                )));
+                return Err(AssistantToolError::Refused(second.conflict_guidance(&fix)));
             }
         };
         if let Some(step) = on_heap(|| self.not_ready_for_second(&second, &commit)).await? {
@@ -699,6 +704,10 @@ where
                         self.post_note(task_id, "Not updated yet", &reason).await?;
                         Ok(PullRequestAnswer::SecondRefused { reason })
                     }
+                    Ok(SecondRefresh::Conflict { reason, guidance }) => {
+                        self.post_note(task_id, "Not updated yet", &reason).await?;
+                        Ok(PullRequestAnswer::SecondConflict { guidance })
+                    }
                     Ok(refreshed) => Ok(PullRequestAnswer::CheckedAgain {
                         ready_to_push: matches!(refreshed, SecondRefresh::ReadyToSettle),
                     }),
@@ -830,7 +839,8 @@ where
         let commit = match work {
             SecondWork::NothingNew => return Ok(SecondRefresh::ReadyToSettle),
             SecondWork::Conflict(fix) => {
-                return Ok(SecondRefresh::HeldBack {
+                return Ok(SecondRefresh::Conflict {
+                    guidance: second.conflict_guidance(&fix),
                     reason: format!(
                         "The task's work at commit {} conflicts with {} in {}. The conflict must be solved by hand before the checks can run.",
                         short(&second.inspection.head),

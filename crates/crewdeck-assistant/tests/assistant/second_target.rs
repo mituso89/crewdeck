@@ -17,6 +17,7 @@ use crate::finish::{
     answer, answer_with_note, cards, create_spawn_turn, crew_commit_turn, events, quick_fixture,
     ref_exists, run_git, settle_turn, task, wait_until,
 };
+use crate::pull_request::work_in_cloud;
 use crate::review::{claude_review_script, reviewer_turn};
 use crate::support::{
     FakeGh, Fixture, git_output, immediate_turn, mcp_results, read_log_lines, received_prompts,
@@ -1036,6 +1037,63 @@ async fn checking_again_names_the_conflict_that_holds_finished_work_back() {
             .any(|request| request.target == SECOND && request.head == solved)
     };
     wait_until(offered, "the solution in a second pull request").await;
+    running.stop().await;
+}
+
+async fn conflict_after_opening(running: &Running, file: &str) -> String {
+    let offered = running.card(INTO_SECOND).await;
+    let other = other_computer(&running.fixture);
+    commit_on(&other, SECOND, file, "integration\n");
+    running.set_pr(1, "mergeable", json!("CONFLICTING"));
+
+    let note = press_check_again(running, &offered).await;
+    for part in ["conflicts with", SECOND, file] {
+        assert!(note.body_html.contains(part), "{}", note.body_html);
+    }
+    assert!(!note.body_html.contains("git "), "{}", note.body_html);
+    let heard = || {
+        running
+            .prompts()
+            .into_iter()
+            .find(|prompt| prompt.contains("`git cherry-pick "))
+    };
+    wait_until(|| heard().is_some(), "the steps to solve the conflict").await;
+    let heard = heard().expect("prompt");
+    assert!(!heard.contains("new commits on its task branch"), "{heard}");
+    heard
+}
+
+#[tokio::test]
+async fn checking_again_gives_the_assistant_the_steps_for_a_conflict_that_came_later() {
+    let later = [immediate_turn(), immediate_turn(), settle_turn()];
+    let running = Running::start(fixture_with(1, &later, &[]).await).await;
+    let heard = conflict_after_opening(&running, "hello.txt").await;
+    assert!(heard.contains("steer_crewmate"), "{heard}");
+
+    let solved = solve(
+        &running.worktree(),
+        &Steps::read(&heard),
+        "integration\nhello\n",
+    );
+    running.fixture.post_user("the conflict is solved").await;
+    let offered = || {
+        running
+            .requests()
+            .iter()
+            .any(|request| request.target == SECOND && request.head == solved)
+    };
+    wait_until(offered, "the solution in a second pull request").await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn checking_again_gives_the_user_the_steps_when_the_crewmate_is_in_the_cloud() {
+    let (fixture, gh) = fixture_with(1, &[], &[]).await;
+    work_in_cloud(&fixture).await;
+    let running = Running::start((fixture, gh)).await;
+    let heard = conflict_after_opening(&running, "cloud.txt").await;
+    assert!(heard.contains("Give the user these steps"), "{heard}");
+    assert!(!heard.contains("steer_crewmate"), "{heard}");
     running.stop().await;
 }
 

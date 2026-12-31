@@ -670,6 +670,7 @@ where
                 Ok(
                     answer @ (PullRequestAnswer::Refused { .. }
                     | PullRequestAnswer::SecondRefused { .. }
+                    | PullRequestAnswer::SecondConflict { .. }
                     | PullRequestAnswer::TesterProblem { .. }
                     | PullRequestAnswer::OpenForTester { .. }
                     | PullRequestAnswer::Held { .. }

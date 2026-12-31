@@ -81,6 +81,7 @@ pub(crate) enum PullRequestAnswer {
     CheckedAgain { ready_to_push: bool },
     Refused { reason: String },
     SecondRefused { reason: String },
+    SecondConflict { guidance: String },
     WithTester { target: String },
     TesterConfirmed,
     TesterProblem { target: String },
@@ -308,7 +309,9 @@ where
             PullRequestAnswer::Held { reason } => Err(AssistantToolError::Refused(format!(
                 "{reason} {ENDED_GUIDANCE}"
             ))),
-            PullRequestAnswer::Refused { reason } | PullRequestAnswer::SecondRefused { reason } => {
+            PullRequestAnswer::Refused { reason }
+            | PullRequestAnswer::SecondRefused { reason }
+            | PullRequestAnswer::SecondConflict { guidance: reason } => {
                 Err(AssistantToolError::Refused(format!(
                     "the user already answered pull request card {card_id}, but crewdeck could not do it: {reason}"
                 )))

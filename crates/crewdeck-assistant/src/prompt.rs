@@ -1075,6 +1075,12 @@ fn pull_request_text(
                 task_context(context)
             );
         }
+        PullRequestAnswer::SecondConflict { guidance } => {
+            return format!(
+                "The user pressed {label} on the card of this task's second target, but the work cannot go there yet.\n{}\nCard: {title}\nReason: {guidance}",
+                task_context(context)
+            );
+        }
         PullRequestAnswer::Refused { reason } => {
             return format!(
                 "The user answered the pull request card on this task, but crewdeck could not finish it.\n{}\nCard: {title}\nChosen option: {label}\nReason: {reason}\nUse read_state to see the card that is open now. Do not press for another merge when the reason says the answer was lost. {PULL_REQUEST_GUIDANCE}",
