@@ -5,7 +5,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use crewdeck_store::{
-    BatchTask, LocalMergeCardDetails, NewAgentSession, NewMergeBatch, PullRequestCardDetails, Store,
+    BatchTask, LocalMergeCardDetails, NewAgentSession, NewMergeBatch, PullRequestCardDetails,
+    Store, Writer,
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardId, CardShape, CommitIntoTarget, DecisionOption,
@@ -137,8 +138,18 @@ impl Fixture {
         head: &str,
         ended: Option<PullRequestEnd>,
     ) -> CardId {
-        self.store
-            .writer()
+        self.pull_request_card_by(&self.store.writer(), base_head, head, ended)
+            .await
+    }
+
+    async fn pull_request_card_by(
+        &self,
+        writer: &Writer,
+        base_head: Option<&str>,
+        head: &str,
+        ended: Option<PullRequestEnd>,
+    ) -> CardId {
+        writer
             .emit_pull_request_merge_card(
                 self.task,
                 "Merge pull request 1?",
@@ -438,14 +449,20 @@ async fn a_pull_request_card_shows_the_change_and_findings_of_the_commit_it_woul
             vec![finding(None, "about newer work")],
         )
         .await;
+    let writer = inner.store.writer();
+    for writer in [writer.clone(), writer.on_second_target()] {
+        let card = inner
+            .pull_request_card_by(&writer, Some(&base), &head, None)
+            .await;
+        let review = crewdeck_core::merge_review(&inner.store, card)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((review.head.as_str(), review.reviewed), (&*head, true));
+        assert_eq!(review.findings, current);
+        assert_eq!(fixture.files(card).await.total, 1);
+    }
     let card = inner.pull_request_card(Some(&base), &head, None).await;
-
-    let review = crewdeck_core::merge_review(&inner.store, card)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((review.head.as_str(), review.reviewed), (&*head, true));
-    assert_eq!(review.findings, current);
     let files = fixture.files(card).await;
     assert_eq!((files.total, files.files[0].path.as_str()), (1, "kept.txt"));
     let input = MergeFileRequest {

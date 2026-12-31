@@ -61,7 +61,7 @@ struct MergeCard<'a> {
 }
 
 fn merge_card(event: &TaskEvent) -> Option<(CardId, MergeCard<'_>)> {
-    match &event.kind {
+    match event.kind.on_any_target() {
         TaskEventKind::PullRequestMergeCardPosted {
             card_id,
             url,
@@ -145,7 +145,7 @@ impl Story {
             return Vec::new();
         };
         let (before, rest) = self.events.split_at(index);
-        let happening = match &self.events[index].kind {
+        let happening = match self.events[index].kind.on_any_target() {
             TaskEventKind::SessionRecorded { session_id } if self.builders.contains(session_id) => {
                 let known = before.iter().any(|event| {
                     matches!(&event.kind, TaskEventKind::SessionRecorded { session_id: old } if old == session_id)
@@ -163,7 +163,7 @@ impl Story {
             }
             TaskEventKind::PullRequestOpened { url, .. } => {
                 let known = before.iter().any(|event| {
-                    matches!(&event.kind, TaskEventKind::PullRequestOpened { url: old, .. } if old == url)
+                    matches!(event.kind.on_any_target(), TaskEventKind::PullRequestOpened { url: old, .. } if old == url)
                 });
                 (!known).then_some(Happening::PullRequestOpened { url })
             }
@@ -217,7 +217,7 @@ fn is_new_need(shown: &MergeCard<'_>, before: &[TaskEvent]) -> bool {
         .rev()
         .filter_map(merge_card)
         .map(|(_, last)| last)
-        .find(|last| last.need.is_some())
+        .find(|last| last.need.is_some() && last.url == shown.url)
         .is_none_or(|last| last.need != shown.need || last.head != shown.head)
 }
 

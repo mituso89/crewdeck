@@ -63,31 +63,33 @@ fn offered_commits<'a>(
             pull_request: None,
         });
     }
-    events.iter().find_map(|event| match &event.kind {
-        TaskEventKind::LocalMergeCardPosted {
-            card_id: posted,
-            base_head,
-            head,
-            ..
-        } if *posted == card_id => Some(Offered {
-            base_head: base_head.as_deref(),
-            head,
-            pull_request: None,
-        }),
-        TaskEventKind::PullRequestMergeCardPosted {
-            card_id: posted,
-            base_head,
-            head,
-            url,
-            ended: None,
-            ..
-        } if *posted == card_id => Some(Offered {
-            base_head: base_head.as_deref(),
-            head,
-            pull_request: Some(url),
-        }),
-        _ => None,
-    })
+    events
+        .iter()
+        .find_map(|event| match event.kind.on_any_target() {
+            TaskEventKind::LocalMergeCardPosted {
+                card_id: posted,
+                base_head,
+                head,
+                ..
+            } if *posted == card_id => Some(Offered {
+                base_head: base_head.as_deref(),
+                head,
+                pull_request: None,
+            }),
+            TaskEventKind::PullRequestMergeCardPosted {
+                card_id: posted,
+                base_head,
+                head,
+                url,
+                ended: None,
+                ..
+            } if *posted == card_id => Some(Offered {
+                base_head: base_head.as_deref(),
+                head,
+                pull_request: Some(url),
+            }),
+            _ => None,
+        })
 }
 
 pub async fn merge_files(

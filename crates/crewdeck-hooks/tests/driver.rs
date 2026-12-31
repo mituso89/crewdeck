@@ -12,7 +12,7 @@ use crewdeck_forge::HostWords;
 use crewdeck_hooks::{SigningKey, signing_key_link};
 use crewdeck_store::{
     BatchTask, HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, NewMergeBatch,
-    PullRequestCardDetails,
+    PullRequestCardDetails, Writer,
 };
 use crewdeck_types::{
     CardShape, CheckCommand, CheckResult, CommitIntoTarget, DecisionOption, FinishMode, HookEvent,
@@ -56,9 +56,11 @@ fn merge_card(
 }
 
 async fn show_merge_card(fixture: &Fixture, details: PullRequestCardDetails) {
-    fixture
-        .store
-        .writer()
+    show_merge_card_by(&fixture.store.writer(), fixture, details).await;
+}
+
+async fn show_merge_card_by(writer: &Writer, fixture: &Fixture, details: PullRequestCardDetails) {
+    writer
         .emit_pull_request_merge_card(
             fixture.task.id,
             "Merge \"Add dark mode\"?",
@@ -848,5 +850,46 @@ async fn a_script_that_always_fails_runs_once_for_each_event_and_is_paused() {
     assert!(runs.iter().all(|run| run.tries == 1), "{runs:?}");
     let detail = runs[0].detail.as_deref().unwrap();
     assert!(detail.contains("exit code"), "{detail}");
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_pull_requests_of_a_task_with_a_second_target_are_told() {
+    const SECOND_URL: &str = "https://github.com/me/free-qr/pull/9";
+    let fixture = Fixture::new().await;
+    let mut service = Service::answering(&[]).await;
+    let events = [HookEvent::PullRequestOpened, HookEvent::CardWaiting];
+    fixture
+        .webhook(HookKind::Webhook, &events, &service.address)
+        .await;
+    let driver = fixture.driver();
+    let writer = fixture.store.writer();
+    let second = writer.clone().on_second_target();
+    for (writer, url) in [(&writer, URL), (&second, SECOND_URL), (&second, SECOND_URL)] {
+        writer
+            .record_pull_request_opened(fixture.task.id, url, "head-1", 8, "crewdeck/work")
+            .await
+            .unwrap();
+    }
+    let ready = merge_card("head-1", Some(PullRequestNeed::Merge), &[]);
+    let into_second = PullRequestCardDetails {
+        url: SECOND_URL.to_owned(),
+        ..ready.clone()
+    };
+    show_merge_card_by(&second, &fixture, into_second).await;
+    show_merge_card(&fixture, ready).await;
+
+    let mut told = Vec::new();
+    for _ in 0..4 {
+        let message = service.next().await.json();
+        told.push((message["type"].clone(), message["data"]["url"].clone()));
+    }
+    let expected = [
+        ("pull_request.opened", URL),
+        ("pull_request.opened", SECOND_URL),
+        ("card.waiting", SECOND_URL),
+        ("card.waiting", URL),
+    ];
+    assert_eq!(told, expected.map(|(kind, url)| (json!(kind), json!(url))));
     driver.shutdown().await;
 }
