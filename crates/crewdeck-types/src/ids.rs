@@ -67,3 +67,4 @@ id_type!(HookMessageId);
 id_type!(CheckId);
 id_type!(RequestId);
 id_type!(DeviceId);
+id_type!(ComputerId);
