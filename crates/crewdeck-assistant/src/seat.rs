@@ -11,7 +11,8 @@ use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, moved_here, saved_start,
+    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, first_target, moved_here,
+    saved_start,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -1214,6 +1215,7 @@ async fn gather_context(
         let mut card = None;
         let mut local_merge_refusal = None;
         let mut rebase_target = None;
+        let mut refused_on_second_target = false;
         let mut batch = None;
         let mut saved = None;
         let mut saved_from = None;
@@ -1278,9 +1280,21 @@ async fn gather_context(
                 {
                     in_cloud = works_in_cloud(&project, &sessions, &events);
                 }
+                let requests = reader.task_pull_requests(*task_id)?;
+                let first = first_target(&events, &requests);
+                let is_first = |base: &str| first.is_none_or(|first| first == base);
+                refused_on_second_target = events.iter().any(|event| {
+                    matches!(
+                        &event.kind,
+                        TaskEventKind::LocalMergeCardPosted { card_id: posted, base, .. }
+                            if posted == card_id && !is_first(base)
+                    )
+                });
                 if !in_cloud {
                     rebase_target = events.iter().rev().find_map(|event| match &event.kind {
-                        TaskEventKind::LocalMergeCardPosted { base, .. } => Some(base.clone()),
+                        TaskEventKind::LocalMergeCardPosted { base, .. } if is_first(base) => {
+                            Some(base.clone())
+                        }
                         _ => None,
                     });
                 }
@@ -1379,6 +1393,7 @@ async fn gather_context(
             card,
             local_merge_refusal,
             rebase_target,
+            refused_on_second_target,
             batch,
             local_merge_failure: None,
             local_merge_outcome: None,

@@ -5,7 +5,7 @@ use std::time::Duration;
 use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
-use crewdeck_git::Git;
+use crewdeck_git::{DiscardUncommitted, Git};
 use crewdeck_types::{
     AgentKind, CHECK_AGAIN_OPTION, Card, CardShape, CareLevel, FinishMode, OPEN_FOR_TESTER_OPTION,
     SecondTarget, TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION, Task, TaskEventKind,
@@ -582,7 +582,11 @@ async fn reviewed_fixture() -> (Fixture, FakeGh) {
 }
 
 async fn start_with_a_check_that_fails_on_the_second_target() -> Running {
-    let (fixture, gh) = fixture_with(4, &[], &[]).await;
+    let fixture = fixture_with(4, &[], &[]).await;
+    start_with_a_failing_check(fixture).await
+}
+
+async fn start_with_a_failing_check((fixture, gh): (Fixture, FakeGh)) -> Running {
     let other = other_computer(&fixture);
     let repo = fixture.dir.path().join("repo");
     commit_on(&other, SECOND, "notes.txt", "integration\n");
@@ -615,6 +619,58 @@ async fn a_check_that_fails_on_the_second_target_holds_it_back_until_it_passes_t
     assert_eq!(running.pr(1)["headRefName"], own_branch.as_str());
     answer(&running.fixture, &card, "merge").await;
     running.card(WITH_TESTER).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_discard_never_asks_for_a_rebase_onto_the_second_target() {
+    for in_cloud in [false, true] {
+        let (fixture, gh) = fixture_with(2, &[], &[]).await;
+        if in_cloud {
+            work_in_cloud(&fixture).await;
+        }
+        let running = start_with_a_failing_check((fixture, gh)).await;
+        let failed = running.card(FAILED).await;
+        let newer = commit_in(&running.worktree(), "hello again\n");
+
+        answer(&running.fixture, &failed, "discard").await;
+        let heard = || {
+            running
+                .prompts()
+                .into_iter()
+                .find(|prompt| prompt.contains("Chosen option: Discard"))
+        };
+        wait_until(|| heard().is_some(), "the refused discard").await;
+        let heard = heard().expect("prompt");
+        assert!(heard.contains(&newer), "{heard}");
+        assert!(!heard.contains("rebase its task branch"), "{heard}");
+        assert!(!heard.contains("rebaseNeeded"), "{heard}");
+        assert!(running.worktree().exists());
+        running.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_discard_finished_after_a_stop_keeps_the_first_target_for_a_new_start() {
+    let running = start_with_a_check_that_fails_on_the_second_target().await;
+    let failed = running.card(FAILED).await;
+    let worktree = running.worktree();
+    let head = git_output(&worktree, &["rev-parse", "HEAD"]);
+    let git = Git::new(running.repo(), running.worktrees());
+    git.discard_task(running.task.id, &head, DiscardUncommitted::Yes)
+        .await
+        .expect("the part before the stop");
+    assert!(!worktree.exists());
+
+    answer(&running.fixture, &failed, "discard").await;
+    running.wait_done().await;
+    let base = events(&running.fixture, running.task.id)
+        .into_iter()
+        .find_map(|event| match event.kind {
+            TaskEventKind::LocalDiscarded { base, .. } => Some(base),
+            _ => None,
+        });
+    assert_eq!(base.as_deref(), Some("main"));
     running.stop().await;
 }
 

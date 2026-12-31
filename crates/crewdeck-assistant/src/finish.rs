@@ -12,7 +12,7 @@ use crewdeck_store::{AssistantAction, LocalMergeCardDetails, LocalMergeDetails, 
 use crewdeck_types::{
     AgentSession, CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding,
     DecisionOption, LocalMergeAction, Project, ProjectId, SessionModels, Task, TaskEvent,
-    TaskEventKind, TaskId, TaskPullRequestState, TaskState, verified_review_at,
+    TaskEventKind, TaskId, TaskPullRequestState, TaskState, first_target, verified_review_at,
 };
 
 use crate::backend::{
@@ -771,8 +771,11 @@ where
             let mut overtaken = Vec::new();
             for task in unfinished_tasks(reader, landed.project_id)? {
                 let events = reader.events(task.id)?;
+                let requests = reader.task_pull_requests(task.id)?;
+                let first = first_target(&events, &requests);
                 let Some(record) = local_merge_cards(&events)
-                    .pop()
+                    .into_iter()
+                    .rfind(|record| first.is_none_or(|first| first == record.base))
                     .filter(|record| record.base == landed_base)
                 else {
                     continue;
@@ -904,7 +907,15 @@ where
             let kept_ref = report.kept.reference;
             let saved_head = report.saved_head;
             let mut details = local_merge_details(record);
-            if let Some(base) = report.base {
+            let task_id = state.task.id;
+            let requests = read_store(&self.store, move |reader| {
+                reader.task_pull_requests(task_id)
+            })
+            .await?;
+            if let Some(base) = report
+                .base
+                .or_else(|| first_target(&state.events, &requests).map(str::to_owned))
+            {
                 details.base = base;
             }
             self.store

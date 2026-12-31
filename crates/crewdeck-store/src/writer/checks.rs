@@ -1,7 +1,7 @@
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, CHECK_MINUTES_MAX, CHECKS_PER_PROJECT, CardId, CheckCommand, CheckId,
     CheckResult, CheckRun, CommitIntoTarget, InboxMessageBody, InboxRecipient, ProjectCheck,
-    ProjectId, RequiredChecks, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    ProjectId, RequiredChecks, Task, TaskEvent, TaskEventKind, TaskId, TaskState, first_target,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
@@ -114,11 +114,17 @@ impl Writer {
             }
             moving::refuse_while_moving(tx, task_id)?;
             if batches::batch_led_by(tx, task_id, &change.head)?.is_none() {
+                let requests = second_targets::of_task(tx, task_id)?;
+                let events = queries::events(tx, task_id)?;
+                let first = first_target(&events, &requests);
                 let second = second_targets::of_project(tx, change.project_id)?;
                 let is_second = |round: &CommitIntoTarget| {
-                    second
-                        .as_ref()
-                        .is_some_and(|second| second.branch == round.base)
+                    first != Some(round.base.as_str())
+                        && second
+                            .iter()
+                            .map(|second| &second.branch)
+                            .chain(requests.iter().map(|request| &request.target))
+                            .any(|target| *target == round.base)
                 };
                 stop_rounds(tx, &task, now, |round| {
                     let of_batch = batches::batch_led_by(tx, task_id, &round.head)?

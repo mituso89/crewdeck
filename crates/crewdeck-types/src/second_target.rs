@@ -120,6 +120,18 @@ pub fn untested_cards<'a>(
 }
 
 #[must_use]
+pub fn first_target<'a>(events: &[TaskEvent], requests: &'a [TaskPullRequest]) -> Option<&'a str> {
+    let first = events.iter().rev().find_map(|event| match &event.kind {
+        TaskEventKind::PullRequestOpened { url, .. } => Some(url),
+        _ => None,
+    })?;
+    requests
+        .iter()
+        .find(|request| request.url.as_ref() == Some(first))
+        .map(|request| request.target.as_str())
+}
+
+#[must_use]
 pub fn second_target_events(events: &[TaskEvent]) -> Vec<TaskEvent> {
     let opened = |event: &TaskEvent| match &event.kind {
         TaskEventKind::OnSecondTarget { step } => match step.as_ref() {

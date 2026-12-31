@@ -480,31 +480,43 @@ async fn a_new_cloud_worker_starts_on_the_rebase_crewdeck_asked_for() {
     assert!(refused.contains("did not ask for"), "{refused}");
     assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), before);
 
-    fixture
-        .store
-        .writer()
-        .emit_local_merge_card(
-            fixture.task.id,
-            "Merge?",
-            "<p>rebase needed</p>",
-            CardShape::Decision {
-                options: vec![DecisionOption {
-                    id: "discard".to_owned(),
-                    label: "Discard".to_owned(),
-                    recommended: false,
-                }],
-                answer: None,
-                expired_at_ms: None,
-            },
-            LocalMergeCardDetails {
-                branch: branch.clone(),
-                base: "main".to_owned(),
-                base_head: moved,
-                head: before.clone(),
-            },
-        )
+    let post_card = async |base: &str| {
+        fixture
+            .store
+            .writer()
+            .emit_local_merge_card(
+                fixture.task.id,
+                "Merge?",
+                "<p>rebase needed</p>",
+                CardShape::Decision {
+                    options: vec![DecisionOption {
+                        id: "discard".to_owned(),
+                        label: "Discard".to_owned(),
+                        recommended: false,
+                    }],
+                    answer: None,
+                    expired_at_ms: None,
+                },
+                LocalMergeCardDetails {
+                    branch: branch.clone(),
+                    base: base.to_owned(),
+                    base_head: moved.clone(),
+                    head: before.clone(),
+                },
+            )
+            .await
+            .expect("card");
+    };
+    post_card("test/integration").await;
+    let refused = supervisor
+        .spawn(fixture.spawn_request("go on"))
         .await
-        .expect("card that asks for the rebase");
+        .expect_err("a card for the second target asks for no rebase")
+        .to_string();
+    assert!(refused.contains("did not ask for"), "{refused}");
+    assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), before);
+
+    post_card("main").await;
     spawn_and_wait(&fixture, &supervisor, &mut events, "go on").await;
     assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), rebased);
     let kept = Git::kept_ref(fixture.task.id);

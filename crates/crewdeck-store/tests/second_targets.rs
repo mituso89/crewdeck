@@ -252,3 +252,70 @@ async fn checks_for_one_target_do_not_stop_the_checks_for_the_other() {
         ]
     );
 }
+
+#[tokio::test]
+async fn checks_of_two_open_pull_requests_stay_apart_after_the_setting_changed() {
+    for branch in [None, Some("staging"), Some("main")] {
+        let fixture = Fixture::new().await;
+        let writer = fixture.store.writer();
+        let project_id = fixture.setting.project_id;
+        writer
+            .set_second_target(fixture.setting.clone())
+            .await
+            .unwrap();
+        writer
+            .add_project_check(project_id, "npm test".parse().unwrap(), 30)
+            .await
+            .unwrap();
+        writer
+            .record_task_pull_request_opened(fixture.task, opened("main", "u1"))
+            .await
+            .unwrap();
+        writer
+            .clone()
+            .on_second_target()
+            .record_task_pull_request_opened(fixture.task, opened(SECOND, "u2"))
+            .await
+            .unwrap();
+        match branch {
+            None => writer.remove_second_target(project_id).await.unwrap(),
+            Some(branch) => {
+                let changed = SecondTarget {
+                    branch: branch.to_owned(),
+                    ..fixture.setting.clone()
+                };
+                writer.set_second_target(changed).await.unwrap();
+            }
+        }
+        let change = |base: &str, base_head: &str| CommitIntoTarget {
+            project_id,
+            base: base.to_owned(),
+            base_head: base_head.to_owned(),
+            head: "own".to_owned(),
+        };
+        let changes = [
+            change("main", "old"),
+            change(SECOND, "old"),
+            change("main", "new"),
+            change(SECOND, "new"),
+        ];
+        for change in &changes {
+            writer
+                .start_checks(fixture.task, change.clone(), false)
+                .await
+                .unwrap();
+        }
+        let reader = fixture.store.reader().unwrap();
+        let standings = changes.map(|change| reader.required_checks(&change).unwrap().standing());
+        assert_eq!(
+            standings,
+            [
+                CheckStanding::Missing,
+                CheckStanding::Missing,
+                CheckStanding::Waiting,
+                CheckStanding::Waiting
+            ],
+            "{branch:?}"
+        );
+    }
+}

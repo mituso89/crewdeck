@@ -123,6 +123,7 @@ pub(crate) struct RenderContext {
     pub(crate) card: Option<Card>,
     pub(crate) local_merge_refusal: Option<String>,
     pub(crate) rebase_target: Option<String>,
+    pub(crate) refused_on_second_target: bool,
     pub(crate) batch: Option<BatchContext>,
     pub(crate) local_merge_failure: Option<String>,
     pub(crate) local_merge_outcome: Option<LocalMergeOutcome>,
@@ -710,6 +711,10 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                         "The user answered the local merge card of this task alone, but crewdeck did not carry that answer out: {reason}.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nThe work is in the target branch, and nothing was discarded.\nIf the task is done, nothing more is needed for it. If it still waits, cleaning up after the landing failed: have uncommitted files in its worktree committed or removed, then call settle_task with outcome done for it.",
                         task_context(context)
                     ),
+                    (None, Some(reason), _) if context.refused_on_second_target => format!(
+                        "The user answered the card about the required checks for this task's second target, but crewdeck could not do it.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nReason: {reason}\nThe reason states what already happened to the worktree and branch; do not assume either is unchanged. If it says the worktree was already removed and the branch was left untouched, tell the user with post_card that the commits now on the task branch remain there. Otherwise, use read_state to confirm what remains.\nIf the task branch moved after the card was posted, call settle_task with outcome done again; crewdeck then looks at the new head. The task branch stays on its own target: never have the second target merged or rebased into it.\nIf something outside the task blocks it, tell the user with post_card.",
+                        task_context(context)
+                    ),
                     (None, Some(reason), _) => {
                         let target = context
                             .rebase_target
@@ -1191,6 +1196,7 @@ mod tests {
             card: None,
             local_merge_refusal: None,
             rebase_target: None,
+            refused_on_second_target: false,
             batch: None,
             local_merge_failure: None,
             local_merge_outcome: None,
