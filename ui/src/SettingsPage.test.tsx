@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AgentKind, AgentStatusView, AppSwitch, NotificationProblem, Project, SettingsView } from "@contract";
+import type { AgentKind, AgentStatusView, AppSwitch, CodeHostView, NotificationProblem, Project, SetTicketSettings, SettingsView } from "@contract";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
 
@@ -53,6 +53,7 @@ const claude: AgentStatusView = {
 let offered: AgentStatusView["models"];
 let view: SettingsView;
 let refuse: boolean;
+let codeHostList: CodeHostView[];
 let settleOnCheck: AgentKind | null;
 let settingsReply: Promise<void> | null;
 let sharingReply: Promise<void> | null;
@@ -97,6 +98,8 @@ async function backend(command: string, input?: ProjectInput & { cardId?: string
       await settingsReply;
       return read;
     }
+    case "codeHosts":
+      return codeHostList;
     case "addProject":
       view = { ...view, assistantAgent: settleOnCheck ?? view.assistantAgent };
       throw { message: "not a git repository" };
@@ -186,6 +189,21 @@ async function backend(command: string, input?: ProjectInput & { cardId?: string
     case "removeSecondTarget":
       view = { ...view, secondTargets: [] };
       return view;
+    case "setTicketSettings": {
+      if (refuse) {
+        throw { message: refusal };
+      }
+      const { projectId, address, sendComments } = input as unknown as SetTicketSettings;
+      const [host, organization, azureProject] = address.split("/");
+      view = {
+        ...view,
+        ticketSettings: [{ projectId, organization: `${host}/${organization}`, azureProject, sendComments }],
+      };
+      return view;
+    }
+    case "removeTicketSettings":
+      view = { ...view, ticketSettings: [] };
+      return view;
     default:
       throw new Error(`unexpected command ${command}`);
   }
@@ -217,6 +235,7 @@ beforeEach(async () => {
     rememberedCommands: [],
     projectChecks: [],
     secondTargets: [],
+    ticketSettings: [],
     sharedCards: [],
     crewModels: [
       { agent: "devin", model: "swe-2" },
@@ -230,6 +249,7 @@ beforeEach(async () => {
     insideWsl: false,
   };
   refuse = false;
+  codeHostList = [];
   settleOnCheck = null;
   settingsReply = null;
   sharingReply = null;
@@ -504,6 +524,49 @@ describe("project finish mode", () => {
     await press("Turn off the second target of harbor");
     expect(invokeMock).toHaveBeenLastCalledWith(...asked("removeSecondTarget", { projectId: "p1" }));
     expect(branch()?.value).toBe("");
+  });
+
+  it("offers tickets only with an Azure DevOps organization, saves them and switches comments", async () => {
+    const address = () => container.querySelector<HTMLInputElement>('input[aria-label="harbor Azure DevOps project"]');
+    const press = (name: string) =>
+      act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)?.click());
+    const type = (text: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(address(), text);
+        address()?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    const save = "Save the Azure DevOps project of harbor";
+    const byItself = "harbor sends ticket comments by itself";
+    expect(address()).toBeNull();
+
+    codeHostList = [
+      { id: "h1", kind: "azureDevOps", address: "dev.azure.com/example", token: { kind: "saved", updatedAtMs: 1 } },
+    ];
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await openProjects();
+    expect(address()?.placeholder).toBe("dev.azure.com/example/my-project");
+    expect(container.querySelector(`[aria-label="${byItself}"]`)).toBeNull();
+    await type("dev.azure.com/example/Shop");
+    refuse = true;
+    await press(save);
+    expect(container.querySelector(".project-tickets .settings-error")?.textContent).toBe(refusal);
+    expect(container.querySelectorAll(".settings-error")).toHaveLength(1);
+
+    refuse = false;
+    await press(save);
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      ...asked("setTicketSettings", { projectId: "p1", address: "dev.azure.com/example/Shop", sendComments: false }),
+    );
+    expect(container.textContent).toContain("Every comment, state change and new work item asks with a card");
+    await press(byItself);
+    expect(invokeMock).toHaveBeenLastCalledWith(
+      ...asked("setTicketSettings", { projectId: "p1", address: "dev.azure.com/example/Shop", sendComments: true }),
+    );
+    expect(container.textContent).toContain("A comment on the task's own ticket goes without a card.");
+    await press("Turn off the tickets of harbor");
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("removeTicketSettings", { projectId: "p1" }));
+    expect(address()?.value).toBe("");
   });
 
   it("shows why a second target is refused next to its branch, and other refusals at the end of the project", async () => {

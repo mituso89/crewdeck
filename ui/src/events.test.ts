@@ -33,6 +33,26 @@ describe("a card about work that no tester has", () => {
   });
 });
 
+describe("a write to a ticket", () => {
+  const ended = (change: Partial<Extract<TaskEvent["kind"], { type: "ticketWriteEnded" }>>) =>
+    event({ type: "ticketWriteEnded", write: "comment", ticket: 4312, result: "sent", note: "Fixed", ...change });
+
+  it("names the ticket when it was sent", () => {
+    expect(eventWords(event({ type: "ticketLinked", ticket: 4312 }))).toBe("Own ticket: 4312");
+    expect(eventWords(ended({}))).toBe("Commented on ticket 4312");
+    expect(eventWords(ended({ write: "state", note: "Resolved" }))).toBe("Changed ticket 4312 to Resolved");
+    expect(eventWords(ended({ write: "create", ticket: 4400, note: "Totals" }))).toBe("Created ticket 4400: Totals");
+    expect(eventDot(ended({}))).toBe("accent");
+  });
+
+  it("says why it was not sent", () => {
+    const refused = ended({ write: "create", ticket: null, result: "refused", note: "the card was not answered with yes" });
+    expect(eventWords(refused)).toBe("New work item not sent: the card was not answered with yes");
+    expect(eventDot(refused)).toBe("idle");
+    expect(eventDot(ended({ result: "failed" }))).toBe("hot");
+  });
+});
+
 describe("eventWords", () => {
   it("renders every kind", () => {
     expect(eventWords(event({ type: "created", title: "x" }))).toBe("Created");
