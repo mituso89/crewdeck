@@ -709,7 +709,7 @@ fn shell_directory_option(word: &str) -> bool {
     !options.is_empty() && options.chars().all(|ch| matches!(ch, 'P' | 'L'))
 }
 
-fn shell_command_words(words: &[String]) -> Vec<&str> {
+pub(crate) fn shell_command_words(words: &[String]) -> Vec<&str> {
     let mut command = Vec::new();
     let mut index = 0;
     while index < words.len() {
@@ -765,10 +765,13 @@ pub(crate) fn nested_shell_command(words: &[String]) -> Option<NestedShellComman
     if !shell_executable(command) {
         return None;
     }
-    shell_script_argument(arguments).map(|script| NestedShellCommand::Subprocess(script.to_owned()))
+    match shell_script(arguments) {
+        ShellScript::Argument(script) => Some(NestedShellCommand::Subprocess(script.to_owned())),
+        ShellScript::Input | ShellScript::Elsewhere => None,
+    }
 }
 
-pub(crate) fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
+fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
     let words = shell_command_words(words);
     let mut command_at = words.iter().position(|word| !shell_assignment(word))?;
     while matches!(
@@ -786,22 +789,25 @@ pub(crate) fn shell_executable(command: &str) -> bool {
     matches!(name, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
 }
 
-fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+pub(crate) enum ShellScript<'a> {
+    Argument(&'a str),
+    Input,
+    Elsewhere,
+}
+
+pub(crate) fn shell_script<T: AsRef<str>>(arguments: &[T]) -> ShellScript<'_> {
     let mut index = 0;
-    while index < arguments.len() {
-        let argument = arguments[index];
-        if argument == "--" {
-            return None;
-        }
-        if argument == "-c" {
-            return arguments.get(index + 1).copied();
-        }
-        let options = argument.strip_prefix('-')?;
-        if options.is_empty() {
-            return None;
+    let mut reads_input = false;
+    while let Some(options) = arguments
+        .get(index)
+        .and_then(|argument| argument.as_ref().strip_prefix('-'))
+    {
+        if matches!(options, "" | "-") {
+            index += 1;
+            break;
         }
         if options.starts_with('-') {
-            index += if matches!(argument, "--init-file" | "--rcfile") {
+            index += if matches!(options, "-init-file" | "-rcfile") {
                 2
             } else {
                 1
@@ -809,15 +815,24 @@ fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
             continue;
         }
         if options.contains('c') {
-            return arguments.get(index + 1).copied();
+            return arguments
+                .get(index + 1)
+                .map_or(ShellScript::Elsewhere, |script| {
+                    ShellScript::Argument(script.as_ref())
+                });
         }
+        reads_input |= options.contains('s');
         index += if options.ends_with('o') || options.ends_with('O') {
             2
         } else {
             1
         };
     }
-    None
+    if reads_input || index >= arguments.len() {
+        ShellScript::Input
+    } else {
+        ShellScript::Elsewhere
+    }
 }
 
 fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {

@@ -1,6 +1,6 @@
 use crate::read_scope::{
-    NESTED_SHELL_SCAN_MAX_DEPTH, NestedShellCommand, nested_shell_command, shell_assignment,
-    shell_executable, shell_invocation,
+    NESTED_SHELL_SCAN_MAX_DEPTH, NestedShellCommand, ShellScript, nested_shell_command,
+    shell_assignment, shell_command_words, shell_executable, shell_script,
 };
 
 struct Launcher {
@@ -30,6 +30,11 @@ const LAUNCHERS: &[Launcher] = &[
     launcher("elif", "", &[], 0),
     launcher("while", "", &[], 0),
     launcher("until", "", &[], 0),
+    launcher("then", "", &[], 0),
+    launcher("do", "", &[], 0),
+    launcher("else", "", &[], 0),
+    launcher("command", "", &[], 0),
+    launcher("builtin", "", &[], 0),
     launcher("time", "fo", &["format", "output"], 0),
     launcher("exec", "a", &[], 0),
     launcher("env", "uC", &["unset", "chdir"], 0),
@@ -288,26 +293,28 @@ fn expansion(text: &str, double: bool) -> Option<(usize, char)> {
 
 fn reads_commands(command: &str) -> bool {
     started_program(command).is_some_and(|started| {
-        shell_executable(&started[0])
-            && started[1..]
-                .iter()
-                .take_while(|word| *word != "-s")
-                .all(|word| word.starts_with('-'))
+        shell_executable(&started[0]) && matches!(shell_script(&started[1..]), ShellScript::Input)
     })
 }
 
 fn started_program(command: &str) -> Option<Vec<String>> {
     let words = shell_words::split(command)
         .unwrap_or_else(|_| command.split_whitespace().map(str::to_owned).collect());
-    let invocation = shell_invocation(&words)?;
-    let mut started = invocation.as_slice();
+    let command_words = shell_command_words(&words);
+    let mut started = command_words.as_slice();
     loop {
+        while started.first().is_some_and(|word| shell_assignment(word)) {
+            started = &started[1..];
+        }
         let name = program_name(started.first()?);
         let Some(launcher) = LAUNCHERS.iter().find(|launcher| launcher.name == name) else {
             return Some(started.iter().map(|word| (*word).to_owned()).collect());
         };
         started = &started[1..];
         while let Some(option) = started.first().filter(|word| word.starts_with('-')) {
+            if launcher.name == "command" && option.contains(['v', 'V']) {
+                return None;
+            }
             let has_value = value_is_next_word(
                 option,
                 launcher.letters_with_a_value,
@@ -319,9 +326,6 @@ fn started_program(command: &str) -> Option<Vec<String>> {
             }
         }
         started = started.get(launcher.operands..)?;
-        while started.first().is_some_and(|word| shell_assignment(word)) {
-            started = &started[1..];
-        }
     }
 }
 
@@ -427,6 +431,15 @@ mod tests {
             "echo \"$(cat <<'EOF'\nit's :)\nEOF\n)\"; ssh mac-mini uptime",
             "cat <<EOF\nload: \"$(ssh mac-mini uptime)\"\nEOF",
             "bash <<'EOF'\nssh mac-mini uptime\nEOF",
+            "bash -euo pipefail <<'EOF'\nssh mac-mini uptime\nEOF",
+            "bash -o pipefail <<EOF\nssh mac-mini uptime\nEOF",
+            "bash --rcfile setup.sh <<EOF\nssh mac-mini uptime\nEOF",
+            "for h in mac-mini dell; do LC_ALL=C ssh $h uptime; done",
+            "if true; then A=1 ssh mac-mini uptime; else A=1 ssh dell uptime; fi",
+            "time A=1 ssh mac-mini uptime",
+            "time -p ssh mac-mini uptime",
+            "command -p ssh mac-mini uptime",
+            "command ssh mac-mini uptime",
             "echo $((1<<2))\nssh mac-mini uptime",
         ] {
             assert_eq!(
@@ -457,6 +470,15 @@ mod tests {
             "ssh mac-mini \"echo \\`crewdeck-cli tasks\\`\"",
             "echo \"$(ssh mac-mini crewdeck-cli tasks)\"",
             "bash -s <<'EOF'\nssh mac-mini crewdeck-cli tasks\nEOF",
+            "bash -euo pipefail <<'EOF'\nssh mac-mini crewdeck-cli tasks\nEOF",
+            "bash -o pipefail <<EOF\nssh mac-mini crewdeck-cli tasks\nEOF",
+            "sudo bash -euo pipefail <<EOF\nssh mac-mini crewdeck-cli tasks\nEOF",
+            "bash -euo pipefail -s now <<EOF\nssh mac-mini crewdeck-cli tasks\nEOF",
+            "if true; then A=1 ssh mac-mini crewdeck-cli tasks; fi",
+            "if false; then true; else A=1 ssh mac-mini crewdeck-cli tasks; fi",
+            "time -p ssh mac-mini crewdeck-cli tasks",
+            "command -p ssh mac-mini crewdeck-cli tasks",
+            "ssh mac-mini 'for p in 1 2; do PORT=$p crewdeck-cli run; done'",
             "timeout 5 ssh mac-mini crewdeck-cli tasks",
             "bash -c 'ssh mac-mini crewdeck-cli tasks'",
             "ssh mac-mini uptime; ssh mac-mini crewdeck-cli tasks; ssh dell uptime",
@@ -484,6 +506,8 @@ mod tests {
             "ssh mac-mini sudo chown -R me /opt/crewdeck",
             "ssh mac-mini timeout 60 git -C work/crewdeck pull",
             "ssh mac-mini 'if command -v crewdeck-cli; then echo yes; fi'",
+            "ssh mac-mini command -v crewdeck-cli",
+            "ssh mac-mini command -V crewdeck-cli",
             "ssh mac-mini 'ls ${DIR:-/opt/crewdeck}'",
             "ssh mac-mini \"$(crewdeck-cli tasks)\"",
             "ssh mac-mini bash -s <<'EOF'\ncd work\ncrewdeck-cli tasks\nEOF",
@@ -527,6 +551,10 @@ mod tests {
             "cat > docs/x.md <<EOF\nssh mac-mini crewdeck-cli tasks\nEOF",
             "git commit -m \"$(cat <<'EOF'\ndon't :)\n\nssh mac-mini crewdeck-cli tasks\nEOF\n)\"",
             "make test # ssh mac-mini crewdeck-cli tasks",
+            "command -v ssh mac-mini",
+            "command -pV ssh mac-mini",
+            "bash -euo pipefail notes.sh <<EOF\nssh mac-mini crewdeck-cli tasks\nEOF",
+            "bash -c 'cat > notes.md' <<EOF\nssh mac-mini crewdeck-cli tasks\nEOF",
             "sudo apt-get install -y ssh rsync",
             "cat files | xargs grep ssh docs",
             "timeout 60 grep -rn ssh docs",
