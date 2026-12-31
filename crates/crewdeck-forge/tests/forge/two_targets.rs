@@ -293,16 +293,17 @@ async fn the_first_one_waits_until_the_tester_confirmed_the_work() {
     let fixture = Fixture::new();
     let (task, head, _) = fixture.opened_first().await;
     let writer = fixture.store.writer();
-    writer
-        .set_second_target(SecondTarget {
+    let test_in = async |branch: &str| {
+        let wanted = SecondTarget {
             project_id: task.project_id,
-            branch: SECOND.to_owned(),
+            branch: branch.to_owned(),
             first_draft: true,
             first_label: None,
             first_assignee: None,
-        })
-        .await
-        .unwrap();
+        };
+        writer.set_second_target(wanted).await.unwrap();
+    };
+    test_in(SECOND).await;
     fixture.forge.mark_first_pr_ready(task.id).await.unwrap();
     fixture
         .forge
@@ -315,6 +316,9 @@ async fn the_first_one_waits_until_the_tester_confirmed_the_work() {
     };
     let not_confirmed = "the tester has not confirmed this work in test/integration yet";
     assert!(problem().await.unwrap().contains(not_confirmed));
+    test_in("main").await;
+    assert_eq!(problem().await, None, "its own target has no tester");
+    test_in(SECOND).await;
 
     let second = writer.clone().on_second_target();
     second

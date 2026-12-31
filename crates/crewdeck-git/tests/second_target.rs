@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crewdeck_git::{
-    Error, Git, SecondCommit, SecondCommitMade, SecondFix, SecondTarget, SecondWork, TaskWorktree,
+    Delivered, Error, Git, SecondCommit, SecondCommitMade, SecondFix, SecondTarget, SecondWork,
+    TaskWorktree,
 };
 use crewdeck_types::TaskId;
 use tempfile::TempDir;
@@ -116,17 +117,55 @@ impl Fixture {
             &self.repo,
             &["push", "-q", "origin", &format!("{commit}:refs/heads/sent")],
         );
+        self.on_second(&[
+            &["merge", "-q", "--squash", "origin/sent"],
+            &["commit", "-q", "-m", "squashed"],
+        ]);
+    }
+
+    fn drop_last_from_second(&self) {
+        git(&self.others, &["fetch", "-q"]);
+        let before = format!("origin/{SECOND}~1:refs/heads/{SECOND}");
+        git(&self.others, &["push", "-q", "--force", "origin", &before]);
+    }
+
+    fn merge_into_second(&self, commit: &str) {
+        git(
+            &self.repo,
+            &["push", "-q", "origin", &format!("{commit}:refs/heads/sent")],
+        );
+        self.on_second(&[&["merge", "-q", "--no-ff", "-m", "merged", "origin/sent"]]);
+    }
+
+    fn on_second(&self, commands: &[&[&str]]) {
         git(&self.others, &["fetch", "-q"]);
         git(
             &self.others,
             &["switch", "-q", "--detach", &format!("origin/{SECOND}")],
         );
-        git(&self.others, &["merge", "-q", "--squash", "origin/sent"]);
-        git(&self.others, &["commit", "-q", "-m", "squashed"]);
+        for args in commands {
+            git(&self.others, args);
+        }
         git(
             &self.others,
             &["push", "-q", "origin", &format!("HEAD:refs/heads/{SECOND}")],
         );
+    }
+
+    fn take_dev_in(&self, worktree: &TaskWorktree, solved: &str) -> String {
+        let dir = &worktree.path;
+        git(dir, &["fetch", "-q", "origin", "dev"]);
+        let merged = Command::new("git")
+            .current_dir(dir)
+            .args(["merge", "-q", "-m", "take dev in", "FETCH_HEAD"])
+            .output()
+            .unwrap();
+        assert!(!merged.status.success());
+        commit(dir, "shared.txt", solved, "take dev in")
+    }
+
+    async fn is_new(&self, wanted: &SecondTarget<'_>) -> bool {
+        self.git.has_new_work_for_second(wanted).await.unwrap()
     }
 
     async fn task(&self, content: &str) -> (TaskWorktree, String) {
@@ -181,11 +220,19 @@ impl Fixture {
         git(dir, &["add", "shared.txt"]);
         git(
             dir,
-            &["-c", "core.editor=true", "cherry-pick", "--continue"],
+            &["-c", "core.editor=true", "commit", "-q", "--allow-empty"],
         );
         let solved = git(dir, &["rev-parse", "HEAD"]);
         git(dir, &["switch", "-q", &fix.task_branch]);
         solved
+    }
+}
+
+fn taken(commit: &str) -> Delivered<'_> {
+    Delivered {
+        task_head: commit,
+        commit,
+        tester_answered: true,
     }
 }
 
@@ -350,7 +397,7 @@ async fn newer_work_after_a_merge_keeps_what_it_takes_back() {
         "take two back",
     );
     let wanted = SecondTarget {
-        delivered: Some(&delivered),
+        delivered: Some(taken(&delivered)),
         ..wanted(&worktree, &head)
     };
 
@@ -373,7 +420,7 @@ async fn merging_the_first_target_in_is_not_new_work_for_the_second() {
     );
     let head = git(&worktree.path, &["rev-parse", "HEAD"]);
     let after_merge = SecondTarget {
-        delivered: Some(&delivered),
+        delivered: Some(taken(&delivered)),
         ..wanted(&worktree, &head)
     };
     assert_eq!(fixture.work(&after_merge).await, SecondWork::NothingNew);
@@ -398,6 +445,181 @@ async fn merging_the_first_target_in_is_not_new_work_for_the_second() {
     assert!(fixture.git.has_new_work_for_second(&more).await.unwrap());
     let ready = fixture.ready(&more).await;
     assert_eq!(fixture.text_at(&ready.head), with(&[("two", "TWO!")]));
+}
+
+#[tokio::test]
+async fn a_conflict_with_the_first_target_after_the_test_is_not_new_work() {
+    let fixture = Fixture::new();
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO"), ("six", "SIX")])).await;
+    fixture.squash_into_second(&delivered);
+    fixture.change_on("dev", "shared.txt", &with(&[("two", "two on dev")]));
+    let head = fixture.take_dev_in(&worktree, &with(&[("two", "TWO"), ("six", "SIX")]));
+    let tested = SecondTarget {
+        delivered: Some(taken(&delivered)),
+        ..wanted(&worktree, &head)
+    };
+    assert_eq!(fixture.work(&tested).await, SecondWork::NothingNew);
+    assert!(!fixture.is_new(&tested).await);
+
+    let head = commit(
+        &worktree.path,
+        "shared.txt",
+        &with(&[("two", "TWO")]),
+        "take six back",
+    );
+    let took_back = SecondTarget {
+        head: &head,
+        ..tested
+    };
+    assert!(fixture.is_new(&took_back).await);
+    fixture.conflict(&took_back).await;
+}
+
+#[tokio::test]
+async fn an_empty_solution_says_that_the_second_target_has_everything() {
+    let fixture = Fixture::new();
+    fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two in test")]));
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+    let first_round = wanted(&worktree, &delivered);
+    let fix = fixture.conflict(&first_round).await;
+    git(
+        &worktree.path,
+        &["branch", "--no-track", &fix.branch, &fix.target],
+    );
+    fixture.conflict(&first_round).await;
+    git(&worktree.path, &["branch", "-q", "-D", &fix.branch]);
+    let in_test = with(&[("two", "TWO in test")]);
+    let solved = fixture.solve(&worktree, &fix, &in_test);
+    fixture.squash_into_second(&solved);
+
+    fixture.change_on("dev", "shared.txt", &with(&[("two", "two on dev")]));
+    let head = fixture.take_dev_in(&worktree, &with(&[("two", "TWO")]));
+    let tested = SecondTarget {
+        delivered: Some(Delivered {
+            commit: &solved,
+            ..taken(&delivered)
+        }),
+        ..wanted(&worktree, &head)
+    };
+    let fix = fixture.conflict(&tested).await;
+    assert!(fixture.is_new(&tested).await);
+    fixture.solve(&worktree, &fix, &in_test);
+
+    assert_eq!(fixture.work(&tested).await, SecondWork::NothingNew);
+    assert!(!fixture.is_new(&tested).await);
+}
+
+#[tokio::test]
+async fn work_that_left_the_second_target_is_prepared_again_as_a_whole() {
+    for squashed in [true, false] {
+        for reverted in [true, false] {
+            let fixture = Fixture::new();
+            fixture.change_on(SECOND, "other.txt", "other\n");
+            let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+            if squashed {
+                fixture.squash_into_second(&delivered);
+            } else {
+                fixture.merge_into_second(&delivered);
+            }
+            let unanswered = SecondTarget {
+                delivered: Some(Delivered {
+                    tester_answered: false,
+                    ..taken(&delivered)
+                }),
+                ..wanted(&worktree, &delivered)
+            };
+            assert_eq!(fixture.work(&unanswered).await, SecondWork::NothingNew);
+            let whole = with(&[("two", "TWO"), ("eight", "EIGHT")]);
+            let head = commit(&worktree.path, "shared.txt", &whole, "fix it");
+            let wanted = SecondTarget {
+                delivered: Some(taken(&delivered)),
+                ..wanted(&worktree, &head)
+            };
+            let normal = fixture.ready(&wanted).await;
+
+            match (reverted, squashed) {
+                (true, true) => fixture.on_second(&[&["revert", "--no-edit", "HEAD"]]),
+                (true, false) => fixture.on_second(&[&["revert", "--no-edit", "-m", "1", "HEAD"]]),
+                (false, _) => fixture.drop_last_from_second(),
+            }
+            let again = fixture.ready(&wanted).await;
+
+            let case = format!("squashed: {squashed}, reverted: {reverted}");
+            assert_eq!(again.made, SecondCommitMade::OwnChange, "{case}");
+            assert_ne!(again.head, normal.head, "{case}");
+            assert_eq!(fixture.text_at(&again.head), whole, "{case}");
+            assert_eq!(
+                git(&fixture.repo, &["rev-parse", &format!("{}^", again.head)]),
+                again.target,
+                "{case}"
+            );
+            let same = fixture.ready(&unanswered).await;
+            assert_eq!(
+                fixture.text_at(&same.head),
+                with(&[("two", "TWO")]),
+                "{case}"
+            );
+            let answered = SecondTarget {
+                delivered: Some(taken(&delivered)),
+                ..unanswered
+            };
+            assert_eq!(fixture.work(&answered).await, SecondWork::NothingNew);
+            assert!(!fixture.is_new(&answered).await, "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_solution_that_left_the_second_target_is_asked_for_again() {
+    let fixture = Fixture::new();
+    fixture.change_on(SECOND, "shared.txt", &with(&[("two", "two in test")]));
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+    let fix = fixture.conflict(&wanted(&worktree, &delivered)).await;
+    let solved = fixture.solve(&worktree, &fix, &with(&[("two", "TWO in test")]));
+    fixture.squash_into_second(&solved);
+    let head = commit(&worktree.path, "more.txt", "more\n", "more");
+    let next = SecondTarget {
+        delivered: Some(Delivered {
+            commit: &solved,
+            ..taken(&delivered)
+        }),
+        ..wanted(&worktree, &head)
+    };
+    let ready = fixture.ready(&next).await;
+    assert_eq!(
+        fixture.text_at(&ready.head),
+        with(&[("two", "TWO in test")])
+    );
+
+    fixture.drop_last_from_second();
+
+    assert_eq!(fixture.conflict(&next).await.files, ["shared.txt"]);
+}
+
+#[tokio::test]
+async fn later_work_on_the_same_lines_does_not_bring_delivered_work_back() {
+    let fixture = Fixture::new();
+    let (worktree, delivered) = fixture.task(&with(&[("two", "TWO")])).await;
+    fixture.squash_into_second(&delivered);
+    let later = [("two", "TWO and later work")];
+    fixture.change_on(SECOND, "shared.txt", &with(&later));
+    let head = commit(
+        &worktree.path,
+        "shared.txt",
+        &with(&[("two", "TWO"), ("eight", "EIGHT")]),
+        "more",
+    );
+    let next = SecondTarget {
+        delivered: Some(taken(&delivered)),
+        ..wanted(&worktree, &head)
+    };
+
+    let ready = fixture.ready(&next).await;
+
+    assert_eq!(
+        fixture.text_at(&ready.head),
+        with(&[later[0], ("eight", "EIGHT")])
+    );
 }
 
 #[tokio::test]

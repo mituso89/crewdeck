@@ -8,6 +8,7 @@ const SHARED_PREFIX: &str = "crewdeck/second/";
 const PREPARED_PREFIX: &str = "refs/crewdeck/second/";
 const SOLVED_NAME: &str = "second-";
 const NOTHING_DELIVERED: &str = "new";
+const DELIVER_AGAIN: &str = "again-";
 const ID_CHARS: usize = 12;
 
 #[derive(Debug, Clone, Copy)]
@@ -16,9 +17,16 @@ pub struct SecondTarget<'a> {
     pub first: &'a str,
     pub second: &'a str,
     pub head: &'a str,
-    pub delivered: Option<&'a str>,
+    pub delivered: Option<Delivered<'a>>,
     pub on_own_branch: bool,
     pub message: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Delivered<'a> {
+    pub task_head: &'a str,
+    pub commit: &'a str,
+    pub tester_answered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +62,13 @@ pub struct SecondFix {
 struct OwnChange {
     start: String,
     unclear: Vec<String>,
+    after: String,
+}
+
+struct NewWork {
+    target: String,
+    own: OwnChange,
+    solved: Option<String>,
 }
 
 impl Git {
@@ -63,14 +78,16 @@ impl Git {
     }
 
     pub async fn has_new_work_for_second(&self, wanted: &SecondTarget<'_>) -> Result<bool> {
-        let first = self.target_from_origin(wanted.first).await?;
-        Ok(self.own_change(wanted, &first).await?.is_some())
+        Ok(self.new_work(wanted).await?.is_some())
     }
 
     pub async fn second_work(&self, wanted: &SecondTarget<'_>) -> Result<SecondWork> {
-        let first = self.target_from_origin(wanted.first).await?;
-        let target = self.target_from_origin(wanted.second).await?;
-        let Some(own) = self.own_change(wanted, &first).await? else {
+        let Some(NewWork {
+            target,
+            own,
+            solved,
+        }) = self.new_work(wanted).await?
+        else {
             return Ok(SecondWork::NothingNew);
         };
         let ready = |head: String, made| {
@@ -80,10 +97,10 @@ impl Git {
                 made,
             })
         };
-        if let Some(solved) = self.solved(wanted, &target).await? {
+        if let Some(solved) = solved {
             return Ok(ready(solved, SecondCommitMade::ByCrewmate));
         }
-        let prepared_ref = prepared_ref(wanted);
+        let prepared_ref = prepared_ref(wanted, &own.after);
         if let Some(prepared) = self.commit_of(&prepared_ref).await?
             && self.still_fits(wanted, &prepared, &target).await?
         {
@@ -103,7 +120,7 @@ impl Git {
         }
         if !own.unclear.is_empty() {
             return self
-                .fix(wanted, &target, &own.start, own.unclear)
+                .fix(wanted, &target, own)
                 .await
                 .map(SecondWork::Conflict);
         }
@@ -112,9 +129,9 @@ impl Git {
             .await?
         {
             Ok(tree) => tree,
-            Err(files) => {
+            Err(unclear) => {
                 return self
-                    .fix(wanted, &target, &own.start, files)
+                    .fix(wanted, &target, OwnChange { unclear, ..own })
                     .await
                     .map(SecondWork::Conflict);
             }
@@ -189,59 +206,134 @@ impl Git {
         Ok(())
     }
 
+    async fn new_work(&self, wanted: &SecondTarget<'_>) -> Result<Option<NewWork>> {
+        let first = self.target_from_origin(wanted.first).await?;
+        let target = self.target_from_origin(wanted.second).await?;
+        let Some(own) = self.own_change(wanted, &first, &target).await? else {
+            return Ok(None);
+        };
+        let solved = self.solved(wanted, &own.after, &target).await?;
+        if let Some(solved) = &solved
+            && self.already_has(&target, None, solved).await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(NewWork {
+            target,
+            own,
+            solved,
+        }))
+    }
+
     async fn own_change(
         &self,
         wanted: &SecondTarget<'_>,
         first: &str,
+        target: &str,
     ) -> Result<Option<OwnChange>> {
         let start = self.fork_of(first, wanted.head).await?;
-        let Some(delivered) = wanted.delivered else {
-            return Ok(Some(OwnChange {
-                start,
-                unclear: Vec::new(),
-            }));
-        };
-        let earlier_start = self.fork_of(first, delivered).await?;
-        let tree = match self
-            .merge_from(Some(&earlier_start), &start, delivered)
-            .await?
-        {
-            Ok(tree) => tree,
-            Err(unclear) => return Ok(Some(OwnChange { start, unclear })),
-        };
-        if tree == self.tree_id(wanted.head).await? {
-            return Ok(None);
-        }
-        let start = self
-            .own_commit(wanted, &tree, &start, &[&start, delivered])
-            .await?;
-        Ok(Some(OwnChange {
+        let whole = |start, after| OwnChange {
             start,
             unclear: Vec::new(),
+            after,
+        };
+        let Some(delivered) = wanted.delivered else {
+            return Ok(Some(whole(start, NOTHING_DELIVERED.to_owned())));
+        };
+        let earlier_start = self.fork_of(first, delivered.task_head).await?;
+        let is_gone = self.is_gone(target, &earlier_start, delivered).await?;
+        let merged = self
+            .merge_from(Some(&earlier_start), &start, delivered.task_head)
+            .await?;
+        let same = match &merged {
+            Ok(tree) => *tree == self.tree_id(wanted.head).await?,
+            Err(_) => {
+                self.already_has(target, Some(&start), wanted.head).await?
+                    && self
+                        .already_has(wanted.head, Some(&earlier_start), delivered.task_head)
+                        .await?
+            }
+        };
+        if same && (delivered.tester_answered || !is_gone) {
+            return Ok(None);
+        }
+        if is_gone {
+            let after = format!("{DELIVER_AGAIN}{}", short(delivered.commit));
+            return Ok(Some(whole(start, after)));
+        }
+        let after = short(delivered.task_head).to_owned();
+        Ok(Some(match merged {
+            Ok(tree) => {
+                let dated_by = [start.as_str(), delivered.task_head];
+                whole(
+                    self.own_commit(wanted, &tree, &start, &dated_by).await?,
+                    after,
+                )
+            }
+            Err(unclear) => OwnChange {
+                start,
+                unclear,
+                after,
+            },
         }))
+    }
+
+    async fn is_gone(
+        &self,
+        target: &str,
+        earlier_start: &str,
+        delivered: Delivered<'_>,
+    ) -> Result<bool> {
+        let again = match self
+            .merge_from(Some(earlier_start), target, delivered.task_head)
+            .await?
+        {
+            Ok(tree) => Ok(tree),
+            Err(_) => self.merge_from(None, target, delivered.commit).await?,
+        };
+        Ok(match again {
+            Ok(tree) => tree != self.tree_id(target).await?,
+            Err(_) => false,
+        })
+    }
+
+    async fn already_has(&self, ours: &str, start: Option<&str>, theirs: &str) -> Result<bool> {
+        Ok(match self.merge_from(start, ours, theirs).await? {
+            Ok(tree) => tree == self.tree_id(ours).await?,
+            Err(_) => false,
+        })
     }
 
     async fn fix(
         &self,
         wanted: &SecondTarget<'_>,
         target: &str,
-        start: &str,
-        files: Vec<String>,
+        own: OwnChange,
     ) -> Result<SecondFix> {
+        let OwnChange {
+            start,
+            unclear,
+            after,
+        } = own;
         let tree = self.tree_id(wanted.head).await?;
         Ok(SecondFix {
             target: target.to_owned(),
             own_change: self
-                .own_commit(wanted, &tree, start, &[start, wanted.head])
+                .own_commit(wanted, &tree, &start, &[&start, wanted.head])
                 .await?,
-            branch: format!("{}{}", solved_prefix(wanted), short(target)),
+            branch: format!("{}{}", solved_prefix(wanted, &after), short(target)),
             task_branch: Self::local_branch_name(wanted.task_id),
-            files,
+            files: unclear,
         })
     }
 
-    async fn solved(&self, wanted: &SecondTarget<'_>, target: &str) -> Result<Option<String>> {
-        let prefix = branch_ref(&solved_prefix(wanted));
+    async fn solved(
+        &self,
+        wanted: &SecondTarget<'_>,
+        after: &str,
+        target: &str,
+    ) -> Result<Option<String>> {
+        let prefix = branch_ref(&solved_prefix(wanted, after));
         for reference in self.refs_under(&prefix).await? {
             let Some(solved) = self.commit_of(&reference).await? else {
                 continue;
@@ -374,13 +466,9 @@ fn short(commit: &str) -> &str {
     commit.get(..ID_CHARS).unwrap_or(commit)
 }
 
-fn after<'a>(wanted: &SecondTarget<'a>) -> &'a str {
-    wanted.delivered.map_or(NOTHING_DELIVERED, short)
-}
-
-fn prepared_ref(wanted: &SecondTarget<'_>) -> String {
+fn prepared_ref(wanted: &SecondTarget<'_>, after: &str) -> String {
     let SecondTarget { task_id, head, .. } = wanted;
-    format!("{PREPARED_PREFIX}{task_id}/for/{head}/{}", after(wanted))
+    format!("{PREPARED_PREFIX}{task_id}/for/{head}/{after}")
 }
 
 fn sent_ref(task_id: TaskId, commit: &str) -> String {
@@ -395,11 +483,10 @@ fn solved_folder(task_id: TaskId) -> String {
     format!("{folder}/{SOLVED_NAME}")
 }
 
-fn solved_prefix(wanted: &SecondTarget<'_>) -> String {
+fn solved_prefix(wanted: &SecondTarget<'_>, after: &str) -> String {
     format!(
-        "{}{}-{}-",
+        "{}{}-{after}-",
         solved_folder(wanted.task_id),
-        short(wanted.head),
-        after(wanted)
+        short(wanted.head)
     )
 }

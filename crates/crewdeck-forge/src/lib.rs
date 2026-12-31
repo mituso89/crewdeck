@@ -261,7 +261,26 @@ impl Forge {
                 .host_of(&recorded.url)
                 .read(&dir, &recorded.url)
                 .await?;
-            if status.state != PullRequestState::Open || recorded.head == reviewed_head {
+            if status.state != PullRequestState::Open {
+                return Ok(status);
+            }
+            if recorded.head == reviewed_head {
+                if first.is_some() {
+                    self.writer()
+                        .keep_task_pull_request(
+                            task_id,
+                            OpenedPullRequest {
+                                target: status.base.clone(),
+                                branch: status.branch.clone(),
+                                head: recorded.head.clone(),
+                                task_head: recorded.head.clone(),
+                                draft: status.readiness.draft,
+                                url: recorded.url.clone(),
+                                number: status.number,
+                            },
+                        )
+                        .await?;
+                }
                 return Ok(status);
             }
         }

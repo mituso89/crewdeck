@@ -760,10 +760,13 @@ async fn one_task_opens_a_draft_and_a_ready_merge_request_on_gitlab() {
     let mut asked = FirstPullRequest {
         draft: true,
         label: Some("bug".to_owned()),
-        assignee: Some("nobody".to_owned()),
+        assignee: None,
     };
-    let error = fixture.forge.open_first_pr(task, &head, &asked).await;
-    assert!(matches!(error, Err(Error::AssigneeUnknown { .. })));
+    for unknown in ["nobody", "@me"] {
+        asked.assignee = Some(unknown.to_owned());
+        let error = fixture.forge.open_first_pr(task, &head, &asked).await;
+        assert!(matches!(error, Err(Error::AssigneeUnknown { .. })));
+    }
     asked.assignee = Some("mona".to_owned());
 
     let first = fixture.forge.open_first_pr(task, &head, &asked).await;

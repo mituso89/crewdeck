@@ -51,6 +51,7 @@ async fn fixture_with(settles: usize, later: &[Value], crew_turns: &[Value]) -> 
     let repo = fixture.dir.path().join("repo");
     let gh = FakeGh::install(fixture.dir.path(), &repo);
     run_git(&repo, &["push", "-q", "origin", "main:test/integration"]);
+    gh.set("squashesOnRemote", json!(true));
     fixture.gh_search_path = Some(gh.search_path.clone());
     let writer = fixture.store.writer();
     writer
@@ -388,8 +389,9 @@ fn solve(folder: &Path, fix: &Steps) -> String {
             "user.email=test@example.invalid",
             "-c",
             "core.editor=true",
-            "cherry-pick",
-            "--continue",
+            "commit",
+            "-q",
+            "--allow-empty",
         ],
     );
     let solved = git_output(folder, &["rev-parse", "HEAD"]);
@@ -530,6 +532,155 @@ async fn discard_on_the_second_card_names_both_pull_requests() {
         assert!(receipt.body_html.contains(url), "{}", receipt.body_html);
     }
     assert_eq!(running.gh.commands("merge"), 0);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_first_pull_request_from_before_the_setting_is_named_on_discard_too() {
+    let (fixture, gh) = fixture_with(3, &[], &[]).await;
+    let (writer, project) = (fixture.store.writer(), fixture.project.id);
+    let setting = fixture.read(|reader| reader.second_target(project));
+    writer
+        .remove_second_target(project)
+        .await
+        .expect("turn off");
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_FIRST).await;
+    writer
+        .set_second_target(setting.expect("setting"))
+        .await
+        .expect("turn on");
+
+    running.fixture.post_user("offer it to the tester").await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "discard").await;
+    running.wait_done().await;
+
+    let receipt = cards(&running.fixture, running.task.id)
+        .into_iter()
+        .find(|card| card.title == "Discarded: Add hello.txt")
+        .expect("receipt");
+    for url in [FIRST_URL, SECOND_URL] {
+        assert!(receipt.body_html.contains(url), "{}", receipt.body_html);
+    }
+    running.stop().await;
+}
+
+fn commit_in(folder: &Path, text: &str) -> String {
+    std::fs::write(folder.join("hello.txt"), text).expect("write");
+    run_git(folder, &["add", "hello.txt"]);
+    run_git(
+        folder,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "more",
+        ],
+    );
+    git_output(folder, &["rev-parse", "HEAD"])
+}
+
+#[tokio::test]
+async fn the_tester_is_not_asked_about_old_work_while_newer_work_is_on_its_way() {
+    let running = Running::start(fixture_with(6, &[], &[]).await).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    running.card(WITH_TESTER).await;
+    commit_on(
+        &other_computer(&running.fixture),
+        SECOND,
+        "hello.txt",
+        "integration\n",
+    );
+    commit_in(&running.worktree(), "hello again\n");
+
+    let refusals = || {
+        let results = running.settle_results();
+        let refused = |result: &&String| result.contains("git cherry-pick");
+        results.iter().filter(refused).count()
+    };
+    for round in 1..=2 {
+        running.fixture.post_user("offer the newer work").await;
+        wait_until(|| refusals() == round, "the conflict").await;
+    }
+
+    let asked = cards(&running.fixture, running.task.id)
+        .into_iter()
+        .filter(|card| card.title == WITH_TESTER)
+        .count();
+    assert_eq!(asked, 1);
+    assert!(running.open().is_empty(), "{:?}", running.open());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn work_that_left_the_second_target_before_the_test_is_offered_again() {
+    let running = Running::start(fixture_with(4, &[], &[]).await).await;
+    let before = git_output(&running.repo(), &["rev-parse", "main"]);
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    running.card(WITH_TESTER).await;
+
+    let reset = format!("{before}:refs/heads/{SECOND}");
+    run_git(
+        &running.repo(),
+        &["push", "-q", "--force", "origin", &reset],
+    );
+    running.fixture.post_user("the branch was reset").await;
+    let card = running.card(INTO_SECOND).await;
+
+    assert!(card.body_html.contains(THIRD_URL), "{}", card.body_html);
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    answer(&running.fixture, &tester, TESTER_CONFIRMED_OPTION).await;
+    running.card(INTO_FIRST).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_conflict_with_the_first_target_after_the_test_does_not_ask_the_tester_again() {
+    let running = Running::start(fixture_with(6, &[], &[]).await).await;
+    let card = running.card(INTO_SECOND).await;
+    answer(&running.fixture, &card, "merge").await;
+    let tester = running.card(WITH_TESTER).await;
+    answer(&running.fixture, &tester, TESTER_CONFIRMED_OPTION).await;
+    running.card(INTO_FIRST).await;
+
+    let folder = running.worktree();
+    let ours = std::fs::read_to_string(folder.join("hello.txt")).expect("hello.txt");
+    commit_on(
+        &other_computer(&running.fixture),
+        "main",
+        "hello.txt",
+        "main\n",
+    );
+    run_git(&folder, &["fetch", "-q", "origin", "main"]);
+    let merged = Command::new("git")
+        .current_dir(&folder)
+        .args(["merge", "-q", "FETCH_HEAD"])
+        .output()
+        .expect("merge");
+    assert!(!merged.status.success());
+    let head = commit_in(&folder, &ours);
+
+    running.fixture.post_user("the conflict is solved").await;
+    let shown = || {
+        running
+            .open()
+            .into_iter()
+            .find(|card| card.title == INTO_FIRST && card.body_html.contains(&head))
+    };
+    wait_until(|| shown().is_some(), "the card for the new commit").await;
+    let first = shown().expect("card");
+    assert!(option_ids(&first).contains(&"merge"), "{}", first.body_html);
+    assert_eq!(running.gh.commands("create"), 2);
+    answer(&running.fixture, &first, "merge").await;
+    running.wait_done().await;
     running.stop().await;
 }
 

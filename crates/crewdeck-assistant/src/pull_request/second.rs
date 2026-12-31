@@ -4,7 +4,9 @@ use crewdeck_acp::AgentRuntime;
 use crewdeck_forge::{
     Ending, EndingKind, FirstPullRequest, Forge, MergeCardOutcome, MergeOutcome, address_html,
 };
-use crewdeck_git::{Git, Inspection, SecondCommit, SecondCommitMade, SecondFix, SecondWork};
+use crewdeck_git::{
+    Delivered, Git, Inspection, SecondCommit, SecondCommitMade, SecondFix, SecondWork,
+};
 use crewdeck_mcp::AssistantToolError;
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, Card, CardId, CardShape, CareLevel, CheckStanding, CommitIntoTarget,
@@ -27,7 +29,7 @@ use crate::finish::{
 use crate::on_heap;
 use crate::prompt::TESTER_PROBLEM_GUIDANCE;
 
-const NEWER_WORK: &str = "newer work of this task goes to the tester first";
+const BACK_TO_TESTER: &str = "this task's work goes to the tester again first";
 
 pub(crate) struct SecondReview {
     pub(crate) dir: PathBuf,
@@ -73,7 +75,13 @@ impl Second {
             first: &self.inspection.base,
             second: self.target(),
             head: &self.inspection.head,
-            delivered: self.delivered().map(|request| request.task_head.as_str()),
+            delivered: self.delivered().map(|request| Delivered {
+                task_head: &request.task_head,
+                commit: &request.head,
+                tester_answered: tester_card(request, &self.state.cards)
+                    .and_then(decision_answer)
+                    .is_some(),
+            }),
             on_own_branch: self
                 .requests
                 .iter()
@@ -196,24 +204,19 @@ where
         };
         let message = second.message();
         let wanted = second.wanted(&message);
-        if let Some(delivered) = second.delivered()
-            && !second
-                .git
-                .has_new_work_for_second(&wanted)
-                .await
-                .map_err(|error| map_git_error(&error))?
-        {
-            return self.with_tester(&second, delivered).await;
-        }
         let work = second
             .git
             .second_work(&wanted)
             .await
             .map_err(|error| map_git_error(&error))?;
-        self.withdraw_older_cards(&second).await?;
         let commit = match work {
-            SecondWork::Ready(commit) => commit,
+            SecondWork::NothingNew => return self.nothing_new(&second).await,
+            SecondWork::Ready(commit) => {
+                self.withdraw_older_cards(&second).await?;
+                commit
+            }
             SecondWork::Conflict(fix) => {
+                self.withdraw_older_cards(&second).await?;
                 return Err(AssistantToolError::Refused(conflict_guidance(
                     second.target(),
                     &second.dir,
@@ -225,17 +228,35 @@ where
                     ),
                 )));
             }
-            SecondWork::NothingNew => {
-                return Err(AssistantToolError::Refused(format!(
-                    "the task has no change that is not in `{}` yet; call settle_task with outcome done again",
-                    second.target()
-                )));
-            }
         };
         if let Some(step) = on_heap(|| self.not_ready_for_second(&second, &commit)).await? {
             return Ok(Some(step));
         }
         self.open_second(forge, &second, &commit).await
+    }
+
+    async fn nothing_new(
+        &self,
+        second: &Second,
+    ) -> Result<Option<PreparePullRequest>, AssistantToolError> {
+        let open = second
+            .requests
+            .iter()
+            .find(|request| request.state == TaskPullRequestState::Open);
+        if let Some(open) = open {
+            let words = request_words(&second.state.events);
+            return Err(AssistantToolError::Refused(format!(
+                "`{}` already has this task's work, so the open {} {} brings nothing new. Ask the user with post_card to close it on {}, and call settle_task with outcome done again after that",
+                second.target(),
+                words.request,
+                open.url.as_deref().unwrap_or_default(),
+                words.host
+            )));
+        }
+        match second.delivered() {
+            Some(delivered) => self.with_tester(second, delivered).await,
+            None => Ok(None),
+        }
     }
 
     async fn withdraw_older_cards(&self, second: &Second) -> Result<(), AssistantToolError> {
@@ -247,7 +268,7 @@ where
             .iter()
             .filter_map(|request| open_tester_card(request, &state.cards));
         for card in testers.chain(first) {
-            self.expire(card.id, NEWER_WORK).await?;
+            self.expire(card.id, BACK_TO_TESTER).await?;
         }
         Ok(())
     }
@@ -449,10 +470,13 @@ where
         if let Some(delivered) = latest_second(&state.events, &requests)
             && delivered.state == TaskPullRequestState::Merged
         {
+            let never_asked = delivered.tester_card_id.is_none();
             let words = request_words(&state.events);
             self.withdraw_second_card(&state, words.merged_reason)
                 .await?;
-            self.post_tester_card(&state, delivered).await?;
+            if never_asked {
+                self.post_tester_card(&state, delivered).await?;
+            }
         }
         Ok(())
     }
@@ -828,7 +852,7 @@ fn conflict_guidance(target: &str, folder: &Path, fix: &SecondFix, in_cloud: boo
          {who}. The task folder is `{}`:\n\
          1. `git switch --no-track -c {branch} {target_commit}`\n\
          2. `git cherry-pick {own_change}`, then solve the conflicts: keep what `{target}` has and add only this task's change.\n\
-         3. `git add` the solved files and run `git -c core.editor=true cherry-pick --continue`.\n\
+         3. If Git stopped, `git add` the solved files and run `git -c core.editor=true commit --allow-empty`. Commit also when nothing is left to add, because `{target}` then has the whole change already and crewdeck reads that from the empty commit.\n\
          4. Run the project's tests, and commit a fix on this branch if one is needed.\n\
          5. `git switch {task_branch}`\n\
          Then call settle_task with outcome done again; crewdeck checks that solution, has it reviewed when the project asks for review, and opens the pull request. Never merge or rebase `{target}` into the task branch, and never push a branch.",

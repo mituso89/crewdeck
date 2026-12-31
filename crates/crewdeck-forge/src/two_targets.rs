@@ -1,4 +1,4 @@
-use crewdeck_git::{Git, SecondCommit, SecondCommitMade};
+use crewdeck_git::{Delivered, Git, SecondCommit, SecondCommitMade};
 use crewdeck_store::OpenedPullRequest;
 use crewdeck_types::{TESTER_CONFIRMED_OPTION, TaskId, TaskPullRequestState};
 
@@ -157,29 +157,34 @@ impl Forge {
         let Some(target) = wanted.map(|wanted| wanted.branch) else {
             return Ok(None);
         };
-        let Some(latest) = requests
+        let first_url = state.record.as_ref().map(|record| record.url.as_str());
+        let (first, others): (Vec<_>, Vec<_>) = requests
             .iter()
-            .rev()
-            .find(|request| request.target == target)
-        else {
+            .partition(|request| request.url.as_deref() == first_url);
+        let sent = others
+            .into_iter()
+            .filter(|request| request.target == target)
+            .collect::<Vec<_>>();
+        if sent.is_empty() {
             return Ok(None);
-        };
-        let confirmed = latest.state == TaskPullRequestState::Merged
-            && state.cards.iter().any(|card| {
-                Some(card.id) == latest.tester_card_id
+        }
+        let delivered = sent
+            .into_iter()
+            .rev()
+            .find(|request| request.state == TaskPullRequestState::Merged);
+        if let Some(delivered) = delivered {
+            let confirmed = state.cards.iter().any(|card| {
+                Some(card.id) == delivered.tester_card_id
                     && card::decision_answer(card) == Some(TESTER_CONFIRMED_OPTION)
             });
-        if !confirmed {
-            return Ok(Some(target));
+            if !confirmed {
+                return Ok(Some(target));
+            }
+            if delivered.task_head == head {
+                return Ok(None);
+            }
         }
-        if latest.task_head == head {
-            return Ok(None);
-        }
-        let Some(first) = requests
-            .iter()
-            .rev()
-            .find(|request| request.target != target)
-        else {
+        let Some(first) = first.first() else {
             return Ok(Some(target));
         };
         let has_new_work = self
@@ -189,7 +194,11 @@ impl Forge {
                 first: &first.target,
                 second: &target,
                 head,
-                delivered: Some(&latest.task_head),
+                delivered: delivered.map(|request| Delivered {
+                    task_head: &request.task_head,
+                    commit: &request.head,
+                    tester_answered: true,
+                }),
                 on_own_branch: true,
                 message: &state.task.title,
             })

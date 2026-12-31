@@ -164,6 +164,18 @@ impl Writer {
         .await
     }
 
+    pub async fn keep_task_pull_request(
+        &self,
+        task_id: TaskId,
+        opened: OpenedPullRequest,
+    ) -> Result<()> {
+        self.write(move |tx, now| {
+            queries::require_task(tx, task_id)?;
+            save_opened(tx, task_id, &opened, now)
+        })
+        .await
+    }
+
     pub async fn record_pull_request_ready(&self, task_id: TaskId, url: String) -> Result<()> {
         self.write(move |tx, _now| {
             tx.execute(

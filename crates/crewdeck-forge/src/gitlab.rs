@@ -26,7 +26,6 @@ const PIPELINE: &str = "pipeline";
 const BRANCH_NOT_SHOWN: &str = "source_branch: does not exist";
 const DRAFT_MARK: &str = "Draft:";
 const DRAFT_MARKS: [&str; 3] = [DRAFT_MARK, "[Draft]", "(Draft)"];
-const YOURSELF: &str = "@me";
 const REFUSED_MERGE: [u16; 8] = [400, 401, 403, 404, 405, 409, 422, 429];
 
 impl HostWords {
@@ -293,10 +292,6 @@ impl Project {
     }
 
     async fn user_id(&self, name: &str) -> Result<u64> {
-        if name == YOURSELF {
-            let user: RawUserId = self.api.get("user", &[]).await?;
-            return Ok(user.id);
-        }
         let found: Vec<RawUserId> = self.api.get("users", &[("username", name)]).await?;
         found
             .first()

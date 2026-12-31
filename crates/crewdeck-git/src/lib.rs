@@ -43,7 +43,9 @@ pub use moved::{
     ArrivedTask, Claim, Delivery, MovedContent, MovingCommit, MovingWork, WrittenMove,
 };
 pub use origin::{OriginAddress, OriginScheme};
-pub use second_target::{SecondCommit, SecondCommitMade, SecondFix, SecondTarget, SecondWork};
+pub use second_target::{
+    Delivered, SecondCommit, SecondCommitMade, SecondFix, SecondTarget, SecondWork,
+};
 
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";
