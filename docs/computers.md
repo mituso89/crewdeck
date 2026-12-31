@@ -78,7 +78,7 @@ No warning is no proof: a router can still forward a port from the internet to a
 | The app is open there | Close the app there and start `crewdeck-cli run`. |
 | The two versions cannot talk to each other | Update crewdeck on the computer it names. |
 
-After a problem with a host key or a sign-in, crewdeck does not try again until you press `Check again`.
+After a problem with a host key or a sign-in, or when the `ssh` program is missing on this computer, crewdeck does not try again until you press `Check again`.
 
 ## Security
 
