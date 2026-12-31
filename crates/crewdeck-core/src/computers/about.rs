@@ -1,28 +1,31 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use crewdeck_acp::{
     AgentProfile, DevinAuthStatus, command_search_path, devin_auth_status, resolve_command,
     resolve_launch,
 };
+use crewdeck_store::{Reader, Store};
 use crewdeck_types::{AboutComputer, AgentKind, AgentStatus, ComputerAgent, ComputerTool};
 
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
-use crate::AgentProfiles;
+use crate::{AgentProfiles, read};
 
 const TOOLS: [(ComputerTool, &str); 2] = [(ComputerTool::Git, "git"), (ComputerTool::Gh, "gh")];
 
-#[must_use]
-pub fn lets_computers_in() -> bool {
-    true
+async fn lets_computers_in(store: &Arc<Store>) -> bool {
+    read(store, Reader::lets_computers_in)
+        .await
+        .unwrap_or(false)
 }
 
 pub async fn answer_link(
     ask: LinkAsk,
-    let_in: bool,
+    store: &Arc<Store>,
     profiles: &AgentProfiles,
     data_dir: &Path,
 ) -> LinkResult {
-    if !let_in {
+    if !lets_computers_in(store).await {
         return LinkResult::Refused {
             reason: LinkRefusal::TurnedOff,
             message: String::new(),

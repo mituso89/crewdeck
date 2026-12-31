@@ -190,8 +190,52 @@ async fn a_side_that_lets_no_computer_in_is_not_added() {
     let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(refused)));
     let problem = side.problem().await;
     assert!(
-        problem.message.contains("Let my other computers in"),
+        problem.message.contains("does not let other computers in"),
         "{problem:?}"
     );
     assert_eq!(problem.command, None);
+    assert!(side.computers.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_computer_can_be_removed_while_another_one_does_not_answer() {
+    let side = OtherSide::with_cli(&format!(
+        "[ -e \"$HOME/silent\" ] && touch \"$HOME/waiting\" && exec sleep 60\n{HELLO}\n{}\ncat > /dev/null",
+        answers(ABOUT)
+    ));
+    let AddedComputer::Added { computers } = side.add().await else {
+        panic!("not added");
+    };
+    let home = side.dir.path().join("home");
+    fs::write(home.join("silent"), "").unwrap();
+    let silent = AddComputer {
+        address: "silent".to_owned(),
+    };
+    let removing = async {
+        while !home.join("waiting").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        side.computers.remove(computers[0].id).await.unwrap()
+    };
+    let left = tokio::select! {
+        added = side.computers.add(&silent) => panic!("{added:?}"),
+        left = tokio::time::timeout(Duration::from_secs(20), removing) => left.unwrap(),
+    };
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn an_address_added_twice_at_once_is_kept_once() {
+    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+    let input = AddComputer {
+        address: "mac-mini".to_owned(),
+    };
+    let (one, two) = tokio::join!(side.computers.add(&input), side.computers.add(&input));
+    let refused = match (one, two) {
+        (Ok(AddedComputer::Added { .. }), Err(refused))
+        | (Err(refused), Ok(AddedComputer::Added { .. })) => refused,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(refused.message, "mac-mini is already in the list");
+    assert_eq!(side.computers.list().len(), 1);
 }

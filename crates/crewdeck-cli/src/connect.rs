@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use crewdeck_core::{
     LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult,
-    answer_link, lets_computers_in,
+    answer_link,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -21,7 +21,7 @@ pub(crate) async fn link_handler(
     Json(ask): Json<LinkAsk>,
 ) -> Result<Json<LinkResult>, ApiError> {
     control_auth(&headers, &state.token)?;
-    let answer = answer_link(ask, lets_computers_in(), &state.profiles, &state.data_dir).await;
+    let answer = answer_link(ask, &state.store, &state.profiles, &state.data_dir).await;
     Ok(Json(answer))
 }
 

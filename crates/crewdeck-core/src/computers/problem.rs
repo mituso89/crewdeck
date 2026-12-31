@@ -57,35 +57,35 @@ impl LinkProblem {
     }
 
     pub fn of_ended_ssh(address: &str, exit: Option<i32>, errors: &str) -> Self {
-        let says = |text: &str| errors.contains(text);
-        if says("REMOTE HOST IDENTIFICATION HAS CHANGED")
-            || says("has changed and you have requested")
-        {
-            return Self::new(
-                ProblemKind::ChangedHostKey,
-                format!(
-                    "The host key of {address}, or of a computer on the way to it, is not the one this computer knows, so crewdeck did not connect. The computer may have been set up again, or someone may be in between. Run the command below in a terminal to see the details. Remove the old key only when you know why it changed."
-                ),
-            );
-        }
-        if says("Host key verification failed") || says("host key is known for") {
-            return Self::new(
-                ProblemKind::UnknownHostKey,
-                format!(
-                    "This computer does not know the host key of {address}, or of a computer on the way to it. crewdeck never accepts one for you. Run the command below in a terminal, compare the fingerprint, and answer yes only if it is right. Then try again here."
-                ),
-            );
-        }
-        if says("Permission denied") {
-            return Self::new(
-                ProblemKind::SignInRefused,
-                format!(
-                    "{address} refused the sign-in. crewdeck never asks for a password. Run the command below in a terminal: it must sign in without a question. If it asks for a password, add your key there with ssh-copy-id. If it asks for the passphrase of your key, load the key with ssh-add. Then try again here."
-                ),
-            );
-        }
         match exit {
             Some(255) | None => {
+                let says = |text: &str| errors.contains(text);
+                if says("REMOTE HOST IDENTIFICATION HAS CHANGED")
+                    || says("has changed and you have requested")
+                {
+                    return Self::new(
+                        ProblemKind::ChangedHostKey,
+                        format!(
+                            "The host key of {address}, or of a computer on the way to it, is not the one this computer knows, so crewdeck did not connect. The computer may have been set up again, or someone may be in between. Run the command below in a terminal to see the details. Remove the old key only when you know why it changed."
+                        ),
+                    );
+                }
+                if says("Host key verification failed") || says("host key is known for") {
+                    return Self::new(
+                        ProblemKind::UnknownHostKey,
+                        format!(
+                            "This computer does not know the host key of {address}, or of a computer on the way to it. crewdeck never accepts one for you. Run the command below in a terminal, compare the fingerprint, and answer yes only if it is right. Then try again here."
+                        ),
+                    );
+                }
+                if says("Permission denied") || says("Too many authentication failures") {
+                    return Self::new(
+                        ProblemKind::SignInRefused,
+                        format!(
+                            "{address} refused the sign-in. crewdeck never asks for a password. Run the command below in a terminal: it must sign in without a question. If it asks for a password, add your key there with ssh-copy-id. If it asks for the passphrase of your key, load the key with ssh-add. If it says that there were too many authentication failures, name the one key for it in your SSH settings with IdentityFile and IdentitiesOnly yes. Then try again here."
+                        ),
+                    );
+                }
                 let why = last_line(errors).map_or_else(
                     || "The connection ended.".to_owned(),
                     |line| format!("ssh says: {line}"),
@@ -178,7 +178,7 @@ impl LinkProblem {
                 "The crewdeck app is open on {address}, but it cannot answer other computers yet. Close it there and start crewdeck-cli run."
             ),
             LinkRefusal::TurnedOff => format!(
-                "crewdeck on {address} does not let your other computers in. Switch on \"Let my other computers in\" there."
+                "crewdeck on {address} does not let other computers in. The switch to let them in comes with the next update of crewdeck."
             ),
             LinkRefusal::Failed => {
                 format!("crewdeck on {address} could not answer: {}", plain(message))
@@ -249,6 +249,23 @@ mod tests {
                 ProblemKind::Versions,
             ),
             (1, "sh: not here", ProblemKind::NoCli),
+            (
+                255,
+                "Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures\r\nDisconnected from 192.0.2.1 port 22",
+                ProblemKind::SignInRefused,
+            ),
+            (
+                126,
+                "sh: 1: /usr/bin/crewdeck-cli: Permission denied",
+                ProblemKind::NoCli,
+            ),
+            (
+                2,
+                "/etc/profile: Permission denied\nerror: unrecognized subcommand 'connect'",
+                ProblemKind::Versions,
+            ),
+            (1, "git: Host key verification failed.", ProblemKind::NoCli),
+            (1, changed, ProblemKind::NoCli),
         ] {
             assert_eq!(kind(exit, errors), expected, "{errors}");
         }

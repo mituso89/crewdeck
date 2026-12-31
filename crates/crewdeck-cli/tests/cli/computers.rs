@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use std::fs;
+use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -13,10 +14,10 @@ use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, AddComputer, AddedComputer, AgentKind, ComputerConnection, ComputerProblem,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::support::{CoreRun, immediate_turn, start_core};
+use crate::support::{CoreRun, cli_command, immediate_turn, start_core};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -24,17 +25,24 @@ struct FarSide {
     dir: TempDir,
     port: u16,
     server: Child,
+    agent: Child,
 }
 
 impl Drop for FarSide {
     fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
+        for child in [&mut self.server, &mut self.agent] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
 impl FarSide {
     fn start() -> Self {
+        Self::with_server_settings("")
+    }
+
+    fn with_server_settings(more: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).display().to_string();
         for key in ["host", "other-host", "id"] {
@@ -67,7 +75,7 @@ impl FarSide {
         fs::write(
             at("sshd.conf"),
             format!(
-                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\nSetEnv PATH={}:/usr/bin:/bin HOME={} XDG_DATA_HOME={}\n",
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nAuthorizedKeysFile {}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nPidFile none\nSetEnv PATH={}:/usr/bin:/bin HOME={} XDG_DATA_HOME={}\n{more}",
                 at("host"),
                 at("authorized_keys"),
                 at("bin"),
@@ -86,11 +94,27 @@ impl FarSide {
             assert!(Instant::now() < deadline, "sshd did not start");
             std::thread::sleep(Duration::from_millis(20));
         }
-        let side = Self { dir, port, server };
+        let agent = Command::new("ssh-agent")
+            .args(["-D", "-a", &at("agent")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        while !Path::new(&at("agent")).exists() {
+            assert!(Instant::now() < deadline, "ssh-agent did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let side = Self {
+            dir,
+            port,
+            server,
+            agent,
+        };
         let common = format!(
-            "  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  StrictHostKeyChecking accept-new\n  ForwardAgent yes\n",
+            "  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {}\n  IdentitiesOnly yes\n  UserKnownHostsFile {}\n  StrictHostKeyChecking accept-new\n  IdentityAgent {}\n  ForwardAgent yes\n",
             side.path("id").display(),
             side.path("known").display(),
+            side.path("agent").display(),
         );
         fs::create_dir_all(side.path("ssh")).unwrap();
         fs::write(
@@ -116,10 +140,52 @@ impl FarSide {
         self.path("data").join(crewdeck_core::APP_IDENTIFIER)
     }
 
+    fn change_settings(&self, change: &str) {
+        let database =
+            rusqlite::Connection::open(self.data_dir().join(crewdeck_core::DB_FILE)).unwrap();
+        assert_eq!(database.execute(change, []).unwrap(), 1);
+    }
+
+    async fn start_crewdeck_that_lets_computers_in(&self) -> CoreRun {
+        fs::create_dir_all(self.data_dir()).unwrap();
+        let store = Store::open(self.data_dir().join(crewdeck_core::DB_FILE)).unwrap();
+        store.close().await;
+        drop(store);
+        self.change_settings("UPDATE app_settings SET let_computers_in = 1");
+        self.start_crewdeck()
+    }
+
     fn start_crewdeck(&self) -> CoreRun {
         let turns = json!([immediate_turn()]);
         fs::create_dir_all(self.path("core")).unwrap();
         start_core(&self.path("core"), &self.data_dir(), &turns, &turns)
+    }
+
+    fn reasons_of_refusals(&self) -> Vec<String> {
+        let mut command = cli_command(&self.data_dir());
+        let mut connect = command
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        connect
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"{\"id\":1,\"ask\":{\"kind\":\"ping\"}}\n{\"id\":2,\"ask\":{\"kind\":\"about\"}}\n")
+            .unwrap();
+        let output = connect.wait_with_output().unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let answer: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(answer["result"]["kind"], "refused", "{answer}");
+                answer["result"]["reason"].as_str().unwrap().to_owned()
+            })
+            .collect()
     }
 
     fn pids(&self) -> Vec<String> {
@@ -192,7 +258,7 @@ async fn until(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_behind_a_jump_host_is_added_over_one_connection_that_stays_open() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck();
+    let _core = side.start_crewdeck_that_lets_computers_in().await;
     let computers = side.computers();
     assert_eq!(computers.suggestions().await.unwrap(), ["box", "far"]);
 
@@ -230,7 +296,7 @@ async fn a_computer_behind_a_jump_host_is_added_over_one_connection_that_stays_o
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_is_kept_and_connects_again_after_a_restart() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck();
+    let _core = side.start_crewdeck_that_lets_computers_in().await;
     let computers = side.computers();
     add(&computers, "box").await;
     let id = computers.list()[0].id;
@@ -251,7 +317,7 @@ async fn the_list_is_kept_and_connects_again_after_a_restart() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_connection_opens_again_by_itself() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck();
+    let _core = side.start_crewdeck_that_lets_computers_in().await;
     let computers = side.computers();
     add(&computers, "box").await;
     let first = side.pids().remove(0);
@@ -280,7 +346,7 @@ async fn a_crewdeck_that_is_not_running_there_is_told_and_found_when_it_starts()
         "{nothing:?}"
     );
 
-    let core = side.start_crewdeck();
+    let core = side.start_crewdeck_that_lets_computers_in().await;
     add(&computers, "box").await;
     drop(core);
     let id = computers.list()[0].id;
@@ -289,7 +355,7 @@ async fn a_crewdeck_that_is_not_running_there_is_told_and_found_when_it_starts()
         matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.message.contains("is not running"))
     })
     .await;
-    let _core = side.start_crewdeck();
+    let _core = side.start_crewdeck_that_lets_computers_in().await;
     computers.check_again(id).unwrap();
     about(&computers).await;
     assert_eq!(side.pids().len(), 2);
@@ -323,6 +389,48 @@ async fn a_host_key_that_is_unknown_or_changed_is_never_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_crewdeck_whose_setting_is_off_refuses_every_question_and_is_not_added() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck();
+    let computers = side.computers();
+    let refused = problem(&computers, "box").await;
+    assert!(
+        refused
+            .message
+            .contains("crewdeck on box does not let other computers in"),
+        "{refused:?}"
+    );
+    assert_eq!(refused.command, None);
+    assert!(computers.list().is_empty());
+    let after_restart = side.computers();
+    after_restart.start().await.unwrap();
+    assert!(after_restart.list().is_empty());
+
+    assert_eq!(side.reasons_of_refusals(), ["turnedOff", "turnedOff"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_that_cannot_be_read_lets_no_computer_in() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    side.change_settings("DELETE FROM app_settings");
+    assert_eq!(side.reasons_of_refusals(), ["turnedOff", "turnedOff"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_ends_the_sign_in_after_too_many_keys_counts_as_refused() {
+    let side = FarSide::with_server_settings("MaxAuthTries 1\n");
+    fs::write(side.path("authorized_keys"), "").unwrap();
+    let computers = side.computers();
+    let refused = problem(&computers, "box").await;
+    assert!(
+        refused.message.contains("refused the sign-in"),
+        "{refused:?}"
+    );
+    assert_eq!(refused.command.as_deref(), Some("ssh box"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_key_shows_the_command_to_run_and_asks_for_nothing() {
     let side = FarSide::start();
     fs::write(side.path("authorized_keys"), "").unwrap();
@@ -339,7 +447,7 @@ async fn a_refused_key_shows_the_command_to_run_and_asks_for_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_may_only_start_the_connection_is_enough() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck();
+    let _core = side.start_crewdeck_that_lets_computers_in().await;
     let key = fs::read_to_string(side.path("id.pub")).unwrap();
     let only = format!("restrict,command=\"crewdeck-cli connect\" {key}");
     fs::write(side.path("authorized_keys"), only).unwrap();

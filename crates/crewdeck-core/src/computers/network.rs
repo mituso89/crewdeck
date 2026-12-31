@@ -6,61 +6,26 @@ use tokio::net::lookup_host;
 use super::ssh::Ssh;
 
 const LOOK_WAIT: Duration = Duration::from_secs(5);
-const HOPS_MAX: usize = 8;
 const SSH_PORT: u16 = 22;
 
 pub(super) async fn public_host(ssh: &Ssh, address: &str) -> Option<String> {
-    tokio::time::timeout(LOOK_WAIT, first_public(ssh, address))
+    tokio::time::timeout(LOOK_WAIT, resolved_public(ssh, address))
         .await
         .ok()
         .flatten()
 }
 
-async fn first_public(ssh: &Ssh, address: &str) -> Option<String> {
-    let mut waiting = vec![address.to_owned()];
-    for _ in 0..HOPS_MAX {
-        let route = Route::read(&ssh.resolved(&waiting.pop()?).await?);
-        if let Some(host) = route.host
-            && looks_public(&host).await
-        {
-            return Some(host);
-        }
-        waiting.extend(route.hops);
-    }
-    None
+async fn resolved_public(ssh: &Ssh, address: &str) -> Option<String> {
+    let settings = ssh.resolved(address).await?;
+    let host = host_name(&settings)?;
+    looks_public(host).await.then(|| host.to_owned())
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Route {
-    host: Option<String>,
-    hops: Vec<String>,
-}
-
-impl Route {
-    fn read(settings: &str) -> Self {
-        let mut route = Self::default();
-        for (name, value) in settings.lines().filter_map(|line| line.split_once(' ')) {
-            match name {
-                "hostname" => {
-                    let host = value.trim_start_matches('[').trim_end_matches(']');
-                    route.host = Some(host.to_owned());
-                }
-                "proxyjump" if value != "none" => {
-                    route.hops = value.split(',').map(jump_address).collect();
-                }
-                _ => {}
-            }
-        }
-        route
-    }
-}
-
-fn jump_address(hop: &str) -> String {
-    if hop.contains("://") {
-        hop.to_owned()
-    } else {
-        format!("ssh://{hop}")
-    }
+fn host_name(settings: &str) -> Option<&str> {
+    settings
+        .lines()
+        .find_map(|line| line.strip_prefix("hostname "))
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
 }
 
 async fn looks_public(host: &str) -> bool {
@@ -92,7 +57,7 @@ fn is_private(address: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Route, is_private};
+    use super::{host_name, is_private};
     #[cfg(unix)]
     use crate::computers::ssh::SshSetup;
 
@@ -122,22 +87,15 @@ mod tests {
     }
 
     #[test]
-    fn the_host_and_every_hop_are_read_from_what_ssh_resolved() {
-        let route = Route::read(
-            "user me\nhostname [2001:db8::1]\nproxyjump me@one:2222,ssh://two\nport 22\n",
-        );
-        assert_eq!(route.host.as_deref(), Some("2001:db8::1"));
-        assert_eq!(route.hops, ["ssh://me@one:2222", "ssh://two"]);
-        assert!(
-            Route::read("hostname box\nproxyjump none\n")
-                .hops
-                .is_empty()
-        );
+    fn the_host_is_read_from_what_ssh_resolved_without_brackets() {
+        let host = host_name("user me\nhostname [2001:db8::1]\nport 22\n");
+        assert_eq!(host, Some("2001:db8::1"));
+        assert_eq!(host_name("user me\n"), None);
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_public_host_is_found_also_behind_a_name_or_on_the_way() {
+    async fn only_the_host_that_the_address_leads_to_is_checked() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         std::fs::write(
@@ -154,7 +112,7 @@ mod tests {
         let ssh = setup.ready().await.unwrap();
         for (address, public) in [
             ("open", Some("203.0.113.7")),
-            ("behind", Some("203.0.113.7")),
+            ("behind", None),
             ("home", None),
             ("me@203.0.113.9", Some("203.0.113.9")),
         ] {

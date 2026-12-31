@@ -18,7 +18,7 @@ use crewdeck_types::{
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-pub use about::{answer_link, lets_computers_in};
+pub use about::answer_link;
 use link::Link;
 use names::ssh_names;
 use problem::{LinkProblem, plain};
@@ -112,16 +112,7 @@ impl Computers {
     pub async fn add(&self, input: &AddComputer) -> Result<AddedComputer, CommandError> {
         let address =
             computer_address(&input.address).map_err(|message| CommandError { message })?;
-        let _changing = self.changing.lock().await;
-        if self
-            .kept()
-            .iter()
-            .any(|kept| kept.computer.address == address)
-        {
-            return Err(CommandError {
-                message: format!("{address} is already in the list"),
-            });
-        }
+        self.refuse_listed(&address)?;
         let (link, about) = match self.first_answer(&address).await {
             Ok(first) => first,
             Err(problem) => {
@@ -130,6 +121,8 @@ impl Computers {
                 });
             }
         };
+        let _changing = self.changing.lock().await;
+        self.refuse_listed(&address)?;
         let computer = self.saved.add(&address).await?;
         let connected = ComputerConnection::Connected {
             about,
@@ -139,6 +132,19 @@ impl Computers {
         Ok(AddedComputer::Added {
             computers: self.list(),
         })
+    }
+
+    fn refuse_listed(&self, address: &str) -> Result<(), CommandError> {
+        if self
+            .kept()
+            .iter()
+            .any(|kept| kept.computer.address == address)
+        {
+            return Err(CommandError {
+                message: format!("{address} is already in the list"),
+            });
+        }
+        Ok(())
     }
 
     async fn first_answer(&self, address: &str) -> Result<(Link, AboutComputer), LinkProblem> {

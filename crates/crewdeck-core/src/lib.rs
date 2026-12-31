@@ -27,7 +27,7 @@ pub use checks::{
 pub use code_hosts::CodeHosts;
 pub use computers::{
     Computers, LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest,
-    LinkResult, SshSetup, answer_link, lets_computers_in,
+    LinkResult, SshSetup, answer_link,
 };
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,

@@ -21,6 +21,14 @@ impl Reader {
             computer_row,
         )
     }
+
+    pub fn lets_computers_in(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT let_computers_in FROM app_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
 }
 
 impl Writer {

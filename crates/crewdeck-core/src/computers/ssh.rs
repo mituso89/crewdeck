@@ -15,9 +15,11 @@ const ADDRESS_MAX_CHARS: usize = 255;
 const RESOLVED_MAX_BYTES: usize = 64 * 1024;
 const NOT_FOUND_THERE: &str = "crewdeck-cli-not-found";
 
-const OWN_SSH_SETTINGS: [(&str, &str); 16] = [
+const OWN_SSH_SETTINGS: [(&str, &str); 18] = [
     ("BatchMode", "yes"),
     ("StrictHostKeyChecking", "yes"),
+    ("VerifyHostKeyDNS", "no"),
+    ("NoHostAuthenticationForLocalhost", "no"),
     ("UpdateHostKeys", "no"),
     ("ForwardAgent", "no"),
     ("ForwardX11", "no"),
@@ -35,8 +37,7 @@ const OWN_SSH_SETTINGS: [(&str, &str); 16] = [
 ];
 
 const START_THERE: &str = concat!(
-    r#"for cli in crewdeck-cli "$HOME/.local/bin/crewdeck-cli" "#,
-    r#"/usr/local/bin/crewdeck-cli /opt/homebrew/bin/crewdeck-cli "#,
+    r#"for cli in crewdeck-cli "#,
     r#"/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli "#,
     r#""$HOME/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli"; "#,
     r#"do command -v "$cli" >/dev/null 2>&1 && exec "$cli" connect; done; "#,
@@ -195,7 +196,9 @@ fn system_config() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SshSetup, computer_address, terminal_command};
+    #[cfg(unix)]
+    use super::SshSetup;
+    use super::{computer_address, terminal_command};
 
     #[test]
     fn an_address_is_one_plain_word() {
@@ -230,26 +233,53 @@ mod tests {
         assert_eq!(terminal_command("me@[::1]"), "ssh 'me@[::1]'");
     }
 
-    #[test]
-    fn the_own_settings_come_before_the_configs_of_the_user_and_the_system() {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ssh_takes_the_own_settings_first_then_those_of_the_user_then_of_the_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("some one");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (user, system) = (folder.join("config"), folder.join("system"));
+        std::fs::write(
+            &user,
+            "Host box\n  HostName 192.0.2.1\n  User me\n  BatchMode no\n  StrictHostKeyChecking no\n  VerifyHostKeyDNS yes\n  NoHostAuthenticationForLocalhost yes\n  ForwardAgent yes\n  ForwardX11 yes\n  LocalForward 8080 localhost:80\n  ControlMaster auto\n  ControlPath /tmp/shared\n",
+        )
+        .unwrap();
+        std::fs::write(&system, "User other\nPort 2222\n").unwrap();
         let setup = SshSetup {
             program: "ssh".into(),
-            user_config: Some("/home/some one/.ssh/config".into()),
-            system_config: Some("/etc/ssh/ssh_config".into()),
-            folder: "/unused".into(),
+            user_config: Some(user),
+            system_config: Some(system),
+            folder: dir.path().join("computers"),
         };
-        let text = setup.config_text();
-        let user = text
-            .find("Include \"/home/some one/.ssh/config\"\n")
-            .unwrap();
-        let system = text.find("Include \"/etc/ssh/ssh_config\"\n").unwrap();
-        for own in [
-            "BatchMode yes",
-            "StrictHostKeyChecking yes",
-            "ForwardAgent no",
+        let settings = setup.ready().await.unwrap().resolved("box").await.unwrap();
+        let value = |name: &str| {
+            let found = settings
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(setting, _)| *setting == name);
+            found.map(|(_, value)| match value {
+                "true" => "yes",
+                "false" => "no",
+                other => other,
+            })
+        };
+        for (name, expected) in [
+            ("batchmode", Some("yes")),
+            ("stricthostkeychecking", Some("yes")),
+            ("verifyhostkeydns", Some("no")),
+            ("nohostauthenticationforlocalhost", Some("no")),
+            ("forwardagent", Some("no")),
+            ("forwardx11", Some("no")),
+            ("clearallforwardings", Some("yes")),
+            ("localforward", None),
+            ("controlmaster", Some("no")),
+            ("controlpath", None),
+            ("hostname", Some("192.0.2.1")),
+            ("user", Some("me")),
+            ("port", Some("2222")),
         ] {
-            assert!(text.find(own).unwrap() < user, "{own}");
+            assert_eq!(value(name), expected, "{name}");
         }
-        assert!(user < system);
     }
 }

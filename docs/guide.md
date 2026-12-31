@@ -453,6 +453,7 @@ The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 Settings > Computers connects crewdeck to your other computers that run crewdeck, with the SSH sign-in you already have.
 It shows whether each one can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
+For now crewdeck on every other computer refuses the connection; the switch that lets your other computers in comes with the next update.
 
 [Your other computers](computers.md) explains how to add one, what crewdeck needs there, and what to do when it does not connect.
 
