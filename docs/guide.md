@@ -449,6 +449,13 @@ The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
 
+## Your other computers
+
+Settings > Computers connects crewdeck to your other computers that run crewdeck, with the SSH sign-in you already have.
+It shows whether each one can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
+
+[Your other computers](computers.md) explains how to add one, what crewdeck needs there, and what to do when it does not connect.
+
 ## Required checks
 
 You can give each project up to five commands of its own, such as `npm test`, that crewdeck runs by itself on finished work.
@@ -1872,6 +1879,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
+- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits).
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - crewdeck cannot wake a sleeping computer.

@@ -18,7 +18,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, the service key store, the saved code hosts, the hook service, and keeping the computer awake |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, the service key store, the saved code hosts, the hook service, keeping the computer awake, and the connections to other computers |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core, and for running it as a service |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
@@ -40,6 +40,7 @@ SQLite is bundled, so the store crates need no extra system packages.
 The tests for landing or merging several tasks together and for [moving a task](guide.md#moving-a-task-to-another-computer) need the Git versions named in [the user guide](guide.md#landing-several-tasks-together).
 The `crewdeck-acp` tests need `git` and `node` on your `PATH`, and on Linux and macOS also `/bin/bash` and `/bin/zsh`.
 The `crewdeck-cli` tests also need `/bin/bash` and `/bin/zsh` on Linux and macOS.
+On Linux, the `crewdeck-cli` tests also need the OpenSSH client and server (`openssh-client` and `openssh-server`): they start a throwaway server at `/usr/sbin/sshd` that only this computer can reach, with its own keys and settings.
 Projects that finish with a pull request on GitHub or share cards also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
 The UI needs Node 24.
 

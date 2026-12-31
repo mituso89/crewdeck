@@ -574,6 +574,13 @@ An empty list prints `No hooks.`.
 `--json` prints a JSON array of `Hook` values.
 All of them require a running `crewdeck-cli run` process.
 
+### `connect`
+
+You do not run this command yourself.
+Another computer's crewdeck starts it here through SSH; see [Your other computers](computers.md).
+It reads one JSON request per line from standard input, passes each one to the running `crewdeck-cli run` process, and prints one JSON answer per line.
+It ends when standard input ends.
+
 ## Process model
 
 One core owns one data folder at a time, and only that core writes to the database.
@@ -589,7 +596,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `connect`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
