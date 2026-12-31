@@ -24,15 +24,15 @@ use axum::{Json, Router};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use crewdeck_core::{
-    AgentProfiles, AssistantEvent, AssistantSeat, CodeHosts, DataDirLock, Hooks, ServiceKeys,
-    TaskMover,
+    AgentProfiles, AssistantEvent, AssistantSeat, CodeHosts, DataDirLock, Hooks,
+    KEYS_IN_MEMORY_NOTICE, ServiceKeys, TaskMover, inside_wsl, system_secret_store,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
     AGENT_SESSION_VAR, AgentKind, AnswerCard, CHECK_MINUTES, Card, CardId, CardShape, CareLevel,
     CommandError, CreateSchedule, FinishMode, HookEvent, HookKind, InboxMessage, Keys, Project,
     Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind,
-    TaskId, WorkerLocation, latest_review, latest_review_request,
+    TaskId, WorkerLocation, keys_stay_in_memory, latest_review, latest_review_request,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -607,9 +607,12 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     };
     let assistant_changed = Arc::new(Notify::new());
     let (crew, crew_of_seat) = watch::channel(None);
+    if keys_stay_in_memory() {
+        print_error_line!("crewdeck-cli: {KEYS_IN_MEMORY_NOTICE}");
+    }
     let service_keys = Arc::new(ServiceKeys::new(
         Arc::clone(&store),
-        service_keys::key_store(),
+        system_secret_store(inside_wsl()),
     ));
     let hooks = Arc::new(Hooks::new(
         Arc::clone(&store),

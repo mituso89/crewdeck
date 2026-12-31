@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crewdeck_types::SecretText;
+use crewdeck_types::{SecretText, keys_stay_in_memory};
 
 use crate::APP_IDENTIFIER;
 use crate::wsl::{
@@ -13,6 +13,7 @@ use crate::wsl::{
 };
 
 pub const LEGACY_ANTHROPIC_KEY: &str = "anthropic-api-key";
+pub const KEYS_IN_MEMORY_NOTICE: &str = "CREWDECK_TEST_KEYS_IN_MEMORY is set, so service keys stay in memory and are gone when crewdeck stops; the key store of this computer is not used";
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -26,16 +27,31 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, entry: &str) -> Result<(), SecretError>;
 }
 
-#[must_use]
-pub fn system_secret_store(inside_wsl: bool) -> Arc<dyn SecretStore> {
-    if inside_wsl {
-        Arc::new(WindowsSecretStore::new())
-    } else {
-        Arc::new(KeyringSecretStore)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyPlace {
+    Memory,
+    Keyring,
+    Windows,
+}
+
+const fn key_place(in_memory: bool, inside_wsl: bool) -> KeyPlace {
+    match (in_memory, inside_wsl) {
+        (true, _) => KeyPlace::Memory,
+        (false, true) => KeyPlace::Windows,
+        (false, false) => KeyPlace::Keyring,
     }
 }
 
-pub struct KeyringSecretStore;
+#[must_use]
+pub fn system_secret_store(inside_wsl: bool) -> Arc<dyn SecretStore> {
+    match key_place(keys_stay_in_memory(), inside_wsl) {
+        KeyPlace::Memory => Arc::new(MemorySecretStore::default()),
+        KeyPlace::Keyring => Arc::new(KeyringSecretStore),
+        KeyPlace::Windows => Arc::new(WindowsSecretStore::new()),
+    }
+}
+
+struct KeyringSecretStore;
 
 fn keyring_entry(entry: &str) -> Result<keyring::Entry, SecretError> {
     if let Err(error) = keyring::Entry::store_status() {
@@ -81,15 +97,8 @@ pub struct WindowsSecretStore {
     limit: Duration,
 }
 
-impl Default for WindowsSecretStore {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl WindowsSecretStore {
-    #[must_use]
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self::with_program(WINDOWS_LIMIT, || find_powershell(WINDOWS_SCRIPT))
     }
 
@@ -190,5 +199,22 @@ impl SecretStore for MemorySecretStore {
     fn delete(&self, entry: &str) -> Result<(), SecretError> {
         self.values().remove(entry);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyPlace, key_place};
+
+    #[test]
+    fn keys_that_must_stay_in_memory_never_go_to_a_key_store() {
+        assert_eq!(key_place(true, false), KeyPlace::Memory);
+        assert_eq!(key_place(true, true), KeyPlace::Memory);
+    }
+
+    #[test]
+    fn other_keys_go_to_the_key_store_of_the_system() {
+        assert_eq!(key_place(false, false), KeyPlace::Keyring);
+        assert_eq!(key_place(false, true), KeyPlace::Windows);
     }
 }
