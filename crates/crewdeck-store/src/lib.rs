@@ -2,6 +2,7 @@ mod attachments;
 mod batches;
 mod checks;
 mod code_hosts;
+mod computers;
 mod directions;
 mod error;
 mod hooks;

@@ -1,5 +1,6 @@
 mod checks;
 mod code_hosts;
+mod connect;
 mod hooks;
 mod moving;
 mod second_targets;
@@ -37,6 +38,8 @@ use crewdeck_types::{
     TaskEventKind, TaskId, WorkerLocation, keys_stay_in_memory, latest_review,
     latest_review_request,
 };
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{broadcast, mpsc, watch};
@@ -167,6 +170,7 @@ enum Command {
         #[command(subcommand)]
         command: CodeHostCommand,
     },
+    Connect,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -384,6 +388,7 @@ impl Command {
             | Self::ServiceKey { .. }
             | Self::Hook { .. }
             | Self::CodeHost { .. }
+            | Self::Connect
             | Self::LetComputersIn { state: Some(_) }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
@@ -495,6 +500,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
             HookCommand::Off { hook_id } => hooks::set_enabled(&data_dir, &hook_id, false).await,
             HookCommand::Delete { hook_id } => hooks::delete(&data_dir, &hook_id).await,
         },
+        Command::Connect => connect::connect(&data_dir).await,
     }
 }
 
@@ -821,26 +827,35 @@ pub(crate) async fn send(
     command: CoreCommand,
     wait: Duration,
 ) -> Result<CoreAnswer, String> {
-    let late = |error: reqwest::Error| late_request_error(&error, wait);
     let request = CoreRequest {
         id: RequestId::new(),
         device_id: control.device_id,
         command,
     };
-    let response = client()?
-        .post(format!("{}{DOOR_REQUEST_PATH}", control.url))
-        .timeout(wait)
-        .bearer_auth(&control.token)
-        .json(&request)
-        .send()
-        .await
-        .map_err(late)?;
-    match checked_response(response).await?.json().await.map_err(late)? {
+    match post_to_door(control, DOOR_REQUEST_PATH, &request, wait).await? {
         CoreReply::Done { answer } => Ok(answer),
         CoreReply::AlreadyDone { .. } | CoreReply::Unfinished { .. } => {
             Err("the crewdeck core already had a request with this number; check before you repeat the command".to_owned())
         }
     }
+}
+
+pub(crate) async fn post_to_door<T: DeserializeOwned>(
+    control: &Control,
+    path: &str,
+    input: &impl Serialize,
+    wait: Duration,
+) -> Result<T, String> {
+    let late = |error: reqwest::Error| late_request_error(&error, wait);
+    let response = client()?
+        .post(format!("{}{path}", control.url))
+        .timeout(wait)
+        .bearer_auth(&control.token)
+        .json(input)
+        .send()
+        .await
+        .map_err(late)?;
+    checked_response(response).await?.json().await.map_err(late)
 }
 
 pub(crate) async fn change_settings(
@@ -1631,29 +1646,43 @@ async fn filter_snapshot(
     Ok(snapshot)
 }
 
+pub(crate) enum NoCore {
+    NotRunning(String),
+    WithoutControl(String),
+    Failed(String),
+}
+
 async fn require_running_core(data_dir: &Path) -> Result<Control, String> {
-    if !data_dir.exists() {
-        return Err(format!(
+    running_core(data_dir).await.map_err(|error| match error {
+        NoCore::NotRunning(message) | NoCore::WithoutControl(message) | NoCore::Failed(message) => {
+            message
+        }
+    })
+}
+
+pub(crate) async fn running_core(data_dir: &Path) -> Result<Control, NoCore> {
+    let not_running = || {
+        NoCore::NotRunning(format!(
             "no crewdeck core is running with data folder {}; start one with crewdeck-cli run",
             data_dir.display()
-        ));
+        ))
+    };
+    if !data_dir.exists() {
+        return Err(not_running());
     }
     match DataDirLock::acquire(data_dir) {
         Ok(lock) => {
             drop(lock);
-            Err(format!(
-                "no crewdeck core is running with data folder {}; start one with crewdeck-cli run",
-                data_dir.display()
-            ))
+            Err(not_running())
         }
         Err(crewdeck_core::Error::Busy(_)) => read_control(data_dir).await,
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(NoCore::Failed(error.to_string())),
     }
 }
 
-async fn read_control(data_dir: &Path) -> Result<Control, String> {
+async fn read_control(data_dir: &Path) -> Result<Control, NoCore> {
     let path = data_dir.join(CONTROL_FILE);
-    let client = client()?;
+    let client = client().map_err(NoCore::Failed)?;
     let deadline = Instant::now() + CONTROL_WAIT;
     loop {
         match fs::read_to_string(&path) {
@@ -1666,17 +1695,17 @@ async fn read_control(data_dir: &Path) -> Result<Control, String> {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
+                return Err(NoCore::Failed(format!(
                     "the control file for data folder {} is unavailable: {error}",
                     data_dir.display()
-                ));
+                )));
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!(
+            return Err(NoCore::WithoutControl(format!(
                 "crewdeck is already running on this data folder ({}) without a CLI control server; in the desktop app, turn on Let my other computers in under Settings > Computers, or close the app and start crewdeck-cli run",
                 data_dir.display()
-            ));
+            )));
         }
         tokio::time::sleep(CONTROL_POLL).await;
     }

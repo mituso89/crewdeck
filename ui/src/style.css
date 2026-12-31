@@ -1406,6 +1406,10 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   line-height: 1.5;
 }
 
+.settings-row + .settings-intro {
+  margin-top: 14px;
+}
+
 .settings-group {
   display: flex;
   flex-direction: column;
@@ -1627,6 +1631,27 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   margin-top: 4px;
   max-width: 880px;
   color: var(--hot);
+  font-size: 12.5px;
+  line-height: 1.42;
+  overflow-wrap: anywhere;
+}
+
+.computer-names {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.computer-names .btn {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.computer-agents {
+  margin-top: 4px;
+  color: var(--muted);
   font-size: 12.5px;
   line-height: 1.42;
   overflow-wrap: anywhere;

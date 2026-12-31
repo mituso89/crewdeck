@@ -451,9 +451,13 @@ The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 ## Your other computers
 
-Settings > Computers has the switch `Let my other computers in`, which is off until you turn it on.
+Settings > Computers connects crewdeck to your other computers that run crewdeck, with the SSH sign-in you already have.
+It shows whether each one can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
+
+The switch `Let my other computers in` in the same place is for the other direction, and it is off until you turn it on.
 It lets anyone who can sign in to this computer over SSH as you use this crewdeck from another computer.
-[Your other computers](other-computers.md) explains what it allows and how crewdeck protects it.
+
+[Your other computers](computers.md) explains how to add one, what the switch allows, how crewdeck protects it, and what to do when a computer does not connect.
 
 ## Required checks
 
@@ -1878,6 +1882,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
+- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits).
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - crewdeck cannot wake a sleeping computer.

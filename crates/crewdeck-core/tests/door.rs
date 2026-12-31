@@ -5,13 +5,16 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_core::{CONTROL_FILE, Control, Core, Door, DoorKeeper, Host};
+use crewdeck_core::{
+    CONTROL_FILE, Control, Core, Door, DoorKeeper, Host, LinkAsk, LinkRefusal, LinkResult,
+};
 use crewdeck_types::{
     AGENT_SESSION_VAR, CommandError, CoreAnswer, CoreCommand, CoreReply, CoreRequest, DeviceId,
     NotificationProblem,
 };
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 use reqwest::{Response, StatusCode};
+use serde::Serialize;
 
 #[path = "support/core.rs"]
 mod core;
@@ -37,10 +40,14 @@ fn control(data_dir: &Path) -> Control {
 }
 
 async fn send(control: &Control, token: &str, request: &CoreRequest) -> Response {
+    post(control, "/request", token, request).await
+}
+
+async fn post(control: &Control, path: &str, token: &str, body: &impl Serialize) -> Response {
     reqwest::Client::new()
-        .post(format!("{}/request", control.url))
+        .post(format!("{}{path}", control.url))
         .bearer_auth(token)
-        .json(request)
+        .json(body)
         .send()
         .await
         .unwrap()
@@ -124,6 +131,44 @@ async fn another_computer_is_refused_until_the_switch_is_on() {
         .unwrap();
     let refused = send(&control, &control.token, &request).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    door.close().await;
+    core.store.close().await;
+}
+
+#[tokio::test]
+async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open_core(dir.path(), Arc::new(QuietHost));
+    let door = open_door(&core, DeviceId::new()).await;
+    let control = control(dir.path());
+    let wrong = post(&control, "/link", "wrong", &LinkAsk::Ping).await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    for let_in in [false, true, false] {
+        core.store
+            .writer()
+            .set_let_computers_in(let_in)
+            .await
+            .unwrap();
+        for ask in [LinkAsk::Ping, LinkAsk::About] {
+            let answer: LinkResult = post(&control, "/link", &control.token, &ask)
+                .await
+                .json()
+                .await
+                .unwrap();
+            match answer {
+                LinkResult::Refused { reason, message } => {
+                    assert!(!let_in);
+                    assert_eq!(reason, LinkRefusal::TurnedOff);
+                    assert!(
+                        message.contains("does not let other computers in"),
+                        "{message}"
+                    );
+                }
+                LinkResult::Pong => assert!(let_in && ask == LinkAsk::Ping),
+                LinkResult::About { .. } => assert!(let_in && ask == LinkAsk::About),
+            }
+        }
+    }
     door.close().await;
     core.store.close().await;
 }
@@ -226,6 +271,8 @@ async fn a_program_asks_the_door() {
     let response = send(&control, &control.token, &request).await;
     println!("status {}", response.status().as_u16());
     println!("{}", response.text().await.unwrap());
+    let link = post(&control, "/link", &control.token, &LinkAsk::Ping).await;
+    println!("link {}", link.status().as_u16());
 }
 
 fn program(name: &str, folder: &Path, marked: bool) -> Command {
@@ -251,14 +298,17 @@ async fn a_program_that_an_agent_started_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let core = open_core(dir.path(), Arc::new(QuietHost));
     let door = open_door(&core, DeviceId::new()).await;
-    for (marked, status) in [(false, "status 200"), (true, "status 403")] {
+    for (marked, status, link) in [
+        (false, "status 200", "link 200"),
+        (true, "status 403", "link 403"),
+    ] {
         let folder = dir.path().to_path_buf();
         let shown = tokio::task::spawn_blocking(move || {
             shown_by(program("a_program_asks_the_door", &folder, marked))
         })
         .await
         .unwrap();
-        assert!(shown.contains(status), "{shown}");
+        assert!(shown.contains(status) && shown.contains(link), "{shown}");
         assert_eq!(shown.contains("cannot control crewdeck"), marked);
     }
     door.close().await;

@@ -1,4 +1,5 @@
 mod attachments;
+mod computers;
 mod notices;
 mod updates;
 mod window;
@@ -9,9 +10,9 @@ use std::sync::Arc;
 
 use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
-    AgentProfiles, AwakeKeeper, Core, CoreParts, DataDirLock, DoorKeeper, HookDriver, Host,
-    KEYS_IN_MEMORY_NOTICE, SecretStore, SystemAwake, command_error, inside_wsl, read,
-    system_secret_store, watch_work,
+    AgentProfiles, AwakeKeeper, Computers, Core, CoreParts, DataDirLock, DoorKeeper, HookDriver,
+    Host, KEYS_IN_MEMORY_NOTICE, SecretStore, SshSetup, SystemAwake, command_error, inside_wsl,
+    read, system_secret_store, watch_work,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -24,6 +25,9 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 
 pub use attachments::{checked_picture, read_dropped};
+pub use computers::{
+    add_computer, check_computer, computer_suggestions, computers, remove_computer,
+};
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WslNotices, notices_for,
     system_notices,
@@ -60,6 +64,7 @@ struct StateParts {
 
 pub struct AppState {
     pub core: Arc<Core>,
+    pub computers: Arc<Computers>,
     pub notices: Arc<Notices>,
 }
 
@@ -158,6 +163,10 @@ impl AppState {
             host: Arc::new(host),
         });
         Ok(Self {
+            computers: Arc::new(Computers::new(
+                Arc::clone(&core.store),
+                SshSetup::of_this_computer(&core.data_dir),
+            )),
             core: Arc::new(core),
             notices,
         })
@@ -468,6 +477,19 @@ fn install_ready_state(
     let notices = Arc::clone(&app.state::<AppState>().notices);
     forward_store_changes(app.clone(), Arc::clone(&store));
     forward_notification_changes(app.clone(), notices.subscribe());
+    let computers = Arc::clone(&app.state::<AppState>().computers);
+    tauri::async_runtime::spawn(computers::forward_changes(
+        app.clone(),
+        computers.subscribe(),
+    ));
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = computers.start().await {
+            eprintln!(
+                "crewdeck: the other computers could not be read: {}",
+                error.message
+            );
+        }
+    });
     match AwakeKeeper::start(SystemAwake) {
         Ok(keeper) => {
             tauri::async_runtime::spawn(watch_work(Arc::clone(&store), keeper.clone()));
@@ -618,6 +640,7 @@ async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
     }
     if let Some(state) = app.try_state::<AppState>() {
         state.core.checks.stop().await;
+        state.computers.stop().await;
     }
     if let Some(startups) = app.try_state::<StartupTaskSlot>()
         && let Some(startup) = startups.0.lock().await.take()
@@ -747,6 +770,11 @@ pub fn run() -> Result<(), StartupError> {
             check_notifications_command,
             clipboard_picture_command,
             dropped_files_command,
+            computers::computers_command,
+            computers::computer_suggestions_command,
+            computers::add_computer_command,
+            computers::check_computer_command,
+            computers::remove_computer_command,
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,

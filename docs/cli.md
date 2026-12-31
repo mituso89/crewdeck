@@ -523,7 +523,7 @@ All three require a running [core](#process-model).
 crewdeck-cli --data-dir ./data let-computers-in on
 ```
 
-`let-computers-in on` lets your other computers use this crewdeck over SSH, and `off` stops that; see [Your other computers](other-computers.md).
+`let-computers-in on` lets your other computers use this crewdeck over SSH, and `off` stops that; see [Your other computers](computers.md#let-your-other-computers-in).
 The desktop app has the same setting in Settings > Computers.
 Without a value it prints `other computers that can sign in here over SSH as you are let in` or `other computers are not let in`.
 
@@ -584,6 +584,15 @@ An empty list prints `No hooks.`.
 `--json` prints a JSON array of `Hook` values.
 All of them require a running [core](#process-model).
 
+### `connect`
+
+You do not run this command yourself.
+Another computer's crewdeck starts it here through SSH; see [Your other computers](computers.md).
+It reads one JSON request per line from standard input, passes each one to the running [core](#process-model), and prints one JSON answer per line.
+While [`let-computers-in`](#let-computers-in-onoff) is off, every answer is a refusal.
+When no core is running, the answer says so and the command does not fail.
+It ends when standard input ends.
+
 ## Process model
 
 One core owns one data folder at a time, and only that core writes to the database.
@@ -603,7 +612,7 @@ The token is never printed in command output or errors.
 Each of them sends typed requests with their own numbers to the core, the same requests that the desktop app's window makes, and the core carries out each number once.
 Those control commands never write to the database themselves; some read it, for example to find the project of a folder.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
-The desktop app has a control API only while `Let my other computers in` is on; see [Your other computers](other-computers.md).
+The desktop app has a control API only while `Let my other computers in` is on; see [Your other computers](computers.md#let-your-other-computers-in).
 While that is off and the app holds the data folder, they fail with a one-line error that says so.
 The control API refuses a program that the assistant or a crewmate started, as far as crewdeck can see.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.

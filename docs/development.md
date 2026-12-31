@@ -18,7 +18,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, and keeping the computer awake |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, keeping the computer awake, and the connections to other computers |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core, and for running it as a service |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
@@ -40,6 +40,7 @@ SQLite is bundled, so the store crates need no extra system packages.
 The tests for landing or merging several tasks together and for [moving a task](guide.md#moving-a-task-to-another-computer) need the Git versions named in [the user guide](guide.md#landing-several-tasks-together).
 The `crewdeck-acp` tests need `git` and `node` on your `PATH`, and on Linux and macOS also `/bin/bash` and `/bin/zsh`.
 The `crewdeck-cli` tests also need `/bin/bash` and `/bin/zsh` on Linux and macOS.
+On Linux, the `crewdeck-cli` tests also need the OpenSSH client and server (`openssh-client` and `openssh-server`): they start a throwaway server at `/usr/sbin/sshd` that only this computer can reach, with its own keys and settings.
 Run the tests from your own terminal: the core refuses programs that a crewmate of crewdeck started, so the door and CLI tests fail inside a crewmate's session.
 Projects that finish with a pull request on GitHub or share cards also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
 The UI needs Node 24.
@@ -211,6 +212,7 @@ It also holds `HookMessage`, the format of the [hook messages](hooks.md) for oth
 It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it, and `CoreReply`, the answer to one.
 `Core::act` in `crewdeck-core` is the one place that carries out these requests.
 The app's window reaches it through the `request` command and `Core::answer`; `crewdeck-cli` and other computers reach it through the door, the loopback server that `Door` opens, and `Core::carry_out`, which carries out each request id once.
+Requests that only concern the window or this computer, such as key bindings and the list of other computers, stay Tauri commands of the app, so another computer cannot send them.
 To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.

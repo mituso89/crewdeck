@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crewdeck_types::{
-    AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AddedHook, AgentModel,
-    AgentModelOption, AgentSession, AgentStatusView, AllowAndRemember, AnswerCard,
-    AttachmentContent, Card, CardSharing, ClipboardPicture, CodeHostView, CommandError,
-    Conversation, CoreReply, CoreRequest, CreateSchedule, Direction, DroppedFiles, FileDrag,
-    HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
+    AddComputer, AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AddedComputer,
+    AddedHook, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AllowAndRemember,
+    AnswerCard, AttachmentContent, Card, CardSharing, ClipboardPicture, CodeHostView, CommandError,
+    ComputerView, Conversation, CoreReply, CoreRequest, CreateSchedule, Direction, DroppedFiles,
+    FileDrag, HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
     MergeFiles, MergeReview, MoveResult, MoveTask, MoveView, MovedTasks, NotificationsChanged,
     OpenMovedTask, PictureSupport, Project, ProjectCheck, ProjectCommand, RememberedCommand,
     RemoveProject, ReplaceServiceKey, SaveCodeHost, Schedule, ServiceKey, SetAppSwitch,
@@ -140,6 +140,9 @@ fn schema_document() -> Value {
     generator.subschema_for::<ReplaceServiceKey>();
     generator.subschema_for::<CodeHostView>();
     generator.subschema_for::<SaveCodeHost>();
+    generator.subschema_for::<ComputerView>();
+    generator.subschema_for::<AddComputer>();
+    generator.subschema_for::<AddedComputer>();
     generator.subschema_for::<AllowAndRemember>();
     generator.subschema_for::<ProjectCommand>();
     generator.subschema_for::<RememberedCommand>();

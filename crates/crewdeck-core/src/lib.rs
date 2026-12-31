@@ -2,6 +2,7 @@ mod agent_checks;
 mod awake;
 mod checks;
 mod code_hosts;
+mod computers;
 mod device;
 mod door;
 mod hooks;
@@ -30,6 +31,10 @@ pub use checks::{
     add_project_check, clean_check_folder, delete_project_check, remove_project, set_check_minutes,
 };
 pub use code_hosts::CodeHosts;
+pub use computers::{
+    Computers, LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest,
+    LinkResult, SshSetup,
+};
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
@@ -52,7 +57,7 @@ use crewdeck_types::{
     attachment_name,
 };
 pub use door::{
-    CONTROL_FILE, Control, DOOR_PING_PATH, DOOR_REQUEST_PATH, Door, DoorKeeper,
+    CONTROL_FILE, Control, DOOR_LINK_PATH, DOOR_PING_PATH, DOOR_REQUEST_PATH, Door, DoorKeeper,
     remove_old_control_files, require_computers_let_in,
 };
 pub use hooks::{HookServiceError, Hooks};

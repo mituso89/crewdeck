@@ -10,7 +10,7 @@ use axum::extract::connect_info::Connected;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::{Next, from_fn_with_state};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::serve::IncomingStream;
@@ -24,13 +24,15 @@ use tokio::sync::{OnceCell, oneshot, watch};
 use tokio::task::JoinHandle;
 use tower_http::compression::CompressionLayer;
 
-use crate::{Core, command_error, read};
+use crate::computers::answer_link;
+use crate::{Core, LinkAsk, LinkResult, command_error, read};
 
 pub const DOOR_REQUEST_PATH: &str = "/request";
 pub const DOOR_PING_PATH: &str = "/ping";
+pub const DOOR_LINK_PATH: &str = "/link";
 const REQUEST_MAX_BYTES: usize = 2 * MESSAGE_MAX_BYTES;
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
-const COMPUTERS_NOT_LET_IN: &str = "this computer does not let other computers in; on that computer, turn on Let my other computers in under Settings > Computers, or run crewdeck-cli let-computers-in on";
+pub(crate) const HOW_TO_LET_COMPUTERS_IN: &str = "on that computer, turn on Let my other computers in under Settings > Computers, or run crewdeck-cli let-computers-in on";
 const FROM_AN_AGENT: &str = "a program that the assistant or a crewmate started cannot control crewdeck; the user can do this in the app or in their own terminal";
 
 pub fn require_computers_let_in(reader: &Reader) -> std::result::Result<(), CommandError> {
@@ -39,9 +41,15 @@ pub fn require_computers_let_in(reader: &Reader) -> std::result::Result<(), Comm
         Ok(())
     } else {
         Err(CommandError {
-            message: COMPUTERS_NOT_LET_IN.to_owned(),
+            message: format!(
+                "this computer does not let other computers in; {HOW_TO_LET_COMPUTERS_IN}"
+            ),
         })
     }
+}
+
+pub(crate) async fn computers_are_let_in(core: &Core) -> std::result::Result<(), CommandError> {
+    read(&core.store, |reader| Ok(require_computers_let_in(reader))).await?
 }
 
 #[derive(Clone)]
@@ -127,8 +135,10 @@ impl Door {
             token: Arc::from(control.token.as_str()),
         };
         let routes = Router::new()
-            .route(DOOR_PING_PATH, get(ping))
             .route(DOOR_REQUEST_PATH, post(request))
+            .route(DOOR_LINK_PATH, post(link))
+            .layer(from_fn(refuse_agents))
+            .route(DOOR_PING_PATH, get(ping))
             .layer(DefaultBodyLimit::max(REQUEST_MAX_BYTES))
             .layer(from_fn_with_state(state.clone(), authorize))
             .layer(CompressionLayer::new())
@@ -186,6 +196,18 @@ async fn authorize(
     }
 }
 
+async fn refuse_agents(
+    ConnectInfo(caller): ConnectInfo<Caller>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if caller.is_from_an_agent().await {
+        Refusal::new(StatusCode::FORBIDDEN, FROM_AN_AGENT).into_response()
+    } else {
+        next.run(request).await
+    }
+}
+
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len()
         && left
@@ -201,21 +223,19 @@ async fn ping() -> StatusCode {
 
 async fn request(
     State(state): State<DoorState>,
-    ConnectInfo(caller): ConnectInfo<Caller>,
     request: std::result::Result<Json<CoreRequest>, JsonRejection>,
 ) -> std::result::Result<Json<CoreReply>, Refusal> {
     let Json(request) = request.map_err(|error| Refusal::new(error.status(), error.body_text()))?;
-    if caller.is_from_an_agent().await {
-        return Err(Refusal::new(StatusCode::FORBIDDEN, FROM_AN_AGENT));
-    }
     if request.device_id != state.device_id {
-        read(&state.core.store, |reader| {
-            Ok(require_computers_let_in(reader))
-        })
-        .await?
-        .map_err(|error| Refusal(StatusCode::FORBIDDEN, error))?;
+        computers_are_let_in(&state.core)
+            .await
+            .map_err(|error| Refusal(StatusCode::FORBIDDEN, error))?;
     }
     Ok(Json(state.core.carry_out(request).await?))
+}
+
+async fn link(State(state): State<DoorState>, Json(ask): Json<LinkAsk>) -> Json<LinkResult> {
+    Json(answer_link(ask, &state.core).await)
 }
 
 pub struct DoorKeeper {
