@@ -1,8 +1,8 @@
 mod awake;
 mod checks;
 mod code_hosts;
-mod device;
 mod computers;
+mod device;
 mod hooks;
 mod merge_change;
 mod moving;

@@ -228,6 +228,27 @@ async fn a_computer_behind_a_jump_host_is_added_over_one_connection_that_stays_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_list_is_kept_and_connects_again_after_a_restart() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck();
+    let computers = side.computers();
+    add(&computers, "box").await;
+    let id = computers.list()[0].id;
+    computers.stop().await;
+
+    let computers = side.computers();
+    computers.start().await.unwrap();
+    let kept = &computers.list()[0];
+    assert_eq!((kept.id, kept.address.as_str()), (id, "box"));
+    about(&computers).await;
+    computers.remove(id).await.unwrap();
+
+    let computers = side.computers();
+    computers.start().await.unwrap();
+    assert!(computers.list().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lost_connection_opens_again_by_itself() {
     let side = FarSide::start();
     let _core = side.start_crewdeck();

@@ -1,47 +1,34 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use crewdeck_store::Store;
+use crewdeck_store::{Reader, Store};
 use crewdeck_types::{CommandError, Computer, ComputerId};
 
-pub(super) struct SavedComputers {
-    _store: Arc<Store>,
-    list: Mutex<Vec<Computer>>,
-}
+use crate::{command_error, read};
+
+pub(super) struct SavedComputers(Arc<Store>);
 
 impl SavedComputers {
     pub fn new(store: Arc<Store>) -> Self {
-        Self {
-            _store: store,
-            list: Mutex::default(),
-        }
+        Self(store)
     }
 
     pub async fn list(&self) -> Result<Vec<Computer>, CommandError> {
-        Ok(self
-            .list
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
+        read(&self.0, Reader::computers).await
     }
 
     pub async fn add(&self, address: &str) -> Result<Computer, CommandError> {
-        let computer = Computer {
-            id: ComputerId::new(),
-            name: address.to_owned(),
-            address: address.to_owned(),
-        };
-        self.list
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(computer.clone());
-        Ok(computer)
+        self.0
+            .writer()
+            .add_computer(address.to_owned(), address.to_owned())
+            .await
+            .map_err(|error| command_error(&error))
     }
 
     pub async fn remove(&self, id: ComputerId) -> Result<(), CommandError> {
-        self.list
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|computer| computer.id != id);
-        Ok(())
+        self.0
+            .writer()
+            .remove_computer(id)
+            .await
+            .map_err(|error| command_error(&error))
     }
 }
