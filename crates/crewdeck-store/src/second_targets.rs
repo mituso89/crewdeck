@@ -33,6 +33,16 @@ fn request_row(row: &Row<'_>) -> rusqlite::Result<TaskPullRequest> {
     })
 }
 
+pub(crate) fn of_project(conn: &Connection, project_id: ProjectId) -> Result<Option<SecondTarget>> {
+    Ok(collect(
+        conn,
+        &format!("{SELECT_TARGET} WHERE project_id = ?1"),
+        [project_id.to_string()],
+        target_row,
+    )?
+    .pop())
+}
+
 pub(crate) fn of_task(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskPullRequest>> {
     collect(
         conn,
@@ -56,13 +66,7 @@ impl Reader {
     }
 
     pub fn second_target(&self, project_id: ProjectId) -> Result<Option<SecondTarget>> {
-        Ok(collect(
-            &self.conn,
-            &format!("{SELECT_TARGET} WHERE project_id = ?1"),
-            [project_id.to_string()],
-            target_row,
-        )?
-        .pop())
+        of_project(&self.conn, project_id)
     }
 
     pub fn task_pull_requests(&self, task_id: TaskId) -> Result<Vec<TaskPullRequest>> {

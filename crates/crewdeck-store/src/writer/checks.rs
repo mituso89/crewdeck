@@ -10,7 +10,7 @@ use super::{Writer, moving};
 use crate::batches::{self, BatchState};
 use crate::checks::{self, MINUTE_MS, command_json, has_waiting_run, open_rounds, required};
 use crate::queries;
-use crate::{Error, Result};
+use crate::{Error, Result, second_targets};
 
 fn time_limit_ms(minutes: u32) -> Result<i64> {
     if !(1..=CHECK_MINUTES_MAX).contains(&minutes) {
@@ -114,10 +114,16 @@ impl Writer {
             }
             moving::refuse_while_moving(tx, task_id)?;
             if batches::batch_led_by(tx, task_id, &change.head)?.is_none() {
+                let second = second_targets::of_project(tx, change.project_id)?;
+                let is_second = |round: &CommitIntoTarget| {
+                    second
+                        .as_ref()
+                        .is_some_and(|second| second.branch == round.base)
+                };
                 stop_rounds(tx, &task, now, |round| {
                     let of_batch = batches::batch_led_by(tx, task_id, &round.head)?
                         .is_some_and(|batch| batch.state == BatchState::Open);
-                    Ok(*round != change && !of_batch)
+                    Ok(*round != change && !of_batch && is_second(round) == is_second(&change))
                 })?;
             }
             let checks = required(tx, &change)?;
@@ -360,8 +366,15 @@ fn held_on_card(events: &[TaskEvent], id: CardId) -> Option<String> {
                 Some(head.clone())
             }
             TaskEventKind::PullRequestMergeCardPosted {
-                card_id, task_head, ..
-            } if *card_id == id => task_head.clone().filter(|head| did_not_pass(head)),
+                card_id,
+                task_head,
+                head,
+                ..
+            } if *card_id == id => task_head
+                .iter()
+                .chain([head])
+                .find(|head| did_not_pass(head))
+                .cloned(),
             _ => None,
         })
 }

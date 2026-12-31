@@ -87,6 +87,16 @@ fn save_opened(
     Ok(())
 }
 
+fn is_expired(card: &Card) -> bool {
+    matches!(
+        card.shape,
+        CardShape::Decision {
+            expired_at_ms: Some(_),
+            ..
+        }
+    )
+}
+
 impl Writer {
     pub async fn set_second_target(&self, wanted: SecondTarget) -> Result<SecondTarget> {
         check_required("the branch of the second target", &wanted.branch)?;
@@ -197,6 +207,7 @@ impl Writer {
                 };
                 if let Some(card_id) = merged.tester_card_id
                     && let Some(card) = queries::card(tx, card_id)?
+                    && !is_expired(&card)
                 {
                     return Ok(card);
                 }

@@ -126,15 +126,6 @@ impl Git {
         Ok(ready(commit, SecondCommitMade::OwnChange))
     }
 
-    pub async fn second_fix(&self, wanted: &SecondTarget<'_>, target: &str) -> Result<SecondFix> {
-        let first = self.target_from_origin(wanted.first).await?;
-        let start = match self.own_change(wanted, &first).await? {
-            Some(own) => own.start,
-            None => self.fork_of(&first, wanted.head).await?,
-        };
-        self.fix(wanted, target, &start, Vec::new()).await
-    }
-
     pub async fn push_second_branch(&self, task_id: TaskId, commit: &str) -> Result<()> {
         let branch = Self::second_branch_name(task_id);
         let _fetching = self.fetch_remote_heads().await?;
