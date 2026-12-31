@@ -72,7 +72,7 @@ impl Forge {
         let dir = PathBuf::from(&project.repo_path);
         let code_host = self.host_of(&first.url);
         let mut rule = code_host.branch_rule(&dir, &first.url).await?;
-        if matches!(rule, BranchRule::Hidden | BranchRule::Unknown) {
+        if code_host.reports_behind() && matches!(rule, BranchRule::Hidden | BranchRule::Unknown) {
             let git = self.git(project);
             for offer in offers {
                 if git.builds_on(&offer.head, target).await? {

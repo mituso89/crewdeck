@@ -1,7 +1,7 @@
 # Merging several pull requests together
 
 When you merge one pull request, the target branch moves, and nobody has checked the next one against the new state.
-So when two or more finished tasks of a `Pull request` project are ready for the same target branch, crewdeck offers one extra card: `Merge these 3 pull requests?`.
+So when two or more finished tasks of a `Pull request` project on GitHub or GitLab are ready for the same target branch, crewdeck offers one extra card: `Merge these 3 pull requests?`.
 crewdeck joins them on your computer first, checks the result, and after one press merges them one by one.
 
 You do not ask for this card, and the assistant does not write it; crewdeck makes it.
@@ -95,8 +95,10 @@ The end of the checks is news, so there a new combined review can follow without
 - **crewdeck does not know that rule.**
   GitHub shows a classic branch protection rule only to administrators of the repository, so your account may see that a rule exists but not what it says.
   GitLab can leave out the project's merge method, or name one that crewdeck does not know.
-  On Azure DevOps, crewdeck never knows the rule beforehand.
-  crewdeck then looks for a pull request that is behind the target branch and may still merge.
+  On GitHub and GitLab, crewdeck then looks for a pull request that is behind the target branch and may still merge.
   Without that proof, it offers no shared card and says why.
+- **The project is on Azure DevOps.**
+  crewdeck cannot yet tell whether Azure DevOps accepts a branch that is behind its target, and a ready pull request is no proof there.
+  So for now each pull request keeps its own card, and crewdeck says why once for each target branch.
 - **Fewer than two tasks fit together.**
 - **Your Git is older than 2.41.**

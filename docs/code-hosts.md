@@ -145,8 +145,9 @@ It never asks to bypass a policy, to delete the branch or to change linked work 
 - Azure DevOps does not say beforehand whether your account may complete the pull request, so that refusal comes after the press.
 - crewdeck does not merge when a policy forbids squashing; the card then says to merge on Azure DevOps.
 
-One press can merge several pull requests [together](pull-request-batches.md) only after crewdeck saw an open one that is behind its target branch and that Azure DevOps still calls ready.
-Until then, each pull request keeps only its own card.
+For now, one press never merges several pull requests [together](pull-request-batches.md) on Azure DevOps: each pull request keeps only its own card.
+crewdeck cannot yet tell whether Azure DevOps accepts a branch that is behind its target.
+A pull request that is behind and still ready is no proof, because a build policy can ask for a new build each time the target branch moves.
 
 ### Limits
 
@@ -192,6 +193,9 @@ A host answers five calls:
 `merges_in_background` says whether the host can still be merging after it accepted a merge.
 It is true for Azure DevOps only.
 On such a host, an open pull request at another commit does not prove that a sent merge did nothing, so the merge stays unclear.
+`reports_behind` says whether the host tells when a pull request must first be brought up to date with its target.
+It is false for Azure DevOps only.
+On such a host, `Ready` does not prove that a branch may be behind.
 
 `read` fills in `MergeReadiness`, which holds facts in crewdeck's own words:
 
@@ -228,6 +232,8 @@ Rules for a new host:
   Use `Hidden` only when the host shows that a rule exists but not what it says to this account, because the user is told so.
   Use `Unknown` when the host gives no answer, or one that you do not know.
   After `Hidden` or `Unknown`, crewdeck needs an open pull request that is behind its target and still `Ready` as proof.
+- Answer `reports_behind` with true only when the host has a state for `Behind`.
+  Without one, crewdeck looks for no proof, and each pull request keeps its own card.
 
 The GitHub part is `src/gh.rs`, the GitLab part is `src/gitlab.rs`, and the Azure DevOps part is `src/azure.rs` with its folder.
 

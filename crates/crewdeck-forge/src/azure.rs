@@ -63,6 +63,10 @@ impl CodeHost for AzureDevOps {
         true
     }
 
+    fn reports_behind(&self) -> bool {
+        false
+    }
+
     fn find<'a>(
         &'a self,
         _dir: &'a Path,

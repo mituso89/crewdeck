@@ -70,6 +70,10 @@ impl CodeHost for ScriptedHost {
         false
     }
 
+    fn reports_behind(&self) -> bool {
+        true
+    }
+
     fn find<'a>(
         &'a self,
         _dir: &'a Path,

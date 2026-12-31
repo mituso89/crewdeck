@@ -848,8 +848,9 @@ async fn an_azure_devops_origin_without_a_repository_is_explained() {
 }
 
 #[tokio::test]
-async fn pull_requests_share_a_card_only_when_one_that_is_behind_its_target_is_ready() {
+async fn a_ready_pull_request_that_is_behind_its_target_does_not_allow_a_shared_card() {
     let fixture = Fixture::opened().await;
+    fixture.azure.set("mergeStatus", json!("succeeded"));
     fixture.card().await;
     let reader = fixture.store.reader().unwrap();
     let project = reader.projects().unwrap().remove(0);
@@ -858,29 +859,25 @@ async fn pull_requests_share_a_card_only_when_one_that_is_behind_its_target_is_r
         &reader.cards(fixture.task).unwrap(),
     )
     .unwrap();
-    let offers = [offer];
     let repo = Path::new(&project.repo_path);
-    let keeps_apart = async |target: &str| {
-        fixture
-            .forge
-            .keeps_apart(&project, &offers, target)
-            .await
-            .unwrap()
-    };
-    let not_known = "crewdeck does not know whether Azure DevOps merges a pull request into main";
-
-    let not_behind = keeps_apart(&git(repo, &["rev-parse", "main"])).await;
-    assert!(not_behind.unwrap().contains(not_known));
-
     git(repo, &["commit", "-q", "--allow-empty", "-m", "moved"]);
     git(repo, &["push", "-q", "origin", "main"]);
     let moved = git(repo, &["rev-parse", "main"]);
-    for not_ready in ["rejectedByPolicy", "queued", "soon"] {
-        fixture.azure.set("mergeStatus", json!(not_ready));
-        let reason = keeps_apart(&moved).await;
-        assert!(reason.unwrap().contains(not_known), "{not_ready}");
-    }
+    let calls = fixture.azure.lock().calls.len();
 
-    fixture.azure.set("mergeStatus", json!("succeeded"));
-    assert_eq!(keeps_apart(&moved).await, None);
+    let reason = fixture
+        .forge
+        .keeps_apart(&project, &[offer], &moved)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        reason.contains(
+            "crewdeck does not know whether Azure DevOps merges a pull request into main when its branch is not up to date with main."
+        ),
+        "{reason}"
+    );
+    assert_eq!(fixture.azure.lock().calls.len(), calls);
+    assert_eq!(offered(&fixture.card().await)[0], MERGE_OPTION_ID);
 }

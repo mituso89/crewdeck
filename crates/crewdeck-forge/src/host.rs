@@ -11,6 +11,8 @@ pub(crate) trait CodeHost: Debug + Send + Sync {
 
     fn merges_in_background(&self) -> bool;
 
+    fn reports_behind(&self) -> bool;
+
     fn find<'a>(
         &'a self,
         dir: &'a Path,

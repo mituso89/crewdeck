@@ -1220,7 +1220,7 @@ If someone merges the task's current reviewed commit on GitHub, crewdeck finishe
 Nobody pressed anything in that case, so if the worktree holds ignored files, crewdeck keeps the worktree and its branch, and the receipt says why and how to remove them.
 The same holds when you press `Merge` or `Discard` but the pull request had already been merged on GitHub, and when the answer to a merge was lost and crewdeck sees the merge later.
 
-When two or more pull requests of a project are ready for the same target branch, one more card can merge them with one press; see [Merging several pull requests together](pull-request-batches.md).
+When two or more pull requests of a project are ready for the same target branch, one more card can merge them with one press, but not on Azure DevOps yet; see [Merging several pull requests together](pull-request-batches.md).
 
 **What the card offers in each case.**
 The columns are the pull request on GitHub; the rows compare it with the task's commit on this computer.
@@ -1873,7 +1873,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Land refuses when the target checkout has uncommitted changes to tracked files.
 - Land refuses when it would overwrite or remove an untracked or ignored file in the target checkout.
 - Landing several tasks and merging several pull requests together need Git 2.41 or newer.
-- crewdeck merges several pull requests together only when the repository does not ask for up-to-date branches; see [When there is no shared card](pull-request-batches.md#when-there-is-no-shared-card).
+- crewdeck merges several pull requests together only on GitHub and GitLab, and only when the repository does not ask for up-to-date branches; see [When there is no shared card](pull-request-batches.md#when-there-is-no-shared-card).
 - The reviewer of tasks that land or merge together gets the files attached to the first task only.
 - Ignored files are never copied to kept refs and are removed with the task worktree, unless the task finished without a press; then the worktree is kept.
 - Reviews stop without a verdict after thirty minutes.

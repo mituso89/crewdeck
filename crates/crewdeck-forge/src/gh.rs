@@ -49,6 +49,10 @@ impl CodeHost for Gh {
         false
     }
 
+    fn reports_behind(&self) -> bool {
+        true
+    }
+
     fn find<'a>(
         &'a self,
         dir: &'a Path,
