@@ -1,4 +1,8 @@
-#![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test helpers fail fast on setup errors"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
