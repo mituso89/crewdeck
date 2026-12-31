@@ -98,6 +98,7 @@ There are six events.
 `check.failed` covers two kinds of checks: the project's own [required checks](checks.md), which crewdeck runs on this computer, and every check on the task's pull request.
 Each kind is sent once for each check that failed on a commit, not again when the card is refreshed or the same check fails again on that commit.
 When tasks pass alone but their combined commit for [landing](guide.md#landing-several-tasks-together) or [merging](pull-request-batches.md) together does not, no `check.failed` is sent, because no single task failed; the shared card that says so sends `card.waiting`.
+In a project with a [second target](two-pull-requests.md), the events cover both pull requests of a task, but `task.finished` is sent only when the whole task ends, with the `url` of the first one.
 
 | Event | When |
 |---|---|
