@@ -477,6 +477,9 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingOnPullRequest => {
             "The pull request has a card that shows its state.".to_owned()
         }
+        ActionKind::WaitingForTester => {
+            "The work is with the tester; its card waits for what the tester says.".to_owned()
+        }
         ActionKind::WaitedForChecks { started: true } => "Started the required checks.".to_owned(),
         ActionKind::WaitedForChecks { started: false } => {
             "The required checks are still running.".to_owned()
@@ -1420,6 +1423,19 @@ mod tests {
         assert_eq!(
             action_reply(&waiting).as_deref(),
             Some("The independent review is still running.")
+        );
+    }
+
+    #[test]
+    fn a_task_with_the_tester_is_not_called_settled_or_waiting_for_a_merge() {
+        let waiting = [TurnAction {
+            task_id: TaskId::new(),
+            kind: ActionKind::WaitingForTester,
+            confirmed: true,
+        }];
+        assert_eq!(
+            action_reply(&waiting).as_deref(),
+            Some("The work is with the tester; its card waits for what the tester says.")
         );
     }
 }

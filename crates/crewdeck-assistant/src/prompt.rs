@@ -932,6 +932,9 @@ fn describe_action(action: &TurnAction, tasks: &[KeyedTask]) -> String {
         ActionKind::WaitingOnPullRequest => format!(
             "offered the pull request card on task {task}; the task is waiting for the user's answer and is not settled yet"
         ),
+        ActionKind::WaitingForTester => format!(
+            "settle_task on task {task} found the work with the tester; its card is waiting for the user's answer and the task is not settled yet"
+        ),
         ActionKind::WaitedForChecks { started: true } => {
             format!("started the required checks on task {task}")
         }

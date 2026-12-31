@@ -69,6 +69,7 @@ pub(crate) enum ActionKind {
     SettledTask { state: TaskState },
     WaitingOnLocalMerge,
     WaitingOnPullRequest,
+    WaitingForTester,
     WaitedForReview { started: bool },
     WaitedForChecks { started: bool },
     ShowedFailedChecks,
@@ -225,6 +226,8 @@ where
                             started: value.get("started").and_then(Value::as_bool) == Some(true),
                         }
                     })
+                } else if value.get("testerCard").is_some() {
+                    Some(ActionKind::WaitingForTester)
                 } else if value.get("waitingFor").and_then(Value::as_str) == Some(PULL_REQUEST_WAIT)
                 {
                     Some(ActionKind::WaitingOnPullRequest)
@@ -1221,7 +1224,8 @@ where
                 posted,
                 target,
             } => {
-                self.journal_standalone(task_id, &kind).await?;
+                self.journal_standalone(task_id, &ActionKind::WaitingForTester)
+                    .await?;
                 Ok(Some(json!({
                     "task": task_json(&task, Some(project)),
                     "testerCard": card,
