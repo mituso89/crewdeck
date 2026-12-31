@@ -43,7 +43,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=exec
-ExecStart=:{} --data-dir {} run
+ExecStart=:{} {}
 Restart=on-failure
 RestartSec=30
 KillMode=mixed
@@ -53,8 +53,12 @@ OOMPolicy=continue
 WantedBy=default.target
 ",
             quoted(program),
-            quoted(data_dir)
+            self.data_dir_arguments(data_dir)
         )
+    }
+
+    fn data_dir_arguments(&self, data_dir: &str) -> String {
+        format!("--data-dir {} run", quoted(data_dir))
     }
 
     fn log_command(&self) -> String {

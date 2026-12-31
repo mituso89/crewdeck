@@ -45,6 +45,7 @@ enum Started {
 trait ServiceManager {
     fn file(&self) -> &Path;
     fn definition(&self, program: &str, data_dir: &str) -> String;
+    fn data_dir_arguments(&self, data_dir: &str) -> String;
     fn log_command(&self) -> String;
     async fn state(&self) -> Result<State, String>;
     async fn start(&self) -> Result<Started, String>;
@@ -90,16 +91,32 @@ async fn turn_on<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), 
     };
     fs::create_dir_all(data_dir).map_err(folder_error)?;
     let data_dir = data_dir.canonicalize().map_err(folder_error)?;
-    let definition = manager.definition(plain_path(&program)?, plain_path(&data_dir)?);
-    let unchanged = fs::read_to_string(manager.file()).is_ok_and(|saved| saved == definition);
+    let folder = plain_path(&data_dir)?;
+    let definition = manager.definition(plain_path(&program)?, folder);
+    let earlier = read_definition(manager.file())?;
     let state = manager.state().await?;
-    let started = if unchanged && state.on && state.running {
+    let started = if state.on && state.running && earlier.as_ref() == Some(&definition) {
         Started::Now
     } else {
-        manager.stop().await?;
-        require_free_data_folder(&data_dir).await?;
-        write_definition(manager.file(), &definition)?;
-        manager.start().await?
+        let folder_arguments = manager.data_dir_arguments(folder);
+        let holds_folder = state.running
+            && earlier
+                .as_ref()
+                .is_some_and(|earlier| earlier.contains(&folder_arguments));
+        if !holds_folder {
+            require_free_data_folder(&data_dir).await?;
+        }
+        match replace_service(manager, &data_dir, &definition).await {
+            Ok(started) => started,
+            Err(error) => {
+                return Err(match put_back(manager, earlier, state).await {
+                    Ok(()) => error,
+                    Err(second) => {
+                        format!("{error}; the earlier state could not be put back: {second}")
+                    }
+                });
+            }
+        }
     };
     match started {
         Started::Now => {
@@ -115,6 +132,33 @@ async fn turn_on<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), 
         ),
     }
     print_notes(manager).await
+}
+
+async fn replace_service<M: ServiceManager>(
+    manager: &M,
+    data_dir: &Path,
+    definition: &str,
+) -> Result<Started, String> {
+    manager.stop().await?;
+    require_free_data_folder(data_dir).await?;
+    write_definition(manager.file(), definition)?;
+    manager.start().await
+}
+
+async fn put_back<M: ServiceManager>(
+    manager: &M,
+    earlier: Option<String>,
+    state: State,
+) -> Result<(), String> {
+    manager.stop().await?;
+    let Some(earlier) = earlier else {
+        return manager.forget().await;
+    };
+    write_definition(manager.file(), &earlier)?;
+    if state.on || state.running {
+        manager.start().await?;
+    }
+    Ok(())
 }
 
 async fn turn_off<M: ServiceManager>(manager: &M) -> Result<(), String> {
@@ -176,6 +220,14 @@ async fn require_free_data_folder(data_dir: &Path) -> Result<(), String> {
             "crewdeck is already running on this data folder ({folder}); close the desktop app or stop crewdeck-cli run, then try again"
         )),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+fn read_definition(file: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(file) {
+        Ok(definition) => Ok(Some(definition)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{} could not be read: {error}", file.display())),
     }
 }
 

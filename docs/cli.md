@@ -73,6 +73,7 @@ crewdeck-cli service status
 The service runs this `crewdeck-cli` with the full path of the data folder.
 When the service is already running with the same program and data folder, `on` leaves it alone.
 When another core or the desktop app holds the data folder, `on` fails with one line and changes nothing.
+When the service cannot be started, `on` fails with one line and puts back the service that was there before.
 
 `on` prints where the core runs, and on Linux the line for an administrator while the service cannot start without a login:
 

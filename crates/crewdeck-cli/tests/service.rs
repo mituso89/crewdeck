@@ -11,6 +11,7 @@ mod support;
 mod with_scripted_systemd {
     use std::path::{Path, PathBuf};
     use std::process::Output;
+    use std::time::{Duration, Instant};
 
     use crewdeck_core::DataDirLock;
 
@@ -48,6 +49,19 @@ mod with_scripted_systemd {
 
         fn unit(&self) -> PathBuf {
             self.path("config/systemd/user/crewdeck.service")
+        }
+
+        fn install_earlier_service(&self, data: &Path) -> String {
+            std::fs::create_dir_all(data).expect("data folder");
+            let data = data.canonicalize().expect("full data folder path");
+            let unit = format!(
+                "[Service]\nExecStart=:\"/earlier/crewdeck-cli\" --data-dir \"{}\" run\n",
+                data.display()
+            );
+            let file = self.unit();
+            std::fs::create_dir_all(file.parent().expect("unit folder")).expect("unit folder");
+            std::fs::write(file, &unit).expect("earlier unit");
+            unit
         }
 
         fn service(&self, action: &str) -> Output {
@@ -90,6 +104,95 @@ mod with_scripted_systemd {
         );
         assert!(!computer.unit().exists());
         assert!(!computer.calls().contains("enable"), "{}", computer.calls());
+    }
+
+    #[test]
+    fn a_refused_on_leaves_the_earlier_service_alone() {
+        for (state, folder) in [
+            ("active", "other data"),
+            ("activating", "other data"),
+            ("activating", "data"),
+        ] {
+            let computer = Computer::new(
+                &INSTALLED.replace("echo active", &format!("echo {state}")),
+                "no",
+            );
+            let earlier = computer.install_earlier_service(&computer.path(folder));
+            let data = computer.path("data");
+            std::fs::create_dir_all(&data).unwrap();
+            let _open_app = DataDirLock::acquire(&data).unwrap();
+
+            let output = computer.service("on");
+
+            let stderr = text(&output.stderr);
+            let calls = computer.calls();
+            assert_eq!(output.status.code(), Some(1), "{state} {folder}: {stderr}");
+            assert!(
+                stderr.contains("crewdeck is already running on this data folder"),
+                "{state} {folder}: {stderr}"
+            );
+            assert!(!calls.contains("--user stop"), "{state} {folder}: {calls}");
+            assert!(!calls.contains("--user start"), "{state} {folder}: {calls}");
+            assert_eq!(std::fs::read_to_string(computer.unit()).unwrap(), earlier);
+        }
+    }
+
+    const STARTS_ONLY_THE_EARLIER: &str = r#"case "$*" in
+*ActiveState*) echo active;;
+*UnitFileState*) echo enabled;;
+"--user start"*)
+  grep -q /earlier/ "$XDG_CONFIG_HOME/systemd/user/crewdeck.service" || { echo 'no such program' >&2; exit 1; }
+  echo earlier service started >> "$XDG_CONFIG_HOME/../calls";;
+esac"#;
+
+    #[test]
+    fn a_failing_start_brings_the_earlier_service_back() {
+        for folder in ["other data", "data"] {
+            let computer = Computer::new(STARTS_ONLY_THE_EARLIER, "no");
+            let running_on = computer.path(folder);
+            let earlier = computer.install_earlier_service(&running_on);
+            let running = DataDirLock::acquire(&running_on).unwrap();
+
+            let output = std::thread::scope(|scope| {
+                let on = scope.spawn(|| computer.service("on"));
+                let deadline = Instant::now() + DEADLINE;
+                while !computer.calls().contains("--user stop") && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                drop(running);
+                on.join().unwrap()
+            });
+
+            let stderr = text(&output.stderr);
+            let calls = computer.calls();
+            assert_eq!(output.status.code(), Some(1), "{folder}: {stderr}");
+            assert_eq!(stderr.lines().count(), 1, "{folder}: {stderr}");
+            assert!(stderr.contains("no such program"), "{folder}: {stderr}");
+            assert_eq!(std::fs::read_to_string(computer.unit()).unwrap(), earlier);
+            assert!(
+                calls.ends_with("earlier service started\n"),
+                "{folder}: {calls}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failing_first_start_installs_nothing() {
+        let computer = Computer::new(
+            r#"case "$*" in
+*ActiveState*) echo inactive;;
+"--user start"*) echo 'no such program' >&2; exit 1;;
+esac"#,
+            "no",
+        );
+
+        let output = computer.service("on");
+
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains("no such program"), "{stderr}");
+        assert!(!computer.unit().exists());
     }
 
     #[test]

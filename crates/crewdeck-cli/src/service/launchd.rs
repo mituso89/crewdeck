@@ -57,9 +57,7 @@ impl ServiceManager for Launchd {
 	<key>ProgramArguments</key>
 	<array>
 		<string>{program}</string>
-		<string>--data-dir</string>
-		<string>{data_dir}</string>
-		<string>run</string>
+		{data_dir_arguments}
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -82,8 +80,17 @@ impl ServiceManager for Launchd {
 </plist>
 "#,
             program = escaped(program),
-            data_dir = escaped(data_dir),
+            data_dir_arguments = self.data_dir_arguments(data_dir),
             log = escaped(&self.log.to_string_lossy()),
+        )
+    }
+
+    fn data_dir_arguments(&self, data_dir: &str) -> String {
+        format!(
+            "<string>--data-dir</string>
+		<string>{}</string>
+		<string>run</string>",
+            escaped(data_dir)
         )
     }
 

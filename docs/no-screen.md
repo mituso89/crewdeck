@@ -140,6 +140,8 @@ On a Mac, use System Settings > Energy, and switch on `Prevent automatic sleepin
 - **Agents.** The service does not read your shell's settings, but crewdeck looks up agent programs as described in [the user guide](guide.md#how-crewdeck-finds-agent-programs).
   Other variables from your shell files, such as a proxy, are not there.
   On Linux, add them with `systemctl --user edit crewdeck.service`.
+  Then run `service off` and `service on`, because a running crewdeck does not see the change.
+  Your variables stay, because `service off` keeps the file that they are in.
 - **Git over SSH.** A key with a passphrase needs an SSH agent, and the service has none.
   Use a key that Git can use without asking, or HTTPS.
 - **Saved keys.** A Linux server often has no key store.
