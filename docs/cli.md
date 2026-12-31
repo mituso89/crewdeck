@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -100,7 +100,7 @@ crewdeck-cli --data-dir ./data say --project ~/src/example "add hello.txt"
 `say` sends one user message to the assistant through the same core path as the desktop UI input.
 The project is `--project` or the current directory.
 The CLI makes the path absolute, and the core resolves its git root and registers the project when needed.
-A running `crewdeck-cli run` process is required.
+A running [core](#process-model) is required.
 The success output is:
 
 ```text
@@ -156,7 +156,7 @@ The builder model of a cloud worker can be unknown; [the user guide](guide.md#re
 Under `quick` care, that review is skipped.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
-A running `crewdeck-cli run` process is required.
+A running [core](#process-model) is required.
 The success output is `project <name> care is now <quick|default>`.
 
 ### `worker-location <local|cloud>`
@@ -170,7 +170,7 @@ crewdeck-cli --data-dir ./data worker-location --project ~/src/example cloud
 `cloud` needs Devin as the project's crew agent, and `crew-agent claude` or `crew-agent codex` sets the location back to `local`.
 `cloud` runs them in Devin's cloud; see [Devin cloud workers](guide.md#devin-cloud-workers) for the requirements and what comes back.
 The project is `--project` or the current directory.
-A running `crewdeck-cli run` process is required.
+A running [core](#process-model) is required.
 The success output is `project <name> worker location is now <local|cloud>`.
 
 ### `finish-mode <land|pull-request>`
@@ -185,7 +185,7 @@ crewdeck-cli --data-dir ./data finish-mode --project ~/src/example pull-request
 The pull request is merged only after `merge` is answered on its card; see [Pull request](guide.md#pull-request).
 A task that already has a merge card or a pull request keeps the way it started with.
 The project is `--project` or the current directory.
-A running `crewdeck-cli run` process is required.
+A running [core](#process-model) is required.
 The success output starts with `project <name> finish mode is now <land|pull-request>;` and then says what is pushed.
 
 ### `second-target`
@@ -209,7 +209,7 @@ also opens a pull request to <branch>; the first one is <a draft|ready>, label <
 
 `--json` prints the `SecondTarget` value, or `null`.
 The project is `--project` or the current directory, and it must already be registered.
-`show` reads the database directly; the others require a running `crewdeck-cli run` process.
+`show` reads the database directly; the others require a running [core](#process-model).
 
 ### `reviewer-model <MODEL|auto>`
 
@@ -229,7 +229,7 @@ If automatic selection cannot find a model different from the builder model, the
 To continue, change the pin or set `quick` care, then tell the assistant to continue.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
-A running `crewdeck-cli run` process is required.
+A running [core](#process-model) is required.
 The success output is `project <name> reviewer model is now <model|automatic>`.
 
 ### `builder-model [MODEL|auto]`
@@ -246,7 +246,7 @@ It is used only when the project's crew agent is Claude.
 A change applies to the next crewmate that starts; a running one keeps its model.
 The desktop app has the same setting in Settings > Projects.
 The project is `--project` or the current directory.
-With a value, a running `crewdeck-cli run` process is required.
+With a value, a running [core](#process-model) is required.
 The success output is `project <name> Claude builder model is now <model|automatic>`, and without a value `project <name> Claude builder model is <model|automatic>`; when the crew agent is not Claude, the line also says so.
 
 ### `crew-agent [devin|claude|codex]`
@@ -261,7 +261,7 @@ It does not change the assistant.
 A task keeps the agent of its first builder for every later builder, even if the project setting changes later.
 Before choosing Codex, read [what its builders can access](guide.md#what-workers-can-read): they are not sandboxed on Windows by default, and your own Codex rules can bypass crewdeck on every platform.
 The user guide lists [the model each agent uses](guide.md#claude-and-codex) and [which agent reviews the work](guide.md#review).
-With an agent value, a running `crewdeck-cli run` process is required.
+With an agent value, a running [core](#process-model) is required.
 Without an agent value, the CLI reads the store and does not need the core to run.
 The project is `--project` or the current directory, and an unregistered project is an error.
 The success outputs are `project <name> crew agent is now <agent>` and `project <name> crew agent is <agent>`.
@@ -276,7 +276,7 @@ crewdeck-cli --data-dir ./data assistant-agent
 `assistant-agent` sets or shows the agent the assistant uses, for the whole app.
 A change while the core runs finishes the current turn first, for up to one minute, and then starts the other agent; waiting messages are kept.
 `run` prints `the assistant now runs on <agent>` when the change is done.
-With an agent value, a running `crewdeck-cli run` process is required.
+With an agent value, a running [core](#process-model) is required.
 Without one, the CLI reads the store and does not need the core to run.
 The user guide explains [the first choice and the limits on Claude](guide.md#choosing-the-assistant-and-the-reviewer).
 
@@ -289,7 +289,7 @@ crewdeck-cli --data-dir ./data reviewer-agent
 
 `reviewer-agent` sets or shows the agent that runs reviews, for the whole app.
 `auto` is the default and uses the same agent as the assistant.
-With a value, a running `crewdeck-cli run` process is required.
+With a value, a running [core](#process-model) is required.
 Without one, the CLI reads the store and does not need the core to run.
 
 ### `cards [--json]`
@@ -361,7 +361,7 @@ See [Pull request](guide.md#pull-request) for what each choice does.
 Ignored files are deleted with the worktree after `merge`, `discard` or `finish`; if the pull request was merged on its code host without a press that caused it, a worktree with ignored files is kept.
 An answer to either kind of merge card is carried out by the assistant rather than by the answering command itself.
 If the assistant is down, the answer stays stored and is carried out when the assistant is back.
-A running `crewdeck-cli run` process is required.
+A running [core](#process-model) is required.
 The success output is:
 
 ```text
@@ -417,7 +417,7 @@ crewdeck-cli --data-dir ./data open-moved 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012
 Running it twice does not open two tasks.
 The success output is `opened task <new-task-id> (<title>)`, or `already opened here as task <task-id> (<title>)` when this computer already opened the version that is on GitHub.
 
-`move`, `moved` and `open-moved` require a running `crewdeck-cli run` process; see [Process model](#process-model) for how long they wait.
+`move`, `moved` and `open-moved` require a running [core](#process-model); see [Process model](#process-model) for how long they wait.
 When the command is stopped before the answer arrives, the core still finishes the work.
 
 ### `schedule`
@@ -459,7 +459,7 @@ An empty list prints `No schedules.`.
 `resume` plans the next run from now and does not make up runs that fell while the schedule was paused.
 `delete` removes the schedule and its future runs and leaves tasks from earlier runs alone.
 `list` never takes the lock and never writes, like `tasks`.
-`create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` process.
+`create`, `pause`, `resume`, and `delete` require a running [core](#process-model).
 
 Schedules fire only while a core, either the desktop app or `crewdeck-cli run`, owns the data folder.
 When a core starts after a schedule missed one or more runs, that schedule runs once right away and then continues on its rule.
@@ -489,7 +489,7 @@ Give the whole command as one quoted argument.
 `add`, `time` and `delete` print `added`, `changed` or `deleted` and the same text as `list`.
 `clean` removes the project's check folder, and says so when there is none.
 The project is `--project` or the current directory, and it must already be registered.
-`list` reads the database directly; the others require a running `crewdeck-cli run` process.
+`list` reads the database directly; the others require a running [core](#process-model).
 
 ### `code-host`
 
@@ -515,7 +515,17 @@ The end of the line says so when the token is missing or is only in memory.
 An empty list prints `No code hosts.`.
 `--json` prints a JSON array of `CodeHostView` values.
 `add` prints `saved` and then the whole list, and `delete` prints `deleted code host <host-id> and its access token`.
-All three require a running `crewdeck-cli run` process.
+All three require a running [core](#process-model).
+
+### `let-computers-in [on|off]`
+
+```sh
+crewdeck-cli --data-dir ./data let-computers-in on
+```
+
+`let-computers-in on` lets your other computers use this crewdeck over SSH, and `off` stops that; see [Your other computers](other-computers.md).
+The desktop app has the same setting in Settings > Computers.
+Without a value it prints `other computers that can sign in here over SSH as you are let in` or `other computers are not let in`.
 
 ### `service-key`
 
@@ -539,7 +549,7 @@ A key that is only in memory has a second, indented line with the reason; see [W
 An empty list prints `No service keys.`.
 `--json` prints a JSON array of `ServiceKey` values.
 `add` prints `added` and the same text as `list`, and `delete` prints `deleted service key <key-id>`.
-All three require a running `crewdeck-cli run` process, because only the core knows the keys that are only in memory.
+All three require a running [core](#process-model), because only the core knows the keys that are only in memory.
 
 ### `hook`
 
@@ -572,7 +582,7 @@ For `script` and `before-start`, the program and its arguments follow after `--`
 
 An empty list prints `No hooks.`.
 `--json` prints a JSON array of `Hook` values.
-All of them require a running `crewdeck-cli run` process.
+All of them require a running [core](#process-model).
 
 ## Process model
 
@@ -583,16 +593,19 @@ The core that [`service`](#service) starts is a `crewdeck-cli run` core too, so 
 A second `run` on a locked data folder exits with the one-line error `crewdeck is already running on this data folder (<data>)`.
 A second app on that folder opens its window with a notice and a retry button instead.
 Both retry the lock for up to two seconds so a short `say` or `answer` probe cannot make startup fail.
-While `run` owns the lock, it removes any stale control files, starts a private loopback control API, and writes `<data>/cli-control.json` with its URL and bearer token.
+While `run` owns the lock, it removes any stale control files, starts a private loopback control API (the door), and writes `<data>/cli-control.json` with its URL and bearer token.
 The control API is available while the assistant is still starting, so messages and answers queue durably in the inbox.
 The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
-Those control commands never open the database themselves.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `check add`, `time`, `delete`, and `clean`, setting `let-computers-in`, and `schedule create`, `pause`, `resume`, and `delete` require a running core and call its control API.
+Each of them sends typed requests with their own numbers to the core, the same requests that the desktop app's window makes, and the core carries out each number once.
+Those control commands never write to the database themselves; some read it, for example to find the project of a folder.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
-When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
+The desktop app has a control API only while `Let my other computers in` is on; see [Your other computers](other-computers.md).
+While that is off and the app holds the data folder, they fail with a one-line error that says so.
+The control API refuses a program that the assistant or a crewmate started, as far as crewdeck can see.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
 `service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` up to 2 minutes, because it also asks the server.
 `second-target`, `check add`, `time`, and `delete` also wait up to 60 seconds.
@@ -602,10 +615,10 @@ When they get no usable answer, the one-line error says whether the time ran out
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
 When the answer could not be read, the core has already carried out the request.
 
-`tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, and `reviewer-agent` without a value reports `auto`; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, `reviewer-agent` without a value reports `auto`, and `let-computers-in` without a value reports that other computers are not let in; none of them creates the data folder or the database.
 
 ## Exit codes
 

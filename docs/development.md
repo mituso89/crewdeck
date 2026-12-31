@@ -40,6 +40,7 @@ SQLite is bundled, so the store crates need no extra system packages.
 The tests for landing or merging several tasks together and for [moving a task](guide.md#moving-a-task-to-another-computer) need the Git versions named in [the user guide](guide.md#landing-several-tasks-together).
 The `crewdeck-acp` tests need `git` and `node` on your `PATH`, and on Linux and macOS also `/bin/bash` and `/bin/zsh`.
 The `crewdeck-cli` tests also need `/bin/bash` and `/bin/zsh` on Linux and macOS.
+Run the tests from your own terminal: the core refuses programs that a crewmate of crewdeck started, so the door and CLI tests fail inside a crewmate's session.
 Projects that finish with a pull request on GitHub or share cards also need the GitHub CLI (`gh`), signed in with `gh auth login`; the tests use a fake `gh` instead.
 The UI needs Node 24.
 
@@ -207,7 +208,9 @@ node --test scripts/*.test.mjs
 
 The JSON Schema in `contract/crewdeck.schema.json` is the published contract between Rust and the UI.
 It also holds `HookMessage`, the format of the [hook messages](hooks.md) for other systems.
-It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it; the app does not use it yet.
+It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it, and `CoreReply`, the answer to one.
+`Core::answer` in `crewdeck-core` is the one place that carries out these requests: the app's window calls it through the `request` command, and `crewdeck-cli` and other computers reach it through the door, the loopback server that `Door` opens.
+To add a request, add it to `CoreCommand`, answer it in `Core::answer`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.
 Enum tags are `type` for events and `kind` for card shapes and core requests; a core request keeps its fields under `input`.

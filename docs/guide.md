@@ -449,6 +449,12 @@ The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 [Service keys](service-keys.md) explains how to add a key, also on a computer without a desktop, where the keys are kept, and what happens when the key store does not work.
 
+## Your other computers
+
+Settings > Computers has the switch `Let my other computers in`, which is off until you turn it on.
+It lets anyone who can sign in to this computer over SSH as you use this crewdeck from another computer.
+[Your other computers](other-computers.md) explains what it allows and how crewdeck protects it.
+
 ## Required checks
 
 You can give each project up to five commands of its own, such as `npm test`, that crewdeck runs by itself on finished work.
@@ -1068,7 +1074,7 @@ crewdeck-cli crew-agent --project /path/to/repo
 
 Without `--data-dir`, these commands use the normal desktop data folder.
 `crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
-The setting commands need a running `crewdeck-cli run` core on that same data folder.
+The setting commands need a running core on that same data folder, either `crewdeck-cli run` or the desktop app while `Let my other computers in` is on.
 They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
 `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 

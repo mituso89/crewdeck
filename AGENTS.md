@@ -19,7 +19,7 @@ Do not open Infinitary's source to write crewdeck code.
 - `crates/crewdeck-inbox`: durable inbox service and the timer driver.
 - `crates/crewdeck-crew`: the crew supervisor: spawn, steer, interrupt, resume, permissions, and shutdown.
 - `crates/crewdeck-assistant`: the assistant seat: prompt, MCP tools, inbox wakes, and settle.
-- `crates/crewdeck-core`: the Tauri-free core shared by the app and the CLI: data folder lock (`core.lock`), assistant startup, project registration, and the submit, answer and read operations.
+- `crates/crewdeck-core`: the Tauri-free core shared by the app and the CLI: data folder lock (`core.lock`), assistant startup, project registration, `Core` (the one place that answers every request) and the loopback door that the CLI uses.
 - `crates/crewdeck-cli`: the headless CLI (binary `crewdeck-cli`); see `docs/cli.md`.
 - `crates/crewdeck-app`: the Tauri 2 desktop app (binary `crewdeck`).
 - `crates/xtask`: repo tooling, run as `cargo xtask <command>`.
