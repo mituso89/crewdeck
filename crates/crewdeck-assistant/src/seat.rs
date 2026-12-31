@@ -491,6 +491,8 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::ShowedFailedChecks => {
             "A required check failed, so the work cannot land yet.".to_owned()
         }
+        ActionKind::LinkedTicket { ticket } => format!("Linked the task to ticket {ticket}."),
+        ActionKind::CommentedOnTicket => "Sent a comment to the task's ticket.".to_owned(),
         ActionKind::WaitedForReview { started: true } => {
             "Started the independent review.".to_owned()
         }
@@ -657,12 +659,19 @@ where
         let mut overtaken_tasks = Vec::new();
         let mut cloud_reload_answer = None;
         let mut checks_news = None;
+        let ticket_news = match &message.body {
+            InboxMessageBody::DecisionAnswered { card_id, .. } => {
+                backend.answer_ticket_card(*card_id).await
+            }
+            _ => None,
+        };
         if let InboxMessageBody::DecisionAnswered {
             card_id,
             task_id,
             note,
             ..
         } = &message.body
+            && ticket_news.is_none()
         {
             let has_note = note.as_deref().is_some_and(|note| !note.trim().is_empty());
             crewdeck_types::crash_point("assistant.answer.before-act");
@@ -838,6 +847,7 @@ where
         context.overtaken_tasks = overtaken_tasks;
         context.cloud_reload_answer = cloud_reload_answer;
         context.checks_news = checks_news;
+        context.ticket_news = ticket_news;
         match &message.body {
             InboxMessageBody::ReviewReported { session_id, .. } => {
                 if let Err(error) = crew.close(*session_id).await {
@@ -1402,6 +1412,7 @@ async fn gather_context(
             overtaken_tasks: Vec::new(),
             cloud_reload_answer: None,
             checks_news: None,
+            ticket_news: None,
             prior_tasks,
             earlier_actions,
             action_tasks,

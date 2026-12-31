@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::{CloudReloadAnswer, CrewSupervisor, SpawnRequest, error_chain};
+use crewdeck_forge::Tickets;
 use crewdeck_git::Git;
 use crewdeck_mcp::{
-    AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome,
+    AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome, TicketCall,
 };
 use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
-    AgentSession, AgentSessionId, AttachmentId, CareLevel, InboxMessageId, Keys, Project,
+    AgentSession, AgentSessionId, AttachmentId, CardId, CareLevel, InboxMessageId, Keys, Project,
     ProjectId, SavedStart, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation,
     moved_here, saved_start, unsettled_move,
 };
@@ -35,6 +36,7 @@ use crate::pull_request::{
 };
 use crate::review::{GateOutcome, ReviewGate, ReviewSubject};
 use crate::seat::{Stop, stop_requested};
+use crate::tickets;
 
 const ATTACHMENT_READ_CHARS: usize = 8_000;
 
@@ -75,6 +77,8 @@ pub(crate) enum ActionKind {
     WaitedForReview { started: bool },
     WaitedForChecks { started: bool },
     ShowedFailedChecks,
+    LinkedTicket { ticket: u64 },
+    CommentedOnTicket,
 }
 
 pub(crate) enum ChecksNews {
@@ -110,6 +114,7 @@ pub(crate) struct Backend<C: AgentRuntime> {
     crew_mode: Option<String>,
     current_turn: CurrentTurnSlot,
     pull_requests: PullRequestFinish<C>,
+    tickets: Tickets,
     batches: tokio::sync::Mutex<()>,
 }
 
@@ -126,6 +131,7 @@ where
         keys: Keys,
     ) -> Self {
         Self {
+            tickets: Tickets::new(Arc::clone(&store), keys.clone()),
             pull_requests: PullRequestFinish::new(
                 Arc::clone(&store),
                 crew.clone(),
@@ -183,7 +189,8 @@ where
             | AssistantCall::CreateTask { .. }
             | AssistantCall::SaveDirection { .. }
             | AssistantCall::ReadAttachment { .. }
-            | AssistantCall::ReadState { .. } => None,
+            | AssistantCall::ReadState { .. }
+            | AssistantCall::Ticket(_) => None,
         };
         let settle = match &call {
             AssistantCall::SettleTask {
@@ -355,7 +362,30 @@ where
                 reason,
             } => on_heap(|| self.settle_task(task_id, outcome, reason)).await,
             AssistantCall::SaveDirection { scope, text } => self.save_direction(scope, &text).await,
+            AssistantCall::Ticket(call) => on_heap(|| self.ticket(call)).await,
         }
+    }
+
+    async fn ticket(&self, call: TicketCall) -> Result<Value, AssistantToolError> {
+        let turn = {
+            let current = lock(&self.current_turn);
+            tickets::Turn {
+                message_id: current.as_ref().map(|turn| turn.message_id),
+                project_id: current.as_ref().and_then(|turn| turn.project_id),
+            }
+        };
+        let done = tickets::call(&self.tickets, call, &turn, |task_id, kind| {
+            self.journal_action(task_id, kind)
+        })
+        .await?;
+        if let Some(action) = done.action {
+            self.record(action);
+        }
+        Ok(done.result)
+    }
+
+    pub(crate) async fn answer_ticket_card(&self, card_id: CardId) -> Option<String> {
+        on_heap(|| tickets::answer(&self.tickets, card_id)).await
     }
 
     async fn save_direction(
@@ -709,6 +739,7 @@ where
                         "pullRequests": reader.task_pull_requests(task_id)?,
                         "attachments": reader.task_attachments(task_id)?,
                         "sentAttachments": reader.sent_task_attachments(task_id)?,
+                        "ownTicket": reader.task_ticket(task_id)?.map(|own| own.ticket),
                     }))
                 })
                 .await
@@ -728,7 +759,12 @@ where
                             }));
                         }
                     }
-                    Ok(json!({"projects": projects, "tasks": tasks, "directions": directions::current(reader)?}))
+                    Ok(json!({
+                        "projects": projects,
+                        "tasks": tasks,
+                        "directions": directions::current(reader)?,
+                        "ticketSettings": reader.ticket_settings()?,
+                    }))
                 })
                 .await
             }
@@ -1310,7 +1346,7 @@ where
 
     pub(crate) async fn answer_pull_request(
         &self,
-        card_id: crewdeck_types::CardId,
+        card_id: CardId,
     ) -> Result<PullRequestAnswer, AssistantToolError> {
         let answer = self.pull_requests.answer_card(card_id).await?;
         if answer != PullRequestAnswer::NotPullRequest {
@@ -1336,7 +1372,10 @@ where
             }
             tokio::select! {
                 () = stop_requested(&mut stop) => return,
-                () = self.look_at_pull_requests() => {}
+                () = async {
+                    self.tickets.settle().await;
+                    self.look_at_pull_requests().await;
+                } => {}
             }
         }
     }
@@ -1408,7 +1447,7 @@ where
 
     pub(crate) async fn answer_cloud_reload(
         &self,
-        card_id: crewdeck_types::CardId,
+        card_id: CardId,
     ) -> Result<Option<CloudReloadAnswer>, AssistantToolError> {
         self.crew
             .answer_cloud_reload(card_id)
@@ -1418,7 +1457,7 @@ where
 
     pub(crate) async fn answer_local_merge(
         &self,
-        card_id: crewdeck_types::CardId,
+        card_id: CardId,
         stop: &tokio::sync::watch::Receiver<Stop>,
     ) -> Result<LocalMergeAnswer, AssistantToolError> {
         let turn = self.batches.lock().await;
@@ -1443,10 +1482,7 @@ where
         Ok(answer)
     }
 
-    pub(crate) async fn tasks_overtaken_by(
-        &self,
-        card_id: crewdeck_types::CardId,
-    ) -> Vec<OvertakenTask> {
+    pub(crate) async fn tasks_overtaken_by(&self, card_id: CardId) -> Vec<OvertakenTask> {
         LocalFinish::new(Arc::clone(&self.store), self.crew.clone())
             .tasks_overtaken_by(card_id)
             .await

@@ -1,5 +1,6 @@
 mod assistant;
 mod shell_folders;
+mod tickets;
 mod tools;
 mod validate;
 
@@ -28,6 +29,7 @@ pub use assistant::{
     AssistantBackend, AssistantCall, AssistantToolError, DirectionScope, SettleOutcome,
 };
 pub use shell_folders::ShellFolders;
+pub use tickets::{TICKET_MAX, TicketCall, TicketReader, TicketReading};
 pub use validate::{
     BODY_MAX_BYTES, CardError, OPTION_ID_MAX_CHARS, OPTION_LABEL_MAX_CHARS, OPTIONS_MAX,
     OPTIONS_MIN, REASON_MAX_CHARS, TITLE_MAX_CHARS,
@@ -250,6 +252,7 @@ pub struct McpServer {
     addr: SocketAddr,
     registry: Arc<Registry>,
     store: Arc<Store>,
+    tickets: tickets::TicketSlot,
     cancel: CancellationToken,
     serving: Mutex<Option<JoinHandle<std::io::Result<()>>>>,
 }
@@ -262,9 +265,16 @@ impl McpServer {
         let cancel = CancellationToken::new();
 
         let tool_store = Arc::clone(&store);
+        let tickets = tickets::TicketSlot::default();
+        let tool_tickets = tickets.clone();
         let service: StreamableHttpService<tools::CrewdeckTools, LocalSessionManager> =
             StreamableHttpService::new(
-                move || Ok(tools::CrewdeckTools::new(Arc::clone(&tool_store))),
+                move || {
+                    Ok(tools::CrewdeckTools::new(
+                        Arc::clone(&tool_store),
+                        tool_tickets.clone(),
+                    ))
+                },
                 Arc::new(LocalSessionManager::default()),
                 StreamableHttpServerConfig::default()
                     .with_legacy_session_mode(false)
@@ -311,6 +321,7 @@ impl McpServer {
             addr,
             registry,
             store,
+            tickets,
             cancel,
             serving: Mutex::new(Some(serving)),
         })
@@ -329,6 +340,10 @@ impl McpServer {
     #[must_use]
     pub fn assistant_url(&self) -> String {
         format!("http://{}/mcp/assistant", self.addr)
+    }
+
+    pub fn serve_tickets(&self, reader: Arc<dyn TicketReader>) {
+        self.tickets.set(reader);
     }
 
     pub fn register_assistant(&self, backend: Arc<dyn AssistantBackend>) -> Result<AssistantGrant> {
