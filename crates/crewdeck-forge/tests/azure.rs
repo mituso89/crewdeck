@@ -16,7 +16,7 @@ use std::time::Duration;
 use azure::{FakeAzure, OnComplete, TOKEN};
 use crewdeck_forge::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, EndingKind, Error, Forge, HostWords, MERGE_OPTION_ID,
-    MergeCardOutcome, MergeOutcome, PullRequest, check_code_host_token,
+    MergeCardOutcome, MergeOutcome, PullRequest, check_code_host_token, offered_merge,
 };
 use crewdeck_git::Git;
 use crewdeck_store::Store;
@@ -845,4 +845,42 @@ async fn an_azure_devops_origin_without_a_repository_is_explained() {
     let error = fixture.open().await.unwrap_err().to_string();
 
     assert!(error.contains("shows under Clone"), "{error}");
+}
+
+#[tokio::test]
+async fn pull_requests_share_a_card_only_when_one_that_is_behind_its_target_is_ready() {
+    let fixture = Fixture::opened().await;
+    fixture.card().await;
+    let reader = fixture.store.reader().unwrap();
+    let project = reader.projects().unwrap().remove(0);
+    let offer = offered_merge(
+        &reader.events(fixture.task).unwrap(),
+        &reader.cards(fixture.task).unwrap(),
+    )
+    .unwrap();
+    let offers = [offer];
+    let repo = Path::new(&project.repo_path);
+    let keeps_apart = async |target: &str| {
+        fixture
+            .forge
+            .keeps_apart(&project, &offers, target)
+            .await
+            .unwrap()
+    };
+    let not_known = "crewdeck does not know whether Azure DevOps merges a pull request into main";
+
+    let not_behind = keeps_apart(&git(repo, &["rev-parse", "main"])).await;
+    assert!(not_behind.unwrap().contains(not_known));
+
+    git(repo, &["commit", "-q", "--allow-empty", "-m", "moved"]);
+    git(repo, &["push", "-q", "origin", "main"]);
+    let moved = git(repo, &["rev-parse", "main"]);
+    for not_ready in ["rejectedByPolicy", "queued", "soon"] {
+        fixture.azure.set("mergeStatus", json!(not_ready));
+        let reason = keeps_apart(&moved).await;
+        assert!(reason.unwrap().contains(not_known), "{not_ready}");
+    }
+
+    fixture.azure.set("mergeStatus", json!("succeeded"));
+    assert_eq!(keeps_apart(&moved).await, None);
 }

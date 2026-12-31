@@ -95,6 +95,7 @@ The end of the checks is news, so there a new combined review can follow without
 - **crewdeck does not know that rule.**
   GitHub shows a classic branch protection rule only to administrators of the repository, so your account may see that a rule exists but not what it says.
   GitLab can leave out the project's merge method, or name one that crewdeck does not know.
+  On Azure DevOps, crewdeck never knows the rule beforehand.
   crewdeck then looks for a pull request that is behind the target branch and may still merge.
   Without that proof, it offers no shared card and says why.
 - **Fewer than two tasks fit together.**

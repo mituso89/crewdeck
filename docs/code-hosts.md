@@ -145,6 +145,9 @@ It never asks to bypass a policy, to delete the branch or to change linked work 
 - Azure DevOps does not say beforehand whether your account may complete the pull request, so that refusal comes after the press.
 - crewdeck does not merge when a policy forbids squashing; the card then says to merge on Azure DevOps.
 
+One press can merge several pull requests [together](pull-request-batches.md) only after crewdeck saw an open one that is behind its target branch and that Azure DevOps still calls ready.
+Until then, each pull request keeps only its own card.
+
 ### Limits
 
 - [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.

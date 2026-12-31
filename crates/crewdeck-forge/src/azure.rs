@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::connection::{Connection, Connections};
-use crate::host::{CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use crate::host::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
 use crate::pr::{
     CheckResult, MergeAnswer, MergeReadiness, PullRequest, PullRequestState, ReviewDecision,
 };
@@ -157,6 +157,14 @@ impl CodeHost for AzureDevOps {
                 Err(failure) => merge_reply(failure),
             }
         })
+    }
+
+    fn branch_rule<'a>(
+        &'a self,
+        _dir: &'a Path,
+        _url: &'a str,
+    ) -> HostCall<'a, Result<BranchRule>> {
+        Box::pin(async { Ok(BranchRule::Unknown) })
     }
 }
 
