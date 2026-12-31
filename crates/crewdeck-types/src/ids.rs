@@ -65,3 +65,5 @@ id_type!(AttachmentId);
 id_type!(HookId);
 id_type!(HookMessageId);
 id_type!(CheckId);
+id_type!(RequestId);
+id_type!(DeviceId);

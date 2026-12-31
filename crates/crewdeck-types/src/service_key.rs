@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::ServiceKeyId;
 
@@ -30,6 +30,23 @@ impl fmt::Debug for SecretText {
     }
 }
 
+pub(crate) fn send_secret<S: Serializer>(
+    secret: &SecretText,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(secret.reveal())
+}
+
+pub(crate) fn send_optional_secret<S: Serializer>(
+    secret: &Option<SecretText>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    secret
+        .as_ref()
+        .map(SecretText::reveal)
+        .serialize(serializer)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceKey {
@@ -41,18 +58,20 @@ pub struct ServiceKey {
     pub only_in_memory: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AddServiceKey {
     pub service: String,
     pub name: String,
+    #[serde(serialize_with = "send_secret")]
     pub value: SecretText,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplaceServiceKey {
     pub service_key_id: ServiceKeyId,
+    #[serde(serialize_with = "send_secret")]
     pub value: SecretText,
 }
 

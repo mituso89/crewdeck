@@ -165,6 +165,77 @@ export interface Conversation {
   cards: Card[];
 }
 
+export type CoreCommand =
+  | { kind: "snapshot" }
+  | { kind: "firstStart" }
+  | { kind: "conversation" }
+  | { kind: "submitText"; input: SubmitText }
+  | { kind: "attachmentContent"; input: { attachmentId: AttachmentId } }
+  | { kind: "pictureSupport"; input: { projectId: ProjectId } }
+  | { kind: "answerCard"; input: AnswerCard }
+  | { kind: "allowAndRemember"; input: AllowAndRemember }
+  | { kind: "taskRecord"; input: { taskId: TaskId } }
+  | { kind: "startTaskAgain"; input: { taskId: TaskId } }
+  | { kind: "steerTask"; input: SteerTask }
+  | { kind: "movePreview"; input: { taskId: TaskId } }
+  | { kind: "moveTask"; input: MoveTask }
+  | { kind: "movedTasks" }
+  | { kind: "openMovedTask"; input: OpenMovedTask }
+  | { kind: "schedules" }
+  | { kind: "createSchedule"; input: CreateSchedule }
+  | { kind: "setSchedulePaused"; input: SetSchedulePaused }
+  | { kind: "deleteSchedule"; input: { scheduleId: ScheduleId } }
+  | { kind: "directions" }
+  | { kind: "addDirection"; input: AddDirection }
+  | { kind: "updateDirection"; input: UpdateDirection }
+  | { kind: "deleteDirection"; input: { directionId: DirectionId } }
+  | { kind: "mergeReview"; input: { cardId: CardId } }
+  | { kind: "mergeFiles"; input: { cardId: CardId } }
+  | { kind: "mergeFileDiff"; input: MergeFileRequest }
+  | { kind: "cardSharing"; input: { cardId: CardId } }
+  | { kind: "creatingLink" }
+  | { kind: "shareCard"; input: ShareCard }
+  | { kind: "removeCardLink"; input: { cardId: CardId } }
+  | { kind: "settings" }
+  | { kind: "setAppSwitch"; input: SetAppSwitch }
+  | { kind: "setAssistantAgent"; input: SetAssistantAgent }
+  | { kind: "setReviewerAgent"; input: SetReviewerAgent }
+  | { kind: "removeAnthropicKey" }
+  | { kind: "checkAgents" }
+  | { kind: "checkAgent"; input: { agent: AgentKind } }
+  | { kind: "addProject"; input: AddProject }
+  | { kind: "removeProject"; input: RemoveProject }
+  | { kind: "setProjectCare"; input: SetProjectCare }
+  | { kind: "setProjectReviewerModel"; input: SetProjectReviewerModel }
+  | { kind: "setProjectBuilderModel"; input: SetProjectBuilderModel }
+  | { kind: "setProjectAgent"; input: SetProjectAgent }
+  | { kind: "setProjectWorkerLocation"; input: SetWorkerLocation }
+  | { kind: "setProjectFinishMode"; input: SetFinishMode }
+  | { kind: "setShareCards"; input: SetShareCards }
+  | { kind: "rememberCommand"; input: ProjectCommand }
+  | { kind: "forgetCommand"; input: ProjectCommand }
+  | { kind: "addProjectCheck"; input: AddProjectCheck }
+  | { kind: "setCheckMinutes"; input: SetCheckMinutes }
+  | { kind: "deleteProjectCheck"; input: { checkId: CheckId } }
+  | { kind: "cleanCheckFolder"; input: { projectId: ProjectId } }
+  | { kind: "codeHosts" }
+  | { kind: "saveCodeHost"; input: SaveCodeHost }
+  | { kind: "removeCodeHost"; input: { codeHostId: CodeHostId } }
+  | { kind: "hooks" }
+  | { kind: "addHook"; input: AddHook }
+  | { kind: "setHookEnabled"; input: SetHookEnabled }
+  | { kind: "deleteHook"; input: { hookId: HookId } }
+  | { kind: "serviceKeys" }
+  | { kind: "addServiceKey"; input: AddServiceKey }
+  | { kind: "replaceServiceKey"; input: ReplaceServiceKey }
+  | { kind: "deleteServiceKey"; input: { serviceKeyId: ServiceKeyId } };
+
+export interface CoreRequest {
+  id: RequestId;
+  deviceId: DeviceId;
+  command: CoreCommand;
+}
+
 export interface CreateSchedule {
   projectId: ProjectId;
   name: string;
@@ -177,6 +248,8 @@ export interface DecisionOption {
   label: string;
   recommended?: boolean;
 }
+
+export type DeviceId = string;
 
 export interface DiffLine {
   kind: DiffLineKind;
@@ -552,6 +625,8 @@ export interface ReplaceServiceKey {
 }
 
 export type RepoVisibility = "public" | "private" | "internal" | "unknown";
+
+export type RequestId = string;
 
 export interface Review {
   head: string;

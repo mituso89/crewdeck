@@ -4,12 +4,12 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
-use std::path::{Path, PathBuf};
+mod support;
 
-use crewdeck_store::{BatchState, Store};
+use crewdeck_store::BatchState;
 use crewdeck_types::ProjectId;
-use rusqlite::Connection;
-use tempfile::TempDir;
+
+use support::Upgraded;
 
 const V0_5_STEPS: usize = 32;
 const PROJECT: &str = "018f3f3c-7f42-7000-8000-000000000001";
@@ -37,64 +37,8 @@ const HOOK: &str = "INSERT INTO hooks
 const HOOK_RUN: &str = "INSERT INTO hook_runs
     (id, hook_id, task_id, event, event_seq, result, created_at_ms, ended_at_ms, next_try_at_ms)";
 
-struct Upgraded {
-    _dir: TempDir,
-    store: Store,
-    raw: Connection,
-}
-
-fn steps() -> Vec<PathBuf> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
-    let mut steps = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>();
-    steps.sort();
-    steps
-}
-
 fn upgraded() -> Upgraded {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("crewdeck.db");
-    let old = Connection::open(&path).unwrap();
-    for step in &steps()[..V0_5_STEPS] {
-        old.execute_batch(&std::fs::read_to_string(step).unwrap())
-            .unwrap();
-    }
-    old.pragma_update(None, "user_version", i64::try_from(V0_5_STEPS).unwrap())
-        .unwrap();
-    old.execute_batch(ROWS).unwrap();
-    drop(old);
-
-    let store = Store::open(&path).unwrap();
-    let raw = Connection::open(&path).unwrap();
-    raw.pragma_update(None, "foreign_keys", true).unwrap();
-    Upgraded {
-        _dir: dir,
-        store,
-        raw,
-    }
-}
-
-impl Upgraded {
-    fn takes(&self, insert: &str, values: &str) {
-        self.raw
-            .execute(&format!("{insert} VALUES ({values})"), [])
-            .unwrap_or_else(|error| panic!("{values}: {error}"));
-    }
-
-    fn refuses(&self, insert: &str, values: &str) {
-        let inserted = self.raw.execute(&format!("{insert} VALUES ({values})"), []);
-        assert!(inserted.is_err(), "{values}");
-    }
-
-    fn count(&self, table: &str) -> i64 {
-        self.raw
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .unwrap()
-    }
+    Upgraded::from(V0_5_STEPS, ROWS)
 }
 
 #[test]

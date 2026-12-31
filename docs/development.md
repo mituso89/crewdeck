@@ -199,6 +199,7 @@ node --test scripts/*.test.mjs
 
 The JSON Schema in `contract/crewdeck.schema.json` is the published contract between Rust and the UI.
 It also holds `HookMessage`, the format of the [hook messages](hooks.md) for other systems.
+It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it; the app does not use it yet.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.
-Enum tags are `type` for events and `kind` for card shapes.
+Enum tags are `type` for events and `kind` for card shapes and core requests; a core request keeps its fields under `input`.

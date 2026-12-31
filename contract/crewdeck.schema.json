@@ -705,6 +705,1121 @@
         "cards"
       ]
     },
+    "CoreCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "snapshot"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "firstStart"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conversation"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "submitText"
+            },
+            "input": {
+              "$ref": "#/$defs/SubmitText"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "attachmentContent"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "attachmentId": {
+                  "$ref": "#/$defs/AttachmentId"
+                }
+              },
+              "required": [
+                "attachmentId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pictureSupport"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "projectId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "answerCard"
+            },
+            "input": {
+              "$ref": "#/$defs/AnswerCard"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "allowAndRemember"
+            },
+            "input": {
+              "$ref": "#/$defs/AllowAndRemember"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "taskRecord"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "taskId": {
+                  "$ref": "#/$defs/TaskId"
+                }
+              },
+              "required": [
+                "taskId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "startTaskAgain"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "taskId": {
+                  "$ref": "#/$defs/TaskId"
+                }
+              },
+              "required": [
+                "taskId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "steerTask"
+            },
+            "input": {
+              "$ref": "#/$defs/SteerTask"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "movePreview"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "taskId": {
+                  "$ref": "#/$defs/TaskId"
+                }
+              },
+              "required": [
+                "taskId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "moveTask"
+            },
+            "input": {
+              "$ref": "#/$defs/MoveTask"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "movedTasks"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "openMovedTask"
+            },
+            "input": {
+              "$ref": "#/$defs/OpenMovedTask"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "schedules"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "createSchedule"
+            },
+            "input": {
+              "$ref": "#/$defs/CreateSchedule"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setSchedulePaused"
+            },
+            "input": {
+              "$ref": "#/$defs/SetSchedulePaused"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleteSchedule"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "scheduleId": {
+                  "$ref": "#/$defs/ScheduleId"
+                }
+              },
+              "required": [
+                "scheduleId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "directions"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addDirection"
+            },
+            "input": {
+              "$ref": "#/$defs/AddDirection"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "updateDirection"
+            },
+            "input": {
+              "$ref": "#/$defs/UpdateDirection"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleteDirection"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "directionId": {
+                  "$ref": "#/$defs/DirectionId"
+                }
+              },
+              "required": [
+                "directionId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mergeReview"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "cardId": {
+                  "$ref": "#/$defs/CardId"
+                }
+              },
+              "required": [
+                "cardId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mergeFiles"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "cardId": {
+                  "$ref": "#/$defs/CardId"
+                }
+              },
+              "required": [
+                "cardId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mergeFileDiff"
+            },
+            "input": {
+              "$ref": "#/$defs/MergeFileRequest"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cardSharing"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "cardId": {
+                  "$ref": "#/$defs/CardId"
+                }
+              },
+              "required": [
+                "cardId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "creatingLink"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "shareCard"
+            },
+            "input": {
+              "$ref": "#/$defs/ShareCard"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removeCardLink"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "cardId": {
+                  "$ref": "#/$defs/CardId"
+                }
+              },
+              "required": [
+                "cardId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "settings"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setAppSwitch"
+            },
+            "input": {
+              "$ref": "#/$defs/SetAppSwitch"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setAssistantAgent"
+            },
+            "input": {
+              "$ref": "#/$defs/SetAssistantAgent"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setReviewerAgent"
+            },
+            "input": {
+              "$ref": "#/$defs/SetReviewerAgent"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removeAnthropicKey"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkAgents"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkAgent"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "$ref": "#/$defs/AgentKind"
+                }
+              },
+              "required": [
+                "agent"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addProject"
+            },
+            "input": {
+              "$ref": "#/$defs/AddProject"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removeProject"
+            },
+            "input": {
+              "$ref": "#/$defs/RemoveProject"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setProjectCare"
+            },
+            "input": {
+              "$ref": "#/$defs/SetProjectCare"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setProjectReviewerModel"
+            },
+            "input": {
+              "$ref": "#/$defs/SetProjectReviewerModel"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setProjectBuilderModel"
+            },
+            "input": {
+              "$ref": "#/$defs/SetProjectBuilderModel"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setProjectAgent"
+            },
+            "input": {
+              "$ref": "#/$defs/SetProjectAgent"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setProjectWorkerLocation"
+            },
+            "input": {
+              "$ref": "#/$defs/SetWorkerLocation"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setProjectFinishMode"
+            },
+            "input": {
+              "$ref": "#/$defs/SetFinishMode"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setShareCards"
+            },
+            "input": {
+              "$ref": "#/$defs/SetShareCards"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rememberCommand"
+            },
+            "input": {
+              "$ref": "#/$defs/ProjectCommand"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "forgetCommand"
+            },
+            "input": {
+              "$ref": "#/$defs/ProjectCommand"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addProjectCheck"
+            },
+            "input": {
+              "$ref": "#/$defs/AddProjectCheck"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setCheckMinutes"
+            },
+            "input": {
+              "$ref": "#/$defs/SetCheckMinutes"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleteProjectCheck"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "checkId": {
+                  "$ref": "#/$defs/CheckId"
+                }
+              },
+              "required": [
+                "checkId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cleanCheckFolder"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "projectId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "codeHosts"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "saveCodeHost"
+            },
+            "input": {
+              "$ref": "#/$defs/SaveCodeHost"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removeCodeHost"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "codeHostId": {
+                  "$ref": "#/$defs/CodeHostId"
+                }
+              },
+              "required": [
+                "codeHostId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hooks"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addHook"
+            },
+            "input": {
+              "$ref": "#/$defs/AddHook"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setHookEnabled"
+            },
+            "input": {
+              "$ref": "#/$defs/SetHookEnabled"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleteHook"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "hookId": {
+                  "$ref": "#/$defs/HookId"
+                }
+              },
+              "required": [
+                "hookId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "serviceKeys"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addServiceKey"
+            },
+            "input": {
+              "$ref": "#/$defs/AddServiceKey"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "replaceServiceKey"
+            },
+            "input": {
+              "$ref": "#/$defs/ReplaceServiceKey"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleteServiceKey"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "serviceKeyId": {
+                  "$ref": "#/$defs/ServiceKeyId"
+                }
+              },
+              "required": [
+                "serviceKeyId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        }
+      ]
+    },
+    "CoreRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "command": {
+          "$ref": "#/$defs/CoreCommand"
+        }
+      },
+      "required": [
+        "id",
+        "deviceId",
+        "command"
+      ]
+    },
     "CreateSchedule": {
       "type": "object",
       "properties": {
@@ -746,6 +1861,10 @@
         "id",
         "label"
       ]
+    },
+    "DeviceId": {
+      "type": "string",
+      "format": "uuid"
     },
     "DiffLine": {
       "type": "object",
@@ -2631,6 +3750,10 @@
         "internal",
         "unknown"
       ]
+    },
+    "RequestId": {
+      "type": "string",
+      "format": "uuid"
     },
     "Review": {
       "type": "object",
