@@ -113,7 +113,11 @@ pub(crate) async fn call(
         TicketOutcome::Asked(card) => {
             let kind = asked_kind(&card.title);
             return Ok(Done {
-                result: Ok(json!({ "card": card, "waitingFor": "answer", "next": CARD_GUIDANCE })),
+                result: Ok(json!({
+                    "card": { "id": card.id, "title": card.title },
+                    "waitingFor": "answer",
+                    "next": CARD_GUIDANCE,
+                })),
                 action: Some(confirmed(task_id, kind)),
             });
         }

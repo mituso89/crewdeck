@@ -1,11 +1,14 @@
 use crewdeck_types::{
-    CardId, ProjectId, TaskId, TicketSettings, TicketWriteId, TicketWriteKind, TicketWriteResult,
+    Card, CardId, ProjectId, TaskId, TicketSettings, TicketWriteId, TicketWriteKind,
+    TicketWriteResult,
 };
 use rusqlite::{Connection, Row};
 
 use crate::queries::{collect, parse, parse_optional};
 use crate::{Reader, Result};
 
+const TICKET_CARD_FOR_AGENTS: &str =
+    "This card is about an Azure DevOps ticket; use read_ticket to read the ticket.";
 const SELECT_SETTINGS: &str = "SELECT ticket_settings.project_id, ticket_settings.organization,
     ticket_settings.azure_project, ticket_settings.send_comments FROM ticket_settings";
 const SELECT_WRITE: &str = "SELECT id, task_id, organization, azure_project, kind, ticket, content,
@@ -164,6 +167,26 @@ impl Reader {
             write_row,
         )?
         .pop())
+    }
+
+    pub fn card_for_agents(&self, id: CardId) -> Result<Option<Card>> {
+        self.card(id)?
+            .map(|card| self.without_ticket_text(card))
+            .transpose()
+    }
+
+    pub fn cards_for_agents(&self, task_id: TaskId) -> Result<Vec<Card>> {
+        self.cards(task_id)?
+            .into_iter()
+            .map(|card| self.without_ticket_text(card))
+            .collect()
+    }
+
+    fn without_ticket_text(&self, mut card: Card) -> Result<Card> {
+        if self.ticket_write_on_card(card.id)?.is_some() {
+            TICKET_CARD_FOR_AGENTS.clone_into(&mut card.body_html);
+        }
+        Ok(card)
     }
 
     pub fn unsettled_ticket_writes(&self) -> Result<Vec<TicketWrite>> {

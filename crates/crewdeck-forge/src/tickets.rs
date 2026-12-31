@@ -54,12 +54,6 @@ pub enum CommentStep<'a> {
     Asked(&'a str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Look {
-    Once,
-    SeveralTimes,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketAnswer {
     pub write: TicketWrite,
@@ -234,7 +228,7 @@ impl Tickets {
             .writer()
             .link_ticket(task_id, answering, own, action)
             .await?;
-        Ok(json!({ "ticket": ticket, "type": item.kind, "title": item.title }))
+        Ok(json!({ "ticket": ticket, "type": item.kind }))
     }
 
     pub async fn comment(
@@ -265,7 +259,7 @@ impl Tickets {
                 .await?;
             crash_point("forge.ticket.after-save");
             let was_tried = saved.tried_at_ms.is_some() || saved.result.is_some();
-            let write = self.carry_out(saved.id, None, Look::SeveralTimes).await?;
+            let write = self.carry_out(saved.id, None).await?;
             return Ok(if was_tried {
                 TicketOutcome::Repeated(write)
             } else if write.result.is_some() {
@@ -393,7 +387,7 @@ impl Tickets {
             ) => chosen_ticket(&write, answer)?,
             _ => None,
         };
-        let write = self.carry_out(write.id, chosen, Look::SeveralTimes).await?;
+        let write = self.carry_out(write.id, chosen).await?;
         let url = write.ticket.map(|ticket| page_of(&write.place, ticket));
         Ok(Some(TicketAnswer { write, url }))
     }
@@ -410,23 +404,21 @@ impl Tickets {
             }
         };
         for write in open {
-            if let Err(error) = self.carry_out(write.id, None, Look::Once).await {
+            if let Err(error) = self.carry_out(write.id, None).await {
                 tracing::warn!(%error, write = %write.id, "a ticket write could not be settled");
             }
         }
     }
 
-    async fn carry_out(
-        &self,
-        id: TicketWriteId,
-        chosen: Option<String>,
-        look: Look,
-    ) -> Result<TicketWrite> {
+    async fn carry_out(&self, id: TicketWriteId, chosen: Option<String>) -> Result<TicketWrite> {
         let _sending = self.sending.lock().await;
         let started = self.store.writer().start_ticket_write(id, chosen).await?;
         match started {
             TicketStart::Ended(write) => Ok(write),
-            TicketStart::AlreadyTried(write) => self.look_for(write, look).await,
+            TicketStart::AlreadyTried(write) => {
+                let had_time = self.had_time_to_show(&write);
+                self.look_for(write, 1, had_time).await
+            }
             TicketStart::Send(write) => {
                 crash_point("forge.ticket.after-intent");
                 self.send(write).await
@@ -482,16 +474,17 @@ impl Tickets {
             }
             Err(failure) => {
                 tracing::warn!(error = %failure.error, write = %write.id, "a ticket write was not confirmed");
-                self.look_for(write, Look::SeveralTimes).await
+                self.look_for(write, READ_ATTEMPTS, true).await
             }
         }
     }
 
-    async fn look_for(&self, write: TicketWrite, look: Look) -> Result<TicketWrite> {
-        let attempts = match look {
-            Look::Once => 1,
-            Look::SeveralTimes => READ_ATTEMPTS,
-        };
+    async fn look_for(
+        &self,
+        write: TicketWrite,
+        attempts: u32,
+        ends_when_missing: bool,
+    ) -> Result<TicketWrite> {
         let mut unread = None;
         for attempt in 0..attempts {
             if attempt > 0 {
@@ -507,7 +500,7 @@ impl Tickets {
             tracing::warn!(%error, write = %write.id, "a ticket could not be read, so it is not known whether a write arrived");
             return Ok(write);
         }
-        if look == Look::Once && !self.had_time_to_show(&write) {
+        if !ends_when_missing {
             return Ok(write);
         }
         let failed = TicketWriteResult::Failed;

@@ -383,6 +383,32 @@ async fn a_write_on_a_card_starts_only_after_a_yes() {
 }
 
 #[tokio::test]
+async fn agents_get_a_ticket_card_without_its_text_and_other_cards_whole() {
+    let fixture = Fixture::linked().await;
+    let about_ticket = fixture.on_card(TicketWriteKind::State, Some(OWN)).await;
+    let writer = fixture.store.writer();
+    let other = writer
+        .emit_card(fixture.task, "Note", "<p>other</p>", CardShape::Note)
+        .await
+        .unwrap();
+    let reader = fixture.store.reader().unwrap();
+    let shown = reader.card(about_ticket.id).unwrap().unwrap();
+    assert_eq!(shown.body_html, "<p>text</p>");
+
+    let replaced = Card {
+        body_html: "This card is about an Azure DevOps ticket; use read_ticket to read the ticket."
+            .to_owned(),
+        ..shown
+    };
+    let cards = reader.cards_for_agents(fixture.task).unwrap();
+    assert_eq!(cards.len(), 2);
+    for card in [replaced, other] {
+        assert!(cards.contains(&card), "{cards:?}");
+        assert_eq!(reader.card_for_agents(card.id).unwrap(), Some(card));
+    }
+}
+
+#[tokio::test]
 async fn a_write_without_a_yes_ends_as_refused_and_is_never_tried() {
     let fixture = Fixture::linked().await;
     let writer = fixture.store.writer();

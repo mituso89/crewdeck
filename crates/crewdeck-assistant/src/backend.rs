@@ -745,7 +745,7 @@ where
                 read_store(&self.store, move |reader| {
                     let task = require_task(reader, task_id)?;
                     let project = reader.project(task.project_id)?;
-                    let cards = reader.cards(task_id)?;
+                    let cards = reader.cards_for_agents(task_id)?;
                     let events = reader.events(task_id)?;
                     let sessions = reader.sessions(task_id)?;
                     let first_event = events.len().saturating_sub(50);

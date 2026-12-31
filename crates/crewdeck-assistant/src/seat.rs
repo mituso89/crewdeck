@@ -1386,7 +1386,7 @@ async fn gather_context(
             InboxMessageBody::CardPosted { card_id, .. }
             | InboxMessageBody::PermissionRequested { card_id, .. }
             | InboxMessageBody::DecisionAnswered { card_id, .. } => {
-                card = reader.card(*card_id)?;
+                card = reader.card_for_agents(*card_id)?;
             }
             _ => {}
         }

@@ -396,7 +396,7 @@ impl CrewdeckTools {
         let read = tokio::task::spawn_blocking(move || {
             let reader = store.reader()?;
             let task = reader.task(task_id)?;
-            let cards = reader.cards(task_id)?;
+            let cards = reader.cards_for_agents(task_id)?;
             Ok::<_, crewdeck_store::Error>((task, cards))
         })
         .await

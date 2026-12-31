@@ -504,6 +504,69 @@ async fn a_comment_that_a_crash_interrupted_fails_only_after_azure_devops_had_ti
 }
 
 #[tokio::test]
+async fn a_comment_asked_for_again_after_a_restart_stays_open_until_it_had_time_to_show() {
+    let fixture = Fixture::linked().await;
+    {
+        let mut board = fixture.server.board();
+        board.on_write = OnWrite::LoseIt;
+        board.answers_reads = false;
+    }
+    let first = fixture.comment_for(fixture.message, TEXT).await.unwrap();
+    assert!(matches!(first, TicketOutcome::Unclear(_)), "{first:?}");
+    fixture.server.board().answers_reads = true;
+
+    let restarted = tickets(&fixture.store, &fixture.keys);
+    let again = async || {
+        let action = |_: CommentStep<'_>| None;
+        let outcome = restarted.comment(fixture.task, None, TEXT, action).await;
+        repeated(outcome)
+    };
+    assert_eq!(again().await.result, None);
+    fixture.clock.advance_to(DECEMBER_2026 + 119_999);
+    assert_eq!(again().await.result, None);
+    fixture.clock.advance_to(DECEMBER_2026 + 120_000);
+    assert_eq!(again().await.result, Some(TicketWriteResult::Failed));
+    assert_eq!(fixture.server.writes(), 1);
+}
+
+#[tokio::test]
+async fn an_approved_card_delivered_again_after_a_restart_stays_open_until_it_had_time_to_show() {
+    for arrives_late in [true, false] {
+        let fixture = Fixture::linked().await;
+        let state = asked(fixture.state("Closed").await);
+        let created = fixture.create("New bug").await;
+        let writer = fixture.store.writer();
+        for (card, option) in [(&state, SEND_TO_TICKET_OPTION), (&created, "iteration-0")] {
+            let answered = writer.answer_decision(card.id, option, None).await;
+            answered.unwrap();
+            let reader = fixture.store.reader().unwrap();
+            let write = reader.ticket_write_on_card(card.id).unwrap().unwrap();
+            let started = writer.start_ticket_write(write.id, None).await.unwrap();
+            assert!(matches!(started, TicketStart::Send(_)), "{started:?}");
+            assert_eq!(fixture.carry_out(card).await.result, None);
+        }
+        assert_eq!(fixture.open_writes().len(), 2);
+
+        if arrives_late {
+            let mut board = fixture.server.board();
+            let item = board.items.get_mut(&OWN).unwrap();
+            item.fields["System.State"] = "Closed".into();
+        } else {
+            fixture.clock.advance_to(DECEMBER_2026 + 120_000);
+        }
+        let (of_state, of_created) = if arrives_late {
+            (Some(TicketWriteResult::Sent), None)
+        } else {
+            let failed = Some(TicketWriteResult::Failed);
+            (failed, failed)
+        };
+        assert_eq!(fixture.carry_out(&state).await.result, of_state);
+        assert_eq!(fixture.carry_out(&created).await.result, of_created);
+        assert_eq!(fixture.server.writes(), 0);
+    }
+}
+
+#[tokio::test]
 async fn the_text_of_a_new_work_item_fills_the_field_that_its_type_shows() {
     for (kind, with_steps) in [
         ("Bug", true),
