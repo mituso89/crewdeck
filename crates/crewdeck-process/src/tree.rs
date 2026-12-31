@@ -31,13 +31,18 @@ impl ProcessTree {
     }
 
     #[cfg(unix)]
-    fn spawn_in_session(mut command: Command) -> io::Result<Self> {
+    pub fn spawn_without_terminal(mut command: Command) -> io::Result<Self> {
         clean_program_env(command.as_std_mut());
         CommandWrap::from(command)
             .wrap(KillOnDrop)
             .wrap(ProcessSession)
             .spawn()
             .map(Self)
+    }
+
+    #[cfg(windows)]
+    pub fn spawn_without_terminal(command: Command) -> io::Result<Self> {
+        Self::spawn(command)
     }
 
     pub fn stdin(&mut self) -> Option<ChildStdin> {
@@ -80,7 +85,7 @@ pub async fn session_output(mut command: Command) -> io::Result<Output> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    whole_output(ProcessTree::spawn_in_session(command)?).await
+    whole_output(ProcessTree::spawn_without_terminal(command)?).await
 }
 
 async fn whole_output(mut tree: ProcessTree) -> io::Result<Output> {

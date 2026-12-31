@@ -2,6 +2,7 @@ mod awake;
 mod checks;
 mod code_hosts;
 mod device;
+mod computers;
 mod hooks;
 mod merge_change;
 mod moving;
@@ -24,6 +25,10 @@ pub use checks::{
     add_project_check, clean_check_folder, delete_project_check, remove_project, set_check_minutes,
 };
 pub use code_hosts::CodeHosts;
+pub use computers::{
+    Computers, LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest,
+    LinkResult, SshSetup, answer_link, lets_computers_in,
+};
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
