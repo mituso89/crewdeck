@@ -59,7 +59,7 @@ The warning is on the row of the computer, whether it is connected or not, and n
 
 For this it asks `ssh` which address your settings lead to, and looks up names.
 It does not check a `ProxyJump` computer on the way.
-Private are `10.x`, `192.168.x`, `172.16.x` to `172.31.x`, `100.64.x` to `100.127.x` (Tailscale), `169.254.x`, `127.x`, and IPv6 addresses that start with `fc`, `fd` or `fe80`, and `::1`.
+[Using crewdeck over a private network](private-network.md#warning-an-address-that-looks-public) lists the addresses that count as private, and says what to do about any other one.
 A name that also has a private address gives no warning, because many home computers have a public IPv6 address too.
 When the lookup fails or takes longer than 5 seconds, there is no warning.
 No warning is no proof: a router can still forward a port from the internet to a private address.
