@@ -56,8 +56,35 @@ It also prints `assistant resumed its session` or `assistant started a fresh ses
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
 Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 On Ctrl-C it removes the control file, stops the control server, which gives a request that is still running up to five seconds, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
-On Linux and macOS, closing the terminal does the same as Ctrl-C, before and after the ready line.
-To keep the core running after the terminal is closed, start it with `nohup`.
+On Linux and macOS, closing the terminal and the signal `SIGTERM` do the same as Ctrl-C, before and after the ready line.
+To keep the core running after the terminal is closed, and to start it after a restart, use [`service`](#service).
+To keep it running only this time, start it with `nohup`.
+
+### `service`
+
+```sh
+crewdeck-cli service on
+crewdeck-cli service off
+crewdeck-cli service status
+```
+
+`service` runs the core without a terminal on Linux and macOS, as described in [A computer with no screen](no-screen.md).
+`on` writes a systemd service of your user on Linux, or a start item of your desktop login on macOS, starts it, and waits up to 60 seconds for the core to answer.
+The service runs this `crewdeck-cli` with the full path of the data folder.
+When the service is already running with the same program and data folder, `on` leaves it alone.
+When another core or the desktop app holds the data folder, `on` fails with one line and changes nothing.
+
+`on` prints where the core runs, and on Linux the line for an administrator while the service cannot start without a login:
+
+```text
+the service is on: crewdeck runs now with data folder <data> and starts again after a restart
+without a login it does not start, and it stops when you sign out, until an administrator runs this line once:
+  sudo loginctl enable-linger <user>
+```
+
+`status` prints whether the service is on and running, its file, and the same hint.
+`off` stops the core in the normal way and removes the service.
+On Windows, `service` fails with one line.
 
 ### `say <TEXT>`
 

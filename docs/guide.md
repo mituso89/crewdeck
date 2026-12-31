@@ -484,7 +484,7 @@ Tasks that earlier runs started stay as they are.
 To change a schedule, delete it and create a new one.
 
 Schedules are kept in crewdeck's data folder and last across restarts.
-They run only while the app or a `crewdeck-cli run` core is open and the computer is awake; see [Keeping the computer awake](#keeping-the-computer-awake).
+They run only while the app or a `crewdeck-cli` core is open and the computer is awake; see [Keeping the computer awake](#keeping-the-computer-awake).
 When crewdeck opens after one or more runs were missed while it was closed, each such schedule runs once right away, not once per missed time, and then continues on its usual timetable.
 A schedule whose project was removed from crewdeck is hidden and does not run; adding the project again brings it back.
 
@@ -506,7 +506,14 @@ crewdeck cannot wake a computer that is already asleep.
 A schedule therefore still needs the computer to be on and awake at its time; a run that was missed during sleep starts after the computer wakes.
 Cloud workers do not need this computer to be awake for their own work, so they do not keep it awake.
 On Linux this needs systemd's login service, and choosing Suspend yourself can be refused while a crewmate works.
+All of this also works without the window, with [some limits on Linux](no-screen.md#keeping-the-computer-awake); the switch is only in the desktop app.
 Inside WSL, crewdeck cannot keep Windows awake: Windows can go to sleep while a crewmate works, and Settings says so under the switch.
+
+## A computer with no screen
+
+`crewdeck-cli service on` runs crewdeck without a window on Linux and macOS, now and after each restart.
+[A computer with no screen](no-screen.md) explains what each system needs for it.
+To use that crewdeck from another computer, read [Using crewdeck over a private network](private-network.md).
 
 ## Updating crewdeck
 
@@ -1865,8 +1872,9 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - crewdeck cannot wake a sleeping computer.
-- Card notifications and keeping the computer awake work in the desktop app, not in `crewdeck-cli run`.
-- Only the Debian package puts `crewdeck-cli` on `PATH`; the other packages carry it inside the application package.
+- Card notifications work in the desktop app, not in `crewdeck-cli run`.
+- Without a screen, a Mac needs a desktop login after a restart, and Windows stops WSL when nothing uses it; see [A computer with no screen](no-screen.md).
+- Only the Debian package puts `crewdeck-cli` on `PATH`; the other desktop packages carry it inside the application package.
 - Finishing locally and moving a task do not support task worktrees with git submodules or a non-ignored embedded git repository.
 - A task with files that use a Git filter other than Git LFS must be finished by hand; see [Projects with other Git filters](#projects-with-other-git-filters).
 - Land only fast-forwards the target branch.
@@ -1898,7 +1906,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 ## CLI
 
 crewdeck has a headless command line interface.
-It can run the same core without a window and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules, required checks, service keys and hooks.
+It can run the same core without a window, also [as a service](no-screen.md), and can send messages, answer cards, list tasks and cards, set care, choose where builders run and how tasks finish, pin the reviewer model, choose the Claude builder model, choose the crew, assistant, and reviewer agents, move tasks between computers, and manage schedules, required checks, service keys and hooks.
 The `.deb` package installs `crewdeck-cli` on `PATH`.
 On macOS, use `/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli`.
 On Windows PowerShell, use `& "$env:LOCALAPPDATA\crewdeck\crewdeck-cli.exe"`.

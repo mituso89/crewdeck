@@ -18,8 +18,8 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, the service key store, the saved code hosts, and the hook service |
-| `crates/crewdeck-cli` | Headless CLI for running and controlling the core |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, the service key store, the saved code hosts, the hook service, and keeping the computer awake |
+| `crates/crewdeck-cli` | Headless CLI for running and controlling the core, and for running it as a service |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
 | `ui/` | The React/TypeScript UI (Vite) |
@@ -94,6 +94,14 @@ CI runs that test by name on Linux, macOS and Windows; run it yourself after cha
 cargo test --locked -p crewdeck-core --test secret_stores -- --ignored --exact the_key_store_of_this_computer_keeps_replaces_and_deletes_a_value
 ```
 
+The test of the real service is skipped too, because it installs crewdeck's service for the user who runs it and then removes it.
+CI runs it by name on Linux and macOS.
+Run it yourself only in a container or a throwaway account:
+
+```sh
+cargo test --locked -p crewdeck-cli --test service -- --ignored --exact of_this_computer::the_service_of_this_computer_starts_and_stops_crewdeck
+```
+
 ## Trials that add a key
 
 Set `CREWDECK_TEST_KEYS_IN_MEMORY=1` for any trial that adds a code host, a webhook or a service key.
@@ -156,11 +164,11 @@ To see the window yourself:
 
 ## Publish a release
 
-Pushing a `v*` tag runs the [Bundles workflow](../.github/workflows/bundles.yml), which builds the installers, signs the update files and publishes everything with `latest.json` and a `SHA256SUMS` file as a GitHub Release.
+Pushing a `v*` tag runs the [Bundles workflow](../.github/workflows/bundles.yml), which builds the installers and the Linux downloads with only the CLI, signs the update files and publishes everything with `latest.json` and a `SHA256SUMS` file as a GitHub Release.
 The tag must be `v` followed by the workspace version in `Cargo.toml`.
 The release text comes from `docs/releases/<tag>.md`, which must be in the tagged commit.
 Use absolute links pinned to the tag in that file, because it is also the body of the release page.
-Running the workflow by hand only builds the installers and does not publish a release.
+Running the workflow by hand only builds these files and does not publish a release.
 
 ### Update signing
 
