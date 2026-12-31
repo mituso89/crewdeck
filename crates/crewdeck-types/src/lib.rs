@@ -28,6 +28,7 @@ mod session;
 mod settings;
 mod share;
 mod task;
+mod ticket;
 mod update;
 
 pub use answer::{CoreAnswer, CoreReply};
@@ -68,7 +69,7 @@ pub use hook::{
 pub use ids::{
     AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, ComputerId, DeviceId, DirectionId,
     HookId, HookMessageId, InboxMessageId, ProjectId, RequestId, ScheduleId, ServiceKeyId, TaskId,
-    TimerId,
+    TicketWriteId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -117,6 +118,10 @@ pub use settings::{
 };
 pub use share::{CardSharing, SetShareCards, ShareCard, SharePreview, SharedCard};
 pub use task::{Task, TaskState, TaskSummary, UnknownVariant};
+pub use ticket::{
+    ITERATION_OPTION_PREFIX, KEEP_FROM_TICKET_OPTION, SEND_TO_TICKET_OPTION, SetTicketSettings,
+    TicketSettings, TicketWriteKind, TicketWriteResult,
+};
 pub use update::{UpdateBlock, UpdateStep, UpdateView};
 
 pub const AGENT_SESSION_VAR: &str = "CREWDECK_AGENT_SESSION";
