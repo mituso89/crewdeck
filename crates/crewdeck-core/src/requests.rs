@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile};
+use crewdeck_assistant::on_heap;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
@@ -208,7 +209,7 @@ impl Core {
     }
 
     pub async fn answer(&self, command: CoreCommand) -> Result<CoreAnswer, CommandError> {
-        match self.act(command).await? {
+        match on_heap(|| self.act(command)).await? {
             Outcome::Answer(answer) => Ok(*answer),
             Outcome::Look(look) => self.look(look).await,
         }
@@ -259,7 +260,7 @@ impl Core {
             }
             CoreCommand::PictureSupport { project_id } => CoreAnswer::PictureSupport(
                 self.checks
-                    .unless_quit(picture_support(self, project_id))
+                    .unless_quit(on_heap(|| picture_support(self, project_id)))
                     .await??,
             ),
             CoreCommand::AnswerCard(input) => CoreAnswer::Card(answer_card(store, input).await?),
@@ -323,12 +324,14 @@ impl Core {
                 CoreAnswer::SharedCard(share_card(&self.forge, input).await?)
             }
             CoreCommand::CheckAgents => {
-                let statuses = self.checks.unless_quit(check_agents(self)).await?;
+                let check = on_heap(|| check_agents(self));
+                let statuses = self.checks.unless_quit(check).await?;
                 self.settle_assistant(true).await?;
                 CoreAnswer::AgentStatuses(statuses)
             }
             CoreCommand::CheckAgent { agent } => {
-                let status = self.checks.unless_quit(check_agent(self, agent)).await?;
+                let check = on_heap(|| check_agent(self, agent));
+                let status = self.checks.unless_quit(check).await?;
                 self.settle_assistant(true).await?;
                 CoreAnswer::AgentStatus(status)
             }

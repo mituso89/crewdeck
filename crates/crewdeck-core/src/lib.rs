@@ -468,13 +468,8 @@ impl AssistantSeat {
         if let Some(crew) = self.crew {
             crew.shutdown().await;
         }
-        if let Some(mcp) = self.mcp.and_then(|mcp| Arc::try_unwrap(mcp).ok())
-            && let Err(error) = mcp.shutdown().await
-        {
-            let _ = writeln!(
-                std::io::stderr(),
-                "crewdeck: the tool server did not stop cleanly: {error}"
-            );
+        if let Some(mcp) = &self.mcp {
+            stop_tool_server(mcp).await;
         }
     }
 }
@@ -513,28 +508,37 @@ where
     M::Session: Clone + 'static,
 {
     let agents = assistant_runtime.dropped_agents();
-    let mut running_crew = None;
+    let mut running = None;
     tokio::select! {
         biased;
         () = quit => {}
-        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, keys, &mut running_crew) => {
+        seat = start_seat(store, dir, assistant_runtime, crew_runtimes, keys, &mut running) => {
             return Some(seat);
         }
     }
-    stop_cancelled_launch(running_crew, &agents).await;
+    stop_cancelled_launch(running, &agents).await;
     None
 }
 
-async fn stop_cancelled_launch(
-    crew: Option<CrewSupervisor<AcpRuntime>>,
-    assistant_agents: &DroppedAgents,
-) {
-    if let Some(crew) = &crew {
+type RunningCrew = (CrewSupervisor<AcpRuntime>, Arc<McpServer>);
+
+async fn stop_cancelled_launch(running: Option<RunningCrew>, assistant_agents: &DroppedAgents) {
+    if let Some((crew, _)) = &running {
         crew.stop_deliveries();
     }
     assistant_agents.ended().await;
-    if let Some(crew) = crew {
+    if let Some((crew, mcp)) = running {
         crew.shutdown().await;
+        stop_tool_server(&mcp).await;
+    }
+}
+
+async fn stop_tool_server(mcp: &McpServer) {
+    if let Err(error) = mcp.shutdown().await {
+        let _ = writeln!(
+            std::io::stderr(),
+            "crewdeck: the tool server did not stop cleanly: {error}"
+        );
     }
 }
 
@@ -544,7 +548,7 @@ async fn start_seat<M>(
     assistant_runtime: M,
     crew_runtimes: CrewRuntimes<AcpRuntime>,
     keys: Keys,
-    running_crew: &mut Option<CrewSupervisor<AcpRuntime>>,
+    running: &mut Option<RunningCrew>,
 ) -> AssistantSeat
 where
     M: AgentRuntime + 'static,
@@ -580,12 +584,10 @@ where
             data_dir: dir.to_path_buf(),
         },
     );
+    *running = Some((crew.clone(), Arc::clone(&mcp)));
     if let Err(error) = crew.reconcile_reviewers_at_startup().await {
         let reason = cannot_start(&error);
-        drop(crew);
-        if let Ok(mcp) = Arc::try_unwrap(mcp) {
-            let _ = mcp.shutdown().await;
-        }
+        stop_tool_server(&mcp).await;
         return AssistantSeat {
             agent,
             assistant: Some(Assistant::unavailable(store, reason.clone())),
@@ -597,7 +599,6 @@ where
             recovered: Vec::new(),
         };
     }
-    *running_crew = Some(crew.clone());
     let recovered = match crew.recover_after_restart().await {
         Ok(recovered) => recovered,
         Err(error) => {

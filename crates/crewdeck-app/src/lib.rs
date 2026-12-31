@@ -1106,19 +1106,66 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_quit_while_the_assistant_is_tried_again_stops_the_tool_server() {
+    async fn a_quit_stops_the_tool_server_while_the_crew_is_still_held() {
         let dir = tempfile::tempdir().unwrap();
+        let app = app_with_a_waiting_crewmate(dir.path()).await;
+        let server = tool_server(&dir.path().join("devin.jsonl")).unwrap();
+        let held = app
+            .state::<SeatSlot>()
+            .0
+            .lock()
+            .await
+            .as_ref()
+            .and_then(AssistantSeat::crew);
+        assert!(held.is_some());
+
+        end_agents(app.handle()).await;
+
+        assert!(!takes_connections(&server));
+        drop(held);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quit_during_the_first_start_stops_the_tool_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let log = dir.path().join("devin.jsonl");
+        let quit = wait_until("the assistant is started", || tool_server(&log).is_some());
+
+        let seat = start_assistant_unless_quit(
+            Arc::clone(&store),
+            &dir.path().join("data"),
+            AcpRuntime::new(assistant_that_never_opens(dir.path())),
+            AgentProfiles::default().crew_runtimes(),
+            Keys::default(),
+            quit,
+        )
+        .await;
+
+        assert!(seat.is_none());
+        assert!(!takes_connections(&tool_server(&log).unwrap()));
+        store.close().await;
+    }
+
+    fn assistant_that_never_opens(dir: &Path) -> AgentProfile {
         let assistant = scripted(
             AgentProfile::devin(),
-            dir.path(),
+            dir,
             "swe-2-1-medium",
             &serde_json::json!([]),
         );
-        let script = dir.path().join("devin.json");
+        let script = dir.join("devin.json");
         let mut hanging: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&script).unwrap()).unwrap();
         hanging["sessionNew"]["hang"] = serde_json::json!(true);
         std::fs::write(&script, hanging.to_string()).unwrap();
+        assistant
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quit_while_the_assistant_is_tried_again_stops_the_tool_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let assistant = assistant_that_never_opens(dir.path());
         let mut missing = AgentProfile::devin();
         missing.launch = Launch::new(dir.path().join("no-devin"));
         let profiles = AgentProfiles {

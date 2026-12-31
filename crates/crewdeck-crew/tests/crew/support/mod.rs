@@ -341,6 +341,7 @@ impl Fixture {
         } = self;
         let mcp = unwrap_arc(mcp, "old MCP server still shared").await;
         mcp.shutdown().await.expect("clean MCP shutdown");
+        drop(mcp);
         store.close().await;
         drop(unwrap_arc(store, "old store still shared").await);
         Self::reopen(dir, script, log, clock, steer, task).await
@@ -366,6 +367,7 @@ impl Fixture {
         kill_process(pid);
         let mcp = unwrap_arc(mcp, "crashed MCP server still shared").await;
         mcp.shutdown().await.expect("clean MCP shutdown");
+        drop(mcp);
         drop(unwrap_arc(store, "crashed store still shared").await);
         Self::reopen(dir, script, log, clock, steer, task).await
     }

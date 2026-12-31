@@ -6,7 +6,7 @@ mod validate;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
@@ -251,7 +251,7 @@ pub struct McpServer {
     registry: Arc<Registry>,
     store: Arc<Store>,
     cancel: CancellationToken,
-    serving: JoinHandle<std::io::Result<()>>,
+    serving: Mutex<Option<JoinHandle<std::io::Result<()>>>>,
 }
 
 impl McpServer {
@@ -312,7 +312,7 @@ impl McpServer {
             registry,
             store,
             cancel,
-            serving,
+            serving: Mutex::new(Some(serving)),
         })
     }
 
@@ -399,9 +399,17 @@ impl McpServer {
         self.registry.remove(grant);
     }
 
-    pub async fn shutdown(self) -> Result<()> {
+    pub async fn shutdown(&self) -> Result<()> {
         self.cancel.cancel();
-        self.serving
+        let serving = self
+            .serving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(serving) = serving else {
+            return Ok(());
+        };
+        serving
             .await
             .map_err(Error::ServeTask)?
             .map_err(Error::Serve)
@@ -474,7 +482,8 @@ mod tests {
     }
 
     fn replace_serving(server: &mut McpServer, serving: tokio::task::JoinHandle<io::Result<()>>) {
-        std::mem::replace(&mut server.serving, serving).abort();
+        let replaced = server.serving.get_mut().unwrap().replace(serving);
+        replaced.unwrap().abort();
     }
 
     #[tokio::test]

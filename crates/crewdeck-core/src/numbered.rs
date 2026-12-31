@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crewdeck_assistant::on_heap;
 use crewdeck_store::RequestStart;
 use crewdeck_types::{CommandError, CoreReply, CoreRequest, DeviceId, RequestId};
 use tokio::sync::watch;
@@ -91,7 +92,7 @@ impl Core {
             }
             Err(error) => return Err(command_error(&error)),
         }
-        let outcome = match self.act(command).await {
+        let outcome = match on_heap(|| self.act(command)).await {
             Ok(outcome) => outcome,
             Err(refusal) => {
                 if let Err(error) = writer.free_request(device_id, id).await {

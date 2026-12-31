@@ -759,6 +759,33 @@ async fn checked_status(script: &Value, agent: AgentKind) -> AgentStatusView {
     result
 }
 
+#[test]
+fn asking_the_core_leaves_most_of_the_stack_free() {
+    const USUAL_STACK: usize = 2 * 1024 * 1024;
+
+    let asking = async {
+        let dir = tempfile::tempdir().unwrap();
+        let signed_in = script(Some("authenticated"), model_select());
+        let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+        assert!(first_start(&state).await.unwrap());
+        assert!(settings(&state).await.unwrap().projects.is_empty());
+        assert_eq!(check_agents(&state).await.unwrap().len(), 3);
+        state.core.store.close().await;
+    };
+    std::thread::Builder::new()
+        .stack_size(USUAL_STACK / 2)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(asking);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn check_agents_maps_signed_in_needs_sign_in_failed_and_unknown() {
     let signed_in = checked_status(
