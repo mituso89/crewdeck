@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -624,10 +624,10 @@ When they get no usable answer, the one-line error says whether the time ran out
 After the time ran out or the connection failed, the core may still have carried out the request, so check before you repeat it.
 When the answer could not be read, the core has already carried out the request.
 
-`tasks`, `task`, `cards`, `schedule list`, `check list`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value never take the lock and never write.
+`tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value never take the lock and never write.
 They read the database through a read-only SQLite connection, so they work while either the app or a CLI core is running.
 They do not run migrations, and they fail with a one-line error when the database schema is older or newer than this build reads.
-When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, `reviewer-agent` without a value reports `auto`, and `let-computers-in` without a value reports that other computers are not let in; none of them creates the data folder or the database.
+When the database does not exist, `tasks`, `cards`, and `schedule list` print an empty list, `task` reports that the task was not found, `check list`, `second-target show`, and `builder-model` and `crew-agent` without a value, report that no project is registered, `assistant-agent` without a value reports that no agent is chosen yet, `reviewer-agent` without a value reports `auto`, and `let-computers-in` without a value reports that other computers are not let in; none of them creates the data folder or the database.
 
 ## Exit codes
 

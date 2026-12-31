@@ -211,7 +211,8 @@ The JSON Schema in `contract/crewdeck.schema.json` is the published contract bet
 It also holds `HookMessage`, the format of the [hook messages](hooks.md) for other systems.
 It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it, and `CoreReply`, the answer to one.
 `Core::act` in `crewdeck-core` is the one place that carries out these requests.
-The app's window reaches it through the `request` command and `Core::answer`; `crewdeck-cli` and other computers reach it through the door, the loopback server that `Door` opens, and `Core::carry_out`, which carries out each request id once.
+The app's window reaches it through the `request` command and `Core::answer`; `crewdeck-cli` reaches it through the door, the loopback server that `Door` opens, and `Core::carry_out`, which carries out each request id once.
+Another computer comes in through `crewdeck-cli connect` and the door's `/link` route, which for now answers only the read-only questions in `LinkAsk`.
 Requests that only concern the window or this computer, such as key bindings and the list of other computers, stay Tauri commands of the app, so another computer cannot send them.
 To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.
