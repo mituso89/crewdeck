@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use crewdeck_store::{NewTicketWrite, TicketCard, TicketPlace};
 use crewdeck_types::{
@@ -18,6 +19,8 @@ use crate::text::{plural, shorten};
 
 const SHOWN_ITERATIONS: usize = 4;
 const LABEL_MAX_CHARS: usize = 60;
+const CUT: &str = "...";
+const PARENT_START_MAX_CHARS: usize = 27;
 const DAY_CHARS: usize = 10;
 
 fn option(id: impl Into<String>, label: impl Into<String>) -> DecisionOption {
@@ -207,16 +210,30 @@ impl IterationChoice {
     }
 
     fn options(&self) -> Vec<DecisionOption> {
-        self.shown
-            .iter()
+        self.labels()
+            .into_iter()
             .enumerate()
-            .map(|(index, iteration)| {
-                option(
-                    format!("{ITERATION_OPTION_PREFIX}{index}"),
-                    label(iteration),
-                )
-            })
+            .map(|(index, label)| option(format!("{ITERATION_OPTION_PREFIX}{index}"), label))
             .collect()
+    }
+
+    fn labels(&self) -> Vec<String> {
+        let with_parent = |most: usize| {
+            let labels = self.shown.iter().map(|shown| label(shown, most, ""));
+            labels.collect::<Vec<_>>()
+        };
+        [CUT.len(), PARENT_START_MAX_CHARS]
+            .into_iter()
+            .map(with_parent)
+            .find(|labels| labels.iter().collect::<HashSet<_>>().len() == labels.len())
+            .unwrap_or_else(|| {
+                (1..)
+                    .zip(&self.shown)
+                    .map(|(line, shown)| {
+                        label(shown, CUT.len(), &format!(" (no. {line} in the list)"))
+                    })
+                    .collect()
+            })
     }
 }
 
@@ -241,11 +258,35 @@ fn inside(iteration: &Iteration) -> Option<&str> {
     iteration.path.split_once('\\').map(|(_, inside)| inside)
 }
 
-fn label(iteration: &Iteration) -> String {
-    inside(iteration).map_or_else(
-        || "Without a sprint".to_owned(),
-        |inside| shorten(&format!("In {inside}"), LABEL_MAX_CHARS),
-    )
+fn label(iteration: &Iteration, parent_most: usize, ending: &str) -> String {
+    let Some(inside) = inside(iteration) else {
+        return "Without a sprint".to_owned();
+    };
+    let whole = format!("In {inside}");
+    if whole.chars().count() <= LABEL_MAX_CHARS {
+        return whole;
+    }
+    let (front, name) = match inside.rsplit_once('\\') {
+        Some((parent, name)) => (format!("In {}\\", shorten(parent, parent_most)), name),
+        None => ("In ".to_owned(), inside),
+    };
+    let room = LABEL_MAX_CHARS - front.chars().count() - ending.chars().count();
+    format!("{front}{}{ending}", without_middle(name, room))
+}
+
+fn without_middle(text: &str, limit: usize) -> String {
+    let chars = text.chars().collect::<Vec<_>>();
+    if chars.len() <= limit {
+        return text.to_owned();
+    }
+    let kept = limit - CUT.len();
+    let start = chars.iter().take(kept / 2);
+    let end = chars.iter().skip(chars.len() - (kept - kept / 2));
+    start
+        .copied()
+        .chain(CUT.chars())
+        .chain(end.copied())
+        .collect()
 }
 
 #[cfg(test)]
@@ -385,6 +426,81 @@ mod tests {
         let none = none.unwrap();
         assert!(none.explained().contains("no open sprint"));
         assert_eq!(none.options().len(), 1);
+    }
+
+    fn sprint_labels(paths: &[&str]) -> Vec<String> {
+        let sprints = paths
+            .iter()
+            .map(|path| iteration(&format!("Shop\\{path}"), Some(("2026-12-21", "2027-01-03"))));
+        let all = [iteration("Shop", None)].into_iter().chain(sprints);
+        let choice = IterationChoice::new(all.collect(), None, NEW_YEARS_EVE_2026).unwrap();
+        let mut labels = choice
+            .options()
+            .into_iter()
+            .map(|option| option.label)
+            .collect::<Vec<_>>();
+        assert_eq!(labels.pop().unwrap(), "Without a sprint");
+        let longest = labels.iter().map(|label| label.chars().count()).max();
+        assert!(longest.unwrap() <= LABEL_MAX_CHARS, "{labels:?}");
+        labels
+    }
+
+    #[test]
+    fn a_long_path_keeps_the_name_of_its_sprint_on_the_button() {
+        let release = "Mobile Applications Team Vietnam\\Release 2027 Q1 Winter";
+        let labels = sprint_labels(&[
+            &format!("{release}\\Sprint 14"),
+            &format!("{release}\\Sprint 15"),
+            "Web\\Sprint 15",
+        ]);
+        assert_eq!(
+            labels,
+            [
+                "In ...\\Sprint 14",
+                "In ...\\Sprint 15",
+                "In Web\\Sprint 15"
+            ]
+        );
+    }
+
+    #[test]
+    fn long_paths_that_end_with_the_same_name_get_different_buttons() {
+        let release = "Applications for all customers\\Release 2027 Q1";
+        assert_eq!(
+            sprint_labels(&[
+                &format!("Android {release}\\Sprint 14"),
+                &format!("Windows {release}\\Sprint 14"),
+            ]),
+            [
+                "In Android Applications for...\\Sprint 14",
+                "In Windows Applications for...\\Sprint 14",
+            ]
+        );
+        let team = "Mobile Applications Team Vietnam";
+        assert_eq!(
+            sprint_labels(&[
+                &format!("{team}\\Release 2027 Q1 Winter\\Sprint 14"),
+                &format!("{team}\\Release 2027 Q2 Spring\\Sprint 14"),
+            ]),
+            [
+                "In ...\\Sprint 14 (no. 1 in the list)",
+                "In ...\\Sprint 14 (no. 2 in the list)",
+            ]
+        );
+    }
+
+    #[test]
+    fn very_long_sprint_names_get_different_buttons() {
+        let words = "the sprint about the totals of every report for all of the customers";
+        for paths in [
+            [format!("Team\\{words} 14"), format!("Team\\{words} 15")],
+            [format!("14 {words}"), format!("15 {words}")],
+            [format!("{words} 14 {words}"), format!("{words} 15 {words}")],
+            [format!("Android\\{words}"), format!("Windows\\{words}")],
+        ] {
+            let labels = sprint_labels(&[&paths[0], &paths[1]]);
+            assert_ne!(labels[0], labels[1]);
+        }
     }
 
     #[test]

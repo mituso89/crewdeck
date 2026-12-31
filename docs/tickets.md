@@ -61,6 +61,7 @@ crewdeck checks the own ticket and the switch when the comment is saved, and onc
   The card names the field.
   crewdeck never guesses the iteration, which many teams call a sprint: you choose it with the button.
   The card offers at most four sprints, and also no sprint.
+  A long name is cut on its button; the text of the card shows it whole.
   Sprints that are running today come first, the one that started last at the top; after them come the next ones.
   For another one, press `Do not create` and write its name in the note, and the assistant can ask again with that sprint first.
 
