@@ -184,10 +184,11 @@ impl Script {
             return (said(*status, answer), false);
         }
         let Some(path) = call.path.strip_prefix(API_PROJECT) else {
-            let answer = if call.path == "/api/v4/user" {
-                said(200, &json!({"username": "tester"}))
-            } else {
-                said(404, &json!({"message": "404 Project Not Found"}))
+            let answer = match (call.path.as_str(), call.query.as_str()) {
+                ("/api/v4/user", _) => said(200, &json!({"id": 11, "username": "tester"})),
+                ("/api/v4/users", "username=mona") => said(200, &json!([{"id": 12}])),
+                ("/api/v4/users", _) => said(200, &json!([])),
+                _ => said(404, &json!({"message": "404 Project Not Found"})),
             };
             return (answer, false);
         };
@@ -207,6 +208,7 @@ impl Script {
                 None => said(404, &json!({"message": "404 Not found"})),
             },
             ("PUT", path) if path.ends_with("/merge") => return self.merge(call, path),
+            ("PUT", path) => self.change(call, path),
             ("GET", path) if path.ends_with("/statuses") => said(200, &self.statuses),
             ("GET", path) if path.starts_with("/repository/commits/") => {
                 said(200, &json!({"parent_ids": self.parents}))
@@ -233,7 +235,11 @@ impl Script {
             return (said(400, &json!({"message": message})), false);
         }
         let branch = call.body["source_branch"].as_str().unwrap();
-        let same_branch = |request: &&Value| request["source_branch"] == branch;
+        let same_branch = |request: &&Value| {
+            request["state"] == "opened"
+                && request["source_branch"] == branch
+                && request["target_branch"] == call.body["target_branch"]
+        };
         if let Some(open) = self.requests.iter().find(same_branch) {
             let message = format!(
                 "Another open merge request already exists for this source branch: !{}",
@@ -243,8 +249,9 @@ impl Script {
         }
         let sha = remote_git(&self.remote, &["rev-parse", branch]);
         let number = FIRST_NUMBER + self.requests.len();
+        let title = call.body["title"].as_str().unwrap();
         let request = json!({
-            "iid": number, "title": call.body["title"], "state": "opened", "draft": false, "sha": sha,
+            "iid": number, "title": title, "state": "opened", "draft": title.starts_with("Draft:"), "sha": sha,
             "source_branch": branch, "target_branch": call.body["target_branch"],
             "source_project_id": 5, "target_project_id": 5, "has_conflicts": false,
             "detailed_merge_status": "mergeable", "merge_when_pipeline_succeeds": false,
@@ -256,6 +263,21 @@ impl Script {
             return (said(502, &json!("Bad gateway")), false);
         }
         (said(201, &request), false)
+    }
+
+    fn change(&mut self, call: &Call, path: &str) -> Response {
+        let Some(at) = self.at(path) else {
+            return said(404, &json!({"message": "404 Not found"}));
+        };
+        let request = &mut self.requests[at];
+        if let Some(title) = call.body["title"].as_str() {
+            request["title"] = json!(title);
+            request["draft"] = json!(title.starts_with("Draft:"));
+        }
+        if call.body["state_event"] == "close" {
+            request["state"] = json!("closed");
+        }
+        said(200, request)
     }
 
     fn merge(&mut self, call: &Call, path: &str) -> (Response, bool) {
@@ -289,9 +311,15 @@ impl Script {
 }
 
 fn asks_for(call: &Call, request: &Value) -> bool {
-    let branch = request["source_branch"].as_str().unwrap();
-    let wanted = format!("source_branch={}", branch.replace('/', "%2F"));
-    call.query.split('&').any(|part| part == wanted)
+    let asks = |name: &str| {
+        let branch = request[name].as_str().unwrap().replace('/', "%2F");
+        call.query
+            .split('&')
+            .filter_map(|part| part.split_once('='))
+            .filter(|(asked, _)| *asked == name)
+            .all(|(_, wanted)| wanted == branch)
+    };
+    asks("source_branch") && asks("target_branch")
 }
 
 fn squash_and_merge(remote: &Path, request: &Value) {

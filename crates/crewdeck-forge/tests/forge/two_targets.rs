@@ -1,0 +1,198 @@
+use crewdeck_forge::FirstPullRequest;
+use crewdeck_git::{SecondCommit, SecondCommitMade};
+
+use super::*;
+
+const SECOND: &str = "test/integration";
+const SECOND_URL: &str = "https://github.com/acme/demo/pull/2";
+const TEMPLATE: &str = "## What changed\n\n## How it was tested\n";
+
+fn first_as_asked() -> FirstPullRequest {
+    FirstPullRequest {
+        draft: true,
+        label: Some("bug".to_owned()),
+        assignee: Some("@me".to_owned()),
+    }
+}
+
+fn from_task_branch(head: &str) -> SecondCommit {
+    SecondCommit {
+        target: "main".to_owned(),
+        head: head.to_owned(),
+        made: SecondCommitMade::TaskBranch,
+    }
+}
+
+impl Fixture {
+    async fn opened_first(&self) -> (Task, String, PullRequest) {
+        fs::create_dir_all(self.repo.join(".github")).unwrap();
+        write_file(&self.repo, ".github/PULL_REQUEST_TEMPLATE.md", TEMPLATE);
+        git(&self.repo, &argv!["add", ".github"]);
+        git(&self.repo, &argv!["commit", "-q", "-m", "template"]);
+        git(
+            &self.repo,
+            &argv!["push", "-q", "origin", "main", "main:test/integration"],
+        );
+        let (task, _, head) = self.task_with_worktree().await;
+        let first = self
+            .forge
+            .open_first_pr(task.id, &head, &first_as_asked())
+            .await
+            .unwrap();
+        (task, head, first)
+    }
+
+    fn pr(&self, index: usize) -> Value {
+        self.state()["prs"][index].clone()
+    }
+}
+
+#[tokio::test]
+async fn the_first_is_a_draft_with_the_template_and_the_second_is_ready_with_a_short_text() {
+    let fixture = Fixture::new();
+    let (task, head, first) = fixture.opened_first().await;
+    let second = fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &from_task_branch(&head))
+        .await
+        .unwrap();
+
+    assert_eq!(first.url, PR_URL);
+    assert!(first.readiness.draft);
+    let sent = fixture.pr(0);
+    assert_eq!(sent["baseRefName"], "main");
+    assert_eq!(sent["label"], "bug");
+    assert_eq!(sent["assignee"], "@me");
+    let body = sent["body"].as_str().unwrap();
+    assert!(body.starts_with(TEMPLATE.trim_end()), "{body}");
+    assert!(body.contains("Opened by crewdeck for task"), "{body}");
+
+    assert_eq!(second.url, SECOND_URL);
+    assert!(!second.readiness.draft);
+    assert_eq!(
+        (second.head.as_str(), second.base.as_str()),
+        (head.as_str(), SECOND)
+    );
+    let sent = fixture.pr(1);
+    assert_eq!(sent["title"], "Fix the bug");
+    assert_eq!(sent["label"], Value::Null);
+    assert_eq!(sent["assignee"], Value::Null);
+    let body = sent["body"].as_str().unwrap();
+    assert!(!body.contains("What changed"), "{body}");
+    assert!(
+        body.contains(&format!("the same change as {PR_URL} into `{SECOND}`")),
+        "{body}"
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn opening_twice_or_after_a_lost_answer_keeps_one_pull_request_for_each_target() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    fixture.set("createAnswerLost", Value::from(true));
+    for _ in 0..2 {
+        let second = fixture
+            .forge
+            .open_second_pr(task.id, SECOND, &from_task_branch(&head))
+            .await
+            .unwrap();
+        assert_eq!(second.url, SECOND_URL);
+        let first = fixture
+            .forge
+            .open_first_pr(task.id, &head, &first_as_asked())
+            .await
+            .unwrap();
+        assert_eq!(first.url, PR_URL);
+    }
+    assert_eq!(fixture.gh_commands_named("create").len(), 2);
+}
+
+#[tokio::test]
+async fn a_conflict_moves_the_second_pull_request_to_its_own_branch() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &from_task_branch(&head))
+        .await
+        .unwrap();
+    let tree = format!("{head}^{{tree}}");
+    let own = git(
+        &fixture.repo,
+        &argv!["commit-tree", "-p", "main", "-m", "own change", tree],
+    );
+    let commit = SecondCommit {
+        target: "main".to_owned(),
+        head: own.clone(),
+        made: SecondCommitMade::OwnChange,
+    };
+
+    let second = fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &commit)
+        .await
+        .unwrap();
+
+    let own_branch = Git::second_branch_name(task.id);
+    assert_eq!((second.number, &second.branch), (3, &own_branch));
+    assert_eq!(second.head, own);
+    assert_eq!(fixture.remote_branch_head(&own_branch), own);
+    assert_eq!(
+        fixture.remote_branch_head(&Git::branch_name(task.id)),
+        head,
+        "the task branch keeps only the task's own work"
+    );
+    let states = [0, 1, 2].map(|index| fixture.pr(index)["state"].clone());
+    assert_eq!(states, ["OPEN", "CLOSED", "OPEN"]);
+}
+
+#[tokio::test]
+async fn the_second_pull_request_needs_the_first_one_at_the_same_commit_and_another_target() {
+    let fixture = Fixture::new();
+    let (task, _, head) = fixture.task_with_worktree().await;
+    let commit = from_task_branch(&head);
+    let error = fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &commit)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::NoPullRequest(_)), "{error}");
+
+    fixture
+        .forge
+        .open_first_pr(task.id, &head, &FirstPullRequest::default())
+        .await
+        .unwrap();
+    let error = fixture
+        .forge
+        .open_second_pr(task.id, "main", &commit)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::SameTarget { .. }), "{error}");
+    let error = fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &from_task_branch(&"b".repeat(40)))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Worktree(crewdeck_git::Error::HeadMoved { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(fixture.gh_commands_named("create").len(), 1);
+}
+
+#[tokio::test]
+async fn marking_the_first_ready_never_merges_and_is_sent_once() {
+    let fixture = Fixture::new();
+    let (task, _, _) = fixture.opened_first().await;
+    for _ in 0..2 {
+        let first = fixture.forge.mark_first_pr_ready(task.id).await.unwrap();
+        assert!(!first.readiness.draft);
+    }
+    assert_eq!(fixture.gh_commands_named("ready").len(), 1);
+    assert_eq!(fixture.merges_sent(), 0);
+}

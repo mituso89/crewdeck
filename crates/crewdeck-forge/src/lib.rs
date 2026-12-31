@@ -13,6 +13,7 @@ mod process;
 mod share;
 mod text;
 mod together;
+mod two_targets;
 mod web;
 
 use std::collections::HashMap;
@@ -46,6 +47,7 @@ pub use pr::{
 };
 pub use text::short_public_line;
 pub use together::{JointMerge, OfferedMerge, offered_merge};
+pub use two_targets::FirstPullRequest;
 
 pub const MERGE_OPTION_ID: &str = "merge";
 pub const CHECK_AGAIN_OPTION_ID: &str = crewdeck_types::CHECK_AGAIN_OPTION;
@@ -217,21 +219,27 @@ impl Forge {
     }
 
     pub async fn open_pr(&self, task_id: TaskId, reviewed_head: &str) -> Result<PullRequest> {
+        self.open(task_id, reviewed_head, None).await
+    }
+
+    pub async fn open_first_pr(
+        &self,
+        task_id: TaskId,
+        reviewed_head: &str,
+        first: &FirstPullRequest,
+    ) -> Result<PullRequest> {
+        self.open(task_id, reviewed_head, Some(first)).await
+    }
+
+    async fn open(
+        &self,
+        task_id: TaskId,
+        reviewed_head: &str,
+        first: Option<&FirstPullRequest>,
+    ) -> Result<PullRequest> {
         let _departing = lock_departure(task_id).await;
         let state = self.state(task_id).await?;
-        if unsettled_move(&state.events).is_some() {
-            return Err(crewdeck_store::Error::TaskMoving(task_id).into());
-        }
-        if state
-            .events
-            .iter()
-            .any(|event| matches!(event.kind, TaskEventKind::MovedAway { .. }))
-        {
-            return Err(crewdeck_store::Error::Invalid(
-                "the task already moved to another computer".to_owned(),
-            )
-            .into());
-        }
+        ensure_task_is_here(&state)?;
         let git = self.git(&state.project);
         let dir = git.repo().to_path_buf();
         let recorded = card::latest_pull_request(&state.events);
@@ -259,7 +267,7 @@ impl Forge {
         let url = match recorded {
             Some(recorded) => recorded.url,
             None => {
-                self.find_or_create(host, &repo, &state, &git, &worktree, &head)
+                self.find_or_create(host, &repo, &state, &worktree, &head, first)
                     .await?
             }
         };
@@ -814,27 +822,49 @@ impl Forge {
         host: &dyn CodeHost,
         repo: &str,
         state: &TaskState,
-        git: &Git,
         worktree: &TaskWorktree,
         head: &str,
+        first: Option<&FirstPullRequest>,
     ) -> Result<String> {
+        let git = self.git(&state.project);
         let dir = git.repo();
-        if let Some(url) = host.find(dir, repo, &worktree.branch).await? {
+        let only_into = first.map(|_| worktree.base.as_str());
+        if let Some(url) = host.find(dir, repo, &worktree.branch, only_into).await? {
             return Ok(url);
         }
         let base_head = git.require_base_head(&worktree.base).await?;
         let summary = git.change_summary(worktree, &base_head, head).await?;
+        let mut body = text::pull_request_body(
+            host.words().request,
+            &state.project.task_key(state.task.number),
+            summary.subjects.len(),
+            summary.files.len(),
+        );
+        if first.is_some()
+            && let Some(template) = self.template(&git, &worktree.base, host.template()).await
+        {
+            body = format!("{}\n\n{body}", template.trim_end());
+        }
         let new = NewPullRequest {
             base: &worktree.base,
             branch: &worktree.branch,
             title: &text::pull_request_title(&state.task.title),
-            body: &text::pull_request_body(
-                host.words().request,
-                &state.project.task_key(state.task.number),
-                summary.subjects.len(),
-                summary.files.len(),
-            ),
+            body: &body,
+            draft: first.is_some_and(|first| first.draft),
+            label: first.and_then(|first| first.label.as_deref()),
+            assignee: first.and_then(|first| first.assignee.as_deref()),
         };
+        self.create(host, dir, repo, new, only_into).await
+    }
+
+    async fn create(
+        &self,
+        host: &dyn CodeHost,
+        dir: &std::path::Path,
+        repo: &str,
+        new: NewPullRequest<'_>,
+        only_into: Option<&str>,
+    ) -> Result<String> {
         let mut attempt = 1;
         loop {
             let error = match host.create(dir, repo, new).await {
@@ -846,7 +876,7 @@ impl Forge {
             if try_again {
                 tokio::time::sleep(self.read_delay).await;
             }
-            if let Ok(Some(url)) = host.find(dir, repo, &worktree.branch).await {
+            if let Ok(Some(url)) = host.find(dir, repo, new.branch, only_into).await {
                 return Ok(url);
             }
             if !try_again {
@@ -1111,6 +1141,20 @@ fn refused_reason(words: HostWords, reason: &str) -> String {
         "{} refused the merge, and nothing was merged. {reason}",
         words.host
     )
+}
+
+fn ensure_task_is_here(state: &TaskState) -> Result<()> {
+    if unsettled_move(&state.events).is_some() {
+        return Err(crewdeck_store::Error::TaskMoving(state.task.id).into());
+    }
+    let moved_away = |event: &TaskEvent| matches!(event.kind, TaskEventKind::MovedAway { .. });
+    if state.events.iter().any(moved_away) {
+        return Err(crewdeck_store::Error::Invalid(
+            "the task already moved to another computer".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 fn moved_reason(status: &PullRequest, expected: &str) -> String {

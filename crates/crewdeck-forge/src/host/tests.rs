@@ -12,7 +12,7 @@ use crewdeck_types::{
 };
 use tempfile::TempDir;
 
-use super::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use super::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest, TemplatePlace};
 use crate::{
     CHECK_AGAIN_OPTION_ID, CheckResult, CheckState, DISCARD_OPTION_ID, EndingKind, Error, Forge,
     JointMerge, MERGE_OPTION_ID, MergeAnswer, MergeCardOutcome, MergeOutcome, MergeReadiness,
@@ -79,13 +79,16 @@ impl CodeHost for ScriptedHost {
         _dir: &'a Path,
         _repo: &'a str,
         branch: &'a str,
+        base: Option<&'a str>,
     ) -> HostCall<'a, Result<Option<String>>> {
         Box::pin(async move {
             Ok(self
                 .script()
                 .request
                 .as_ref()
-                .filter(|request| request.branch == branch)
+                .filter(|request| {
+                    request.branch == branch && base.is_none_or(|base| request.base == base)
+                })
                 .map(|request| request.url.clone()))
         })
     }
@@ -112,6 +115,27 @@ impl CodeHost for ScriptedHost {
             }
             Ok(URL.to_owned())
         })
+    }
+
+    fn mark_ready<'a>(&'a self, _dir: &'a Path, _url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(async move {
+            self.script().request.as_mut().unwrap().readiness.draft = false;
+            Ok(())
+        })
+    }
+
+    fn close<'a>(&'a self, _dir: &'a Path, _url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(async move {
+            self.script().request.as_mut().unwrap().state = PullRequestState::Closed;
+            Ok(())
+        })
+    }
+
+    fn template(&self) -> TemplatePlace {
+        TemplatePlace {
+            paths: &[],
+            most_bytes: 0,
+        }
     }
 
     fn branch_rule<'a>(

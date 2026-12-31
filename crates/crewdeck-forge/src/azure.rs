@@ -14,7 +14,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::connection::{Connection, Connections};
-use crate::host::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use crate::host::{
+    BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest, TemplatePlace,
+};
 use crate::pr::{
     CheckResult, MergeAnswer, MergeReadiness, PullRequest, PullRequestState, ReviewDecision,
 };
@@ -72,19 +74,22 @@ impl CodeHost for AzureDevOps {
         _dir: &'a Path,
         repo: &'a str,
         branch: &'a str,
+        base: Option<&'a str>,
     ) -> HostCall<'a, Result<Option<String>>> {
         Box::pin(async move {
             let source = format!("{BRANCH}{branch}");
+            let target = base.map(|base| format!("{BRANCH}{base}"));
+            let mut query = vec![
+                ("searchCriteria.status", "active"),
+                ("searchCriteria.sourceRefName", source.as_str()),
+            ];
+            if let Some(target) = &target {
+                query.push(("searchCriteria.targetRefName", target));
+            }
             let open: List<RawListed> = self
                 .project(repo)
                 .await?
-                .get(
-                    "/pullrequests",
-                    &[
-                        ("searchCriteria.status", "active"),
-                        ("searchCriteria.sourceRefName", &source),
-                    ],
-                )
+                .get("/pullrequests", &query)
                 .await?;
             Ok(open
                 .value
@@ -101,19 +106,22 @@ impl CodeHost for AzureDevOps {
         new: NewPullRequest<'a>,
     ) -> HostCall<'a, Result<String>> {
         Box::pin(async move {
+            let mut request = json!({
+                "sourceRefName": format!("{BRANCH}{}", new.branch),
+                "targetRefName": format!("{BRANCH}{}", new.base),
+                "title": new.title,
+                "description": new.body,
+            });
+            if new.draft {
+                request["isDraft"] = json!(true);
+            }
+            if let Some(label) = new.label {
+                request["labels"] = json!([{ "name": label }]);
+            }
             let created: RawCreated = self
                 .project(repo)
                 .await?
-                .send(
-                    Method::POST,
-                    "/pullrequests",
-                    &json!({
-                        "sourceRefName": format!("{BRANCH}{}", new.branch),
-                        "targetRefName": format!("{BRANCH}{}", new.base),
-                        "title": new.title,
-                        "description": new.body,
-                    }),
-                )
+                .send(Method::POST, "/pullrequests", &request)
                 .await?;
             Ok(address::request_url(repo, created.pull_request_id))
         })
@@ -163,6 +171,26 @@ impl CodeHost for AzureDevOps {
         })
     }
 
+    fn mark_ready<'a>(&'a self, _dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(self.change(url, json!({ "isDraft": false })))
+    }
+
+    fn close<'a>(&'a self, _dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(self.change(url, json!({ "status": "abandoned" })))
+    }
+
+    fn template(&self) -> TemplatePlace {
+        TemplatePlace {
+            paths: &[
+                ".azuredevops/pull_request_template.md",
+                ".vsts/pull_request_template.md",
+                "docs/pull_request_template.md",
+                "pull_request_template.md",
+            ],
+            most_bytes: 3_500,
+        }
+    }
+
     fn branch_rule<'a>(
         &'a self,
         _dir: &'a Path,
@@ -199,6 +227,14 @@ impl AzureDevOps {
         let (page, number) = address::split_request_url(url)
             .ok_or_else(|| malformed(format!("`{url}` is not the address of a pull request")))?;
         Ok((self.project(page).await?, number))
+    }
+
+    async fn change(&self, url: &str, change: Value) -> Result<()> {
+        let (project, number) = self.request(url).await?;
+        let _: RawCreated = project
+            .send(Method::PATCH, &format!("/pullrequests/{number}"), &change)
+            .await?;
+        Ok(())
     }
 
     async fn view(&self, url: &str) -> Result<PullRequest> {

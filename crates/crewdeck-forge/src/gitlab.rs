@@ -5,10 +5,12 @@ use crewdeck_types::{MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON, S
 use reqwest::Method;
 use reqwest::header::HeaderName;
 use serde::{Deserialize, Deserializer};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::connection::{Connection, Connections};
-use crate::host::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use crate::host::{
+    BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest, TemplatePlace,
+};
 use crate::pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
@@ -22,6 +24,9 @@ const TOKEN_HEADER: HeaderName = HeaderName::from_static("private-token");
 const REQUEST_PATH: &str = "/-/merge_requests/";
 const PIPELINE: &str = "pipeline";
 const BRANCH_NOT_SHOWN: &str = "source_branch: does not exist";
+const DRAFT_MARK: &str = "Draft:";
+const DRAFT_MARKS: [&str; 3] = [DRAFT_MARK, "[Draft]", "(Draft)"];
+const YOURSELF: &str = "@me";
 const REFUSED_MERGE: [u16; 8] = [400, 401, 403, 404, 405, 409, 422, 429];
 
 impl HostWords {
@@ -64,19 +69,19 @@ impl CodeHost for GitLab {
         _dir: &'a Path,
         repo: &'a str,
         branch: &'a str,
+        base: Option<&'a str>,
     ) -> HostCall<'a, Result<Option<String>>> {
         Box::pin(async move {
+            let mut query = vec![
+                ("state", "opened"),
+                ("source_branch", branch),
+                ("per_page", "100"),
+            ];
+            query.extend(base.map(|base| ("target_branch", base)));
             let open: Vec<RawListed> = self
                 .project(repo)
                 .await?
-                .get(
-                    "merge_requests",
-                    &[
-                        ("state", "opened"),
-                        ("source_branch", branch),
-                        ("per_page", "100"),
-                    ],
-                )
+                .get("merge_requests", &query)
                 .await?;
             Ok(open
                 .into_iter()
@@ -93,18 +98,28 @@ impl CodeHost for GitLab {
     ) -> HostCall<'a, Result<String>> {
         Box::pin(async move {
             let project = self.project(repo).await?;
+            let mut request = json!({
+                "source_branch": new.branch,
+                "target_branch": new.base,
+                "title": new.title,
+                "description": new.body,
+            });
+            if new.draft {
+                request["title"] = json!(format!("{DRAFT_MARK} {}", new.title));
+            }
+            if let Some(label) = new.label {
+                request["labels"] = json!(label);
+            }
+            if let Some(assignee) = new.assignee {
+                request["assignee_id"] = json!(project.user_id(assignee).await?);
+            }
             let created: RawCreated = project
                 .api
                 .ask(
                     Method::POST,
                     &project.at("merge_requests"),
                     &[],
-                    Some(&json!({
-                        "source_branch": new.branch,
-                        "target_branch": new.base,
-                        "title": new.title,
-                        "description": new.body,
-                    })),
+                    Some(&request),
                 )
                 .await
                 .map_err(|failure| create_refusal(failure, new.branch))?;
@@ -145,6 +160,36 @@ impl CodeHost for GitLab {
                 Err(failure) => merge_reply(failure),
             }
         })
+    }
+
+    fn mark_ready<'a>(&'a self, _dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(async move {
+            let (project, number) = self.request(url).await?;
+            let what = format!("merge_requests/{number}");
+            let raw: RawRequest = project.get(&what, &[]).await?;
+            if raw.draft {
+                let title = json!({ "title": without_draft_marks(&raw.title) });
+                project.change(&what, &title).await?;
+            }
+            Ok(())
+        })
+    }
+
+    fn close<'a>(&'a self, _dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(async move {
+            let (project, number) = self.request(url).await?;
+            let closed = json!({ "state_event": "close" });
+            project
+                .change(&format!("merge_requests/{number}"), &closed)
+                .await
+        })
+    }
+
+    fn template(&self) -> TemplatePlace {
+        TemplatePlace {
+            paths: &[".gitlab/merge_request_templates/default.md"],
+            most_bytes: 50_000,
+        }
     }
 
     fn branch_rule<'a>(&'a self, _dir: &'a Path, url: &'a str) -> HostCall<'a, Result<BranchRule>> {
@@ -239,6 +284,29 @@ impl Project {
         Ok(self.api.get(&self.at(what), query).await?)
     }
 
+    async fn change(&self, what: &str, change: &Value) -> Result<()> {
+        self.api
+            .send(Method::PUT, &self.at(what), &[], Some(change))
+            .await
+            .map(drop)
+            .map_err(|failure| failure.error)
+    }
+
+    async fn user_id(&self, name: &str) -> Result<u64> {
+        if name == YOURSELF {
+            let user: RawUserId = self.api.get("user", &[]).await?;
+            return Ok(user.id);
+        }
+        let found: Vec<RawUserId> = self.api.get("users", &[("username", name)]).await?;
+        found
+            .first()
+            .map(|user| user.id)
+            .ok_or_else(|| Error::AssigneeUnknown {
+                host: HOST,
+                assignee: name.to_owned(),
+            })
+    }
+
     async fn checks(&self, raw: &RawRequest, head: &str) -> Result<Vec<CheckResult>> {
         let pipeline = match &raw.head_pipeline {
             Seen::Hidden => return Ok(vec![check(PIPELINE, CheckState::Unknown, None)]),
@@ -324,6 +392,17 @@ fn split_request_url(url: &str) -> Option<(&str, u64)> {
 
 fn request_url(repo: &str, number: u64) -> String {
     format!("{repo}{REQUEST_PATH}{number}")
+}
+
+fn without_draft_marks(title: &str) -> &str {
+    let mut rest = title.trim_start();
+    while let Some(mark) = DRAFT_MARKS.into_iter().find(|mark| {
+        rest.get(..mark.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(mark))
+    }) {
+        rest = rest[mark.len()..].trim_start();
+    }
+    rest
 }
 
 fn create_refusal(failure: Failure, branch: &str) -> Error {
@@ -425,6 +504,11 @@ struct RawUser {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawUserId {
+    id: u64,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawListed {
     iid: u64,
     source_project_id: Option<u64>,
@@ -520,8 +604,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Seen<T> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
 
     #[test]
@@ -586,6 +668,18 @@ mod tests {
             ("a_new_status", CheckState::Unknown),
         ] {
             assert_eq!(pipeline_state(status), expected, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_draft_loses_every_mark_and_keeps_its_title() {
+        for (title, expected) in [
+            ("Draft: Fix it", "Fix it"),
+            ("draft: [Draft]  (draft) Fix it", "Fix it"),
+            ("Fix the Draft: page", "Fix the Draft: page"),
+            ("\u{e9}t\u{e9}", "\u{e9}t\u{e9}"),
+        ] {
+            assert_eq!(without_draft_marks(title), expected);
         }
     }
 
