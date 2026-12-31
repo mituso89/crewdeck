@@ -185,7 +185,7 @@ crewdeck has its own rule for `ssh`, `scp`, `sftp` and `rsync` over SSH, for the
 
 This is best effort, like the other rules for shell commands.
 crewdeck reads the command, not what it starts: SSH inside a script, a `make` target or another program gives no warning, and neither does `git` over SSH.
-A command that starts crewdeck on the other computer in a way crewdeck does not recognise, for example through a pipe, a variable or a script there, gets the card with the warning instead of the refusal.
+A command that starts crewdeck on the other computer in a way crewdeck does not recognise, for example through a pipe, text sent to `ssh` in a here-document or a here-string, a variable or a script there, gets the card with the warning instead of the refusal.
 So read every card before you allow it.
 
 ## Limits
