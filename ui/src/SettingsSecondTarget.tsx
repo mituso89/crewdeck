@@ -90,15 +90,6 @@ export function ProjectSecondTarget({
       </div>
       <div className="remembered-add">
         {field("branch", `${project.name} second target branch`, "Such as test/integration")}
-        <button
-          type="button"
-          className="btn secondary small"
-          disabled={!ready}
-          aria-label={`Save the second target of ${project.name}`}
-          onClick={save}
-        >
-          Save
-        </button>
         {saved && (
           <button
             type="button"
@@ -110,6 +101,15 @@ export function ProjectSecondTarget({
             Turn off
           </button>
         )}
+        <button
+          type="button"
+          className="btn secondary small"
+          disabled={!ready}
+          aria-label={`Save the second target of ${project.name}`}
+          onClick={save}
+        >
+          Save
+        </button>
       </div>
       {(saved || draft.branch.trim() !== "") && (
         <>

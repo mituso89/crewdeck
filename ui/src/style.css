@@ -2859,7 +2859,7 @@ button:focus-visible > .tip,
   margin-top: 10px;
 }
 .second-target-heading {
-  color: var(--text);
+  color: var(--muted);
   font-size: 12.5px;
 }
 .second-target-field {
