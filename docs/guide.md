@@ -1266,7 +1266,7 @@ If the result stays unknown, the card says so and shows the address to copy into
 If the pull request is still open there, you can merge it on GitHub, and crewdeck then finishes the task.
 
 Quitting crewdeck is safe at any moment.
-A push or a pull request that was cut off is taken up again when the task is finished the next time, and there is still only one pull request.
+A push or a pull request that was cut off is taken up again when the task is finished the next time, and crewdeck never opens the same pull request twice.
 A merge that was already sent is finished before crewdeck closes, or read from GitHub at the next start.
 
 **After the merge.**

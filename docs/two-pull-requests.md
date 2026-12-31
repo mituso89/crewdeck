@@ -15,13 +15,14 @@ On GitLab a pull request is called a merge request, and the cards say so.
 
 1. Open Settings > Projects and set `Finish` to `Pull request`.
    The setup for your code host is in [Pull request](guide.md#pull-request).
-2. Under `Also open a pull request to`, type the tester's branch and press `Save`.
-   The branch must be on `origin`; crewdeck looks there when you save.
-   If `origin` cannot be reached, the name is saved without that check.
+2. Under `Also open a pull request to`, type the tester's branch.
 3. Choose how the first pull request is opened:
    - `Draft`: on by default, so that nobody merges it before the test.
    - `Label`: a label to put on it, or empty for none. On GitHub the label must exist already.
    - `Assignee`: a user name, or empty for nobody. On GitHub, `@me` is the account that `gh` is signed in with. Azure DevOps has no assignee, so crewdeck leaves it out there.
+4. Press `Save`.
+   The branch must be on `origin`; crewdeck looks there when you save.
+   If `origin` cannot be reached, the setting is saved without that check.
 
 `Turn off` removes the second target.
 Without a desktop, use [`crewdeck-cli second-target`](cli.md#second-target).
@@ -83,5 +84,7 @@ The assistant gets the output and has the crewmate fix the cause.
 
 - One project has at most one second target.
 - [Several pull requests together](pull-request-batches.md) covers the first pull requests only; each second one has its own card.
+- A pull request template longer than 50,000 bytes, or 3,500 on Azure DevOps, is left out.
+  A repository with several templates to choose from uses only its default one.
 - crewdeck does not delete the branches on the code host.
 - A task that already has a pull request cannot be moved to another computer.
