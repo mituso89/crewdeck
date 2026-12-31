@@ -1,5 +1,6 @@
 mod address;
 mod policy;
+pub(crate) mod work_items;
 
 use std::path::Path;
 use std::time::Duration;
@@ -24,7 +25,9 @@ use crate::web::{self, Failure, WebApi};
 use crate::{Error, Result};
 use policy::{Evaluation, Status};
 
-pub(crate) use address::{Repository, is_azure_host, is_request_url, organization_address};
+pub(crate) use address::{
+    Repository, is_azure_host, is_request_url, organization_address, project_name,
+};
 
 const HOST: &str = "Azure DevOps";
 const API_FOLDER: &str = "_apis";
@@ -416,11 +419,7 @@ fn malformed(detail: String) -> Error {
 }
 
 fn merge_reply(failure: Failure) -> MergeReply {
-    let nothing_happened = match failure.status {
-        Some(status) => status < 500 && status != 408,
-        None => !failure.was_sent,
-    };
-    if !nothing_happened {
+    if !failure.proves_nothing_happened() {
         return MergeReply::Unclear;
     }
     MergeReply::Refused(match failure.error {

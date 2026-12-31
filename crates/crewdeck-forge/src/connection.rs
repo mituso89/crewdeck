@@ -77,6 +77,21 @@ impl Connections {
         })
     }
 
+    pub(crate) async fn of_azure_organization(&self, organization: &str) -> Result<Connection> {
+        let host = self
+            .saved()
+            .await?
+            .into_iter()
+            .find(|host| host.kind == CodeHostKind::AzureDevOps && host.address == organization)
+            .ok_or_else(|| Error::NotConnected {
+                address: organization.to_owned(),
+            })?;
+        Ok(Connection {
+            token: self.keys.key(&host.key).await?,
+            address: host.address,
+        })
+    }
+
     async fn saved(&self) -> Result<Vec<CodeHost>> {
         let store = Arc::clone(&self.store);
         Ok(tokio::task::spawn_blocking(move || store.reader()?.code_hosts()).await??)

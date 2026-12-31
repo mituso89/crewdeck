@@ -1095,6 +1095,7 @@ dependencies = [
  "crewdeck-store",
  "crewdeck-types",
  "dom_query",
+ "jiff 1.1.0",
  "percent-encoding",
  "reqwest",
  "serde",
