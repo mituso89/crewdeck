@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crewdeck_acp::AgentRuntime;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_forge::{Forge, MoveStep};
-use crewdeck_store::{Reader, Store};
+use crewdeck_store::Store;
 use crewdeck_types::{
     CommandError, MoveResult, MoveTask, MoveView, MovedTasks, OpenMovedTask, SessionRole,
     SessionState, TaskId, TaskStartedAgain, unsettled_move,
@@ -53,7 +53,7 @@ impl TaskMover {
         &self,
         crew: Option<CrewSupervisor<R>>,
         input: &MoveTask,
-    ) -> Result<(MoveResult, i64), CommandError>
+    ) -> Result<MoveResult, CommandError>
     where
         R: AgentRuntime + 'static,
         R::Session: Clone + 'static,
@@ -80,8 +80,8 @@ impl TaskMover {
             return Err(error);
         }
         let version = input.version.as_deref();
-        let result = match self.forge.send_move(task_id, step, version).await {
-            Ok(result) => result,
+        match self.forge.send_move(task_id, step, version).await {
+            Ok(result) => Ok(result),
             Err(error) => {
                 let events = read(&self.store, move |reader| reader.events(task_id)).await?;
                 let advice = if unsettled_move(&events).is_some() {
@@ -89,13 +89,11 @@ impl TaskMover {
                 } else {
                     STOPPED_AND_OPEN
                 };
-                return Err(CommandError {
+                Err(CommandError {
                     message: format!("{}. {advice}", shown(&error).message),
-                });
+                })
             }
-        };
-        let last_seq = read(&self.store, Reader::last_seq).await?;
-        Ok((result, last_seq))
+        }
     }
 
     async fn stop_crew<R>(
@@ -138,39 +136,14 @@ impl TaskMover {
             .map_err(|error| shown(&error))
     }
 
-    pub async fn open(
-        &self,
-        input: OpenMovedTask,
-    ) -> Result<(TaskStartedAgain, i64), CommandError> {
+    pub async fn open(&self, input: OpenMovedTask) -> Result<TaskStartedAgain, CommandError> {
         let _moving = self.one_at_a_time.lock().await;
         let (task, created) = self
             .forge
             .open_moved(input.project_id, input.id)
             .await
             .map_err(|error| shown(&error))?;
-        let last_seq = read(&self.store, Reader::last_seq).await?;
-        Ok((TaskStartedAgain { task, created }, last_seq))
-    }
-
-    pub async fn open_by_id(&self, id: TaskId) -> Result<(TaskStartedAgain, i64), CommandError> {
-        let MovedTasks { tasks, problems } = self.moved_tasks().await?;
-        let waiting = tasks.iter().find(|task| task.id == id);
-        let project_id = match waiting {
-            Some(task) => Some(task.project_id),
-            None => read(&self.store, move |reader| reader.tasks_moved_from(id))
-                .await?
-                .last()
-                .map(|task| task.project_id),
-        };
-        let Some(project_id) = project_id else {
-            let mut message = format!("no moved task {id} is waiting for this computer");
-            for problem in problems {
-                message.push_str("; ");
-                message.push_str(&problem.message);
-            }
-            return Err(CommandError { message });
-        };
-        self.open(OpenMovedTask { project_id, id }).await
+        Ok(TaskStartedAgain { task, created })
     }
 }
 

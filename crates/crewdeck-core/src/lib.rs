@@ -1,10 +1,14 @@
+mod agent_checks;
 mod awake;
 mod checks;
 mod code_hosts;
 mod device;
+mod door;
 mod hooks;
 mod merge_change;
 mod moving;
+mod numbered;
+mod requests;
 mod second_targets;
 mod secrets;
 mod service_keys;
@@ -17,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub use agent_checks::AgentChecks;
 pub use awake::{AwakeKeeper, AwakeSystem, Power, SystemAwake, watch_work};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -45,9 +50,14 @@ use crewdeck_types::{
     SteerTask, SubmitText, TaskEventKind, TaskId, TaskRecord, TaskStartedAgain, TaskState,
     attachment_name,
 };
+pub use door::{
+    CONTROL_FILE, Control, DOOR_PING_PATH, DOOR_REQUEST_PATH, Door, DoorKeeper,
+    remove_old_control_files, require_computers_let_in,
+};
 pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
+pub use requests::{Core, CoreParts, Crew, Host};
 pub use second_targets::{remove_second_target, set_second_target};
 pub use secrets::{
     KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
@@ -193,6 +203,17 @@ pub struct AgentProfiles {
     pub claude_assistant: AgentProfile,
     pub claude_program: PathBuf,
     pub crew: Vec<AgentProfile>,
+}
+
+impl Default for AgentProfiles {
+    fn default() -> Self {
+        Self {
+            devin_assistant: AgentProfile::devin(),
+            claude_assistant: AgentProfile::claude(),
+            claude_program: PathBuf::from("claude"),
+            crew: AgentKind::ALL.map(AgentProfile::for_agent).to_vec(),
+        }
+    }
 }
 
 impl AgentProfiles {
@@ -681,15 +702,6 @@ pub async fn ensure_project(
     }
 }
 
-pub async fn set_project_care(
-    store: &Arc<Store>,
-    path: &Path,
-    care: crewdeck_types::CareLevel,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let project = ensure_project(store, path).await?;
-    set_care(store, project.id, care).await
-}
-
 pub async fn set_care(
     store: &Arc<Store>,
     project_id: ProjectId,
@@ -721,71 +733,6 @@ pub async fn set_reviewer_agent(
         .map_err(|error| command_error(&error))
 }
 
-pub async fn set_project_crew_agent(
-    store: &Arc<Store>,
-    path: &Path,
-    agent: AgentKind,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let project = registered_project_at_path(store, path).await?;
-    store
-        .writer()
-        .set_project_crew_agent(project.id, agent)
-        .await
-        .map_err(|error| command_error(&error))
-}
-
-pub async fn registered_project_at_path(
-    store: &Arc<Store>,
-    path: &Path,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let root = crewdeck_git::repo_root(path)
-        .await
-        .map_err(|error| CommandError {
-            message: error.to_string(),
-        })?;
-    let repo_path = root.to_string_lossy().into_owned();
-    registered_project(store, &repo_path)
-        .await?
-        .ok_or_else(|| CommandError {
-            message: format!("no project is registered for {repo_path}"),
-        })
-}
-
-pub async fn set_project_worker_location(
-    store: &Arc<Store>,
-    path: &Path,
-    worker_location: crewdeck_types::WorkerLocation,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let project = ensure_project(store, path).await?;
-    store
-        .writer()
-        .set_project_worker_location(project.id, worker_location)
-        .await
-        .map_err(|error| command_error(&error))
-}
-
-pub async fn set_project_finish_mode(
-    store: &Arc<Store>,
-    path: &Path,
-    finish_mode: crewdeck_types::FinishMode,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let project = ensure_project(store, path).await?;
-    store
-        .writer()
-        .set_project_finish_mode(project.id, finish_mode)
-        .await
-        .map_err(|error| command_error(&error))
-}
-
-pub async fn set_project_reviewer_model(
-    store: &Arc<Store>,
-    path: &Path,
-    model: Option<String>,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let project = ensure_project(store, path).await?;
-    set_reviewer_model(store, project.id, model).await
-}
-
 pub async fn set_reviewer_model(
     store: &Arc<Store>,
     project_id: ProjectId,
@@ -796,15 +743,6 @@ pub async fn set_reviewer_model(
         .set_project_reviewer_model(project_id, model)
         .await
         .map_err(|error| command_error(&error))
-}
-
-pub async fn set_project_builder_model(
-    store: &Arc<Store>,
-    path: &Path,
-    model: Option<String>,
-) -> Result<crewdeck_types::Project, CommandError> {
-    let project = ensure_project(store, path).await?;
-    set_builder_model(store, project.id, model).await
 }
 
 pub async fn set_builder_model(
@@ -867,7 +805,7 @@ pub async fn conversation(store: &Arc<Store>) -> Result<Conversation, CommandErr
 pub async fn submit_text(
     store: &Arc<Store>,
     input: SubmitText,
-) -> Result<(InboxMessage, i64), CommandError> {
+) -> Result<InboxMessage, CommandError> {
     let text = input.text.trim();
     if text.is_empty() && input.attachments.is_empty() {
         return Err(CommandError {
@@ -879,13 +817,11 @@ pub async fn submit_text(
         .into_iter()
         .map(attachment_file)
         .collect::<Result<Vec<_>, _>>()?;
-    let message = store
+    store
         .writer()
         .post_user_message_with_files(input.project_id, text.to_owned(), files)
         .await
-        .map_err(|error| command_error(&error))?;
-    let last_seq = read(store, Reader::last_seq).await?;
-    Ok((message, last_seq))
+        .map_err(|error| command_error(&error))
 }
 
 fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
@@ -921,10 +857,7 @@ pub async fn attachment_content(
     })
 }
 
-pub async fn answer_card(
-    store: &Arc<Store>,
-    input: AnswerCard,
-) -> Result<(Card, i64), CommandError> {
+pub async fn answer_card(store: &Arc<Store>, input: AnswerCard) -> Result<Card, CommandError> {
     let writer = store.writer();
     let card_id = input.card_id;
     let card = read(store, move |reader| reader.card(card_id))
@@ -932,7 +865,7 @@ pub async fn answer_card(
         .ok_or_else(|| CommandError {
             message: format!("card {card_id} not found"),
         })?;
-    let answered = match card.shape {
+    match card.shape {
         CardShape::Decision { .. } => {
             let option_id = input.option_id.ok_or_else(|| CommandError {
                 message: "a decision card needs an option".to_owned(),
@@ -940,7 +873,7 @@ pub async fn answer_card(
             writer
                 .answer_decision(card_id, option_id, input.note)
                 .await
-                .map_err(|error| command_error(&error))?
+                .map_err(|error| command_error(&error))
         }
         CardShape::Note => {
             if input.option_id.is_some() {
@@ -951,11 +884,9 @@ pub async fn answer_card(
             writer
                 .acknowledge_note(card_id)
                 .await
-                .map_err(|error| command_error(&error))?
+                .map_err(|error| command_error(&error))
         }
-    };
-    let last_seq = read(store, Reader::last_seq).await?;
-    Ok((answered, last_seq))
+    }
 }
 
 pub async fn task_record(store: &Arc<Store>, task_id: TaskId) -> Result<TaskRecord, CommandError> {
@@ -974,7 +905,7 @@ pub async fn start_task_again(
     store: &Arc<Store>,
     dir: &Path,
     task_id: TaskId,
-) -> Result<(TaskStartedAgain, i64), CommandError> {
+) -> Result<TaskStartedAgain, CommandError> {
     let (task, project, events) = read(store, move |reader| {
         let task = reader.task(task_id)?;
         let project = match &task {
@@ -1028,14 +959,13 @@ pub async fn start_task_again(
         })
         .await
         .map_err(|error| command_error(&error))?;
-    let last_seq = read(store, Reader::last_seq).await?;
-    Ok((TaskStartedAgain { task, created }, last_seq))
+    Ok(TaskStartedAgain { task, created })
 }
 
 pub async fn steer_task(
     store: &Arc<Store>,
     input: SteerTask,
-) -> Result<(InboxMessage, i64), CommandError> {
+) -> Result<InboxMessage, CommandError> {
     let text = input.text.trim().to_owned();
     if text.is_empty() {
         return Err(CommandError {
@@ -1053,13 +983,11 @@ pub async fn steer_task(
         .ok_or_else(|| CommandError {
             message: format!("task {task_id} has no worker to steer"),
         })?;
-    let message = store
+    store
         .writer()
         .steer_session(session.id, text)
         .await
-        .map_err(|error| command_error(&error))?;
-    let last_seq = read(store, Reader::last_seq).await?;
-    Ok((message, last_seq))
+        .map_err(|error| command_error(&error))
 }
 
 #[must_use]

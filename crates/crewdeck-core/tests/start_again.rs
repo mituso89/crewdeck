@@ -121,14 +121,12 @@ impl Fixture {
 async fn a_discarded_task_starts_again_once() {
     let fixture = Fixture::new().await;
     fixture.discard().await;
-    let (first, _) =
-        crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
-            .await
-            .unwrap();
-    let (second, _) =
-        crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
-            .await
-            .unwrap();
+    let first = crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
+        .await
+        .unwrap();
+    let second = crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
+        .await
+        .unwrap();
     assert!(first.created);
     assert!(!second.created);
     assert_eq!(first.task.id, second.task.id);
@@ -202,10 +200,9 @@ async fn a_task_started_again_keeps_the_files_of_the_first_one() {
         .unwrap();
     fixture.task = task.id;
     fixture.discard().await;
-    let (again, _) =
-        crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
-            .await
-            .unwrap();
+    let again = crewdeck_core::start_task_again(&fixture.store, fixture.dir.path(), fixture.task)
+        .await
+        .unwrap();
     let reader = fixture.store.reader().unwrap();
     let files = reader.task_attachments(again.task.id).unwrap();
     assert_eq!(files.len(), 1);
