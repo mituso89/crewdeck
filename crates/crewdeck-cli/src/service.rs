@@ -12,7 +12,7 @@ use crewdeck_types::clean_program_env;
 use launchd::Launchd;
 use systemd::Systemd;
 
-use crate::{CONTROL_FILE, Control, clean_line, client, control_answers};
+use crate::{CONTROL_FILE, Control, client, control_answers};
 
 macro_rules! print_line {
     ($($line:tt)*) => {{
@@ -22,7 +22,6 @@ macro_rules! print_line {
 
 const READY_WAIT: Duration = Duration::from_secs(60);
 const READY_POLL: Duration = Duration::from_millis(250);
-const SHOWN_LOG_LINES: usize = 5;
 
 #[derive(Clone, Copy, clap::Subcommand)]
 pub(crate) enum ServiceCommand {
@@ -49,8 +48,6 @@ trait ServiceManager {
     fn definition(&self, program: &str, data_dir: &str) -> String;
     fn data_dir_arguments(&self, data_dir: &str) -> String;
     fn log_command(&self) -> String;
-    fn log_end(&self) -> u64;
-    async fn log_after(&self, end: u64) -> Result<String, String>;
     async fn state(&self) -> Result<State, String>;
     async fn has_ended(&self) -> Result<bool, String>;
     async fn start(&self) -> Result<Started, String>;
@@ -119,14 +116,14 @@ async fn turn_on<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), 
         if !holds_folder {
             require_free_data_folder(&data_dir).await?;
         }
-        let (started, log_end) = match replace_service(manager, &data_dir, &definition).await {
-            Ok(replaced) => replaced,
+        let started = match replace_service(manager, &data_dir, &definition).await {
+            Ok(started) => started,
             Err(error) => return Err(put_back(manager, earlier, state, error).await),
         };
         if started == Started::Now
             && let Err(error) = wait_until_ready(manager, &data_dir).await
         {
-            let error = with_log(manager, log_end, &error).await;
+            let error = format!("{error}; read why with: {}", manager.log_command());
             return Err(if earlier.is_some() {
                 put_back(manager, earlier, state, error).await
             } else {
@@ -157,12 +154,11 @@ async fn replace_service<M: ServiceManager>(
     manager: &M,
     data_dir: &Path,
     definition: &str,
-) -> Result<(Started, u64), String> {
+) -> Result<Started, String> {
     manager.stop().await?;
     require_free_data_folder(data_dir).await?;
     write_definition(manager.file(), definition)?;
-    let log_end = manager.log_end();
-    Ok((manager.start().await?, log_end))
+    manager.start().await
 }
 
 async fn put_back<M: ServiceManager>(
@@ -195,23 +191,6 @@ async fn restore<M: ServiceManager>(
         }
     }
     Ok(())
-}
-
-async fn with_log<M: ServiceManager>(manager: &M, log_end: u64, error: &str) -> String {
-    let log = manager.log_after(log_end).await.unwrap_or_default();
-    let lines: Vec<String> = log
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(clean_line)
-        .collect();
-    let shown = lines[lines.len().saturating_sub(SHOWN_LOG_LINES)..].join(" | ");
-    let command = manager.log_command();
-    if shown.is_empty() {
-        format!("{error}; read why with: {command}")
-    } else {
-        format!("{error}; its last lines: {shown}; read the full log with: {command}")
-    }
 }
 
 async fn turn_off<M: ServiceManager>(manager: &M) -> Result<(), String> {

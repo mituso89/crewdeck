@@ -75,7 +75,7 @@ When the service is already running with the same program and data folder, `on` 
 When another core or the desktop app holds the data folder, `on` fails with one line and changes nothing.
 When the service cannot be started, or the core ends early or does not answer within those 60 seconds, `on` fails with one line and puts back the service that was there before.
 A service that was stopped before stays stopped.
-When the core ended early or did not answer, that line also has the last lines that the core printed, when they can be read, and the command that shows the full log.
+When the core ended early or did not answer, that line also has the command that shows its log.
 If there was no service before, a core that ended early or did not answer stays installed but stopped, so that you can read its log.
 It is still on, so it starts again after a restart; `off` removes it.
 

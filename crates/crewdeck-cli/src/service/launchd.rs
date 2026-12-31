@@ -1,5 +1,3 @@
-use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -98,21 +96,6 @@ impl ServiceManager for Launchd {
 
     fn log_command(&self) -> String {
         format!("tail \"{}\"", self.log.display())
-    }
-
-    fn log_end(&self) -> u64 {
-        fs::metadata(&self.log).map_or(0, |log| log.len())
-    }
-
-    async fn log_after(&self, end: u64) -> Result<String, String> {
-        let mut added = Vec::new();
-        File::open(&self.log)
-            .and_then(|mut log| {
-                log.seek(SeekFrom::Start(end))?;
-                log.read_to_end(&mut added)
-            })
-            .map_err(|error| format!("{} could not be read: {error}", self.log.display()))?;
-        Ok(String::from_utf8_lossy(&added).into_owned())
     }
 
     async fn state(&self) -> Result<State, String> {
@@ -227,22 +210,5 @@ mod tests {
         assert!(has_exited(&described("spawn scheduled", "1")));
         assert!(!has_exited(&described("spawn scheduled", "(never exited)")));
         assert!(!has_exited(&described("running", "1")));
-    }
-
-    #[tokio::test]
-    async fn only_what_was_added_to_the_log_is_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join(LOG_FILE);
-        let item = Launchd {
-            file: PathBuf::new(),
-            log: log.clone(),
-            desktop: "gui/501".to_owned(),
-        };
-        assert_eq!(item.log_end(), 0);
-        fs::write(&log, "from before\n").unwrap();
-        let end = item.log_end();
-        fs::write(&log, "from before\nfrom this start\n").unwrap();
-
-        assert_eq!(item.log_after(end).await.unwrap(), "from this start\n");
     }
 }
