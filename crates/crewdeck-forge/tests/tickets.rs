@@ -368,18 +368,93 @@ async fn a_state_that_does_not_exist_or_is_already_set_is_refused_without_a_card
 }
 
 #[tokio::test]
-async fn a_ticket_that_changed_after_the_card_keeps_its_state() {
+async fn a_comment_of_crewdeck_does_not_stop_its_own_state_change() {
+    for (by_itself, comment_first) in [(false, true), (false, false), (true, true)] {
+        let fixture = Fixture::linked().await;
+        fixture.comments_by_themselves(by_itself).await;
+        let state = asked(fixture.state("Resolved").await);
+        let comment = fixture.comment(None, TEXT).await;
+        let cards = if by_itself {
+            assert_eq!(ended(comment).result, Some(TicketWriteResult::Sent));
+            vec![state]
+        } else if comment_first {
+            vec![asked(comment), state]
+        } else {
+            vec![state, asked(comment)]
+        };
+        for card in &cards {
+            let write = fixture.press(card, SEND_TO_TICKET_OPTION).await;
+            assert_eq!(write.result, Some(TicketWriteResult::Sent), "{write:?}");
+        }
+        assert_eq!(fixture.server.field(OWN, "State"), "Resolved");
+        assert_eq!(fixture.server.comments(OWN).len(), 1);
+        assert_eq!(fixture.server.writes(), 2);
+    }
+}
+
+#[tokio::test]
+async fn an_edit_that_leaves_the_state_alone_does_not_stop_the_state_change() {
     let fixture = Fixture::linked().await;
     let card = asked(fixture.state("Closed").await);
-    fixture.server.board().items.get_mut(&OWN).unwrap().revision += 1;
+    {
+        let mut board = fixture.server.board();
+        let item = board.items.get_mut(&OWN).unwrap();
+        item.fields["System.Title"] = "A better title".into();
+        item.revision += 1;
+    }
+    let write = fixture.press(&card, SEND_TO_TICKET_OPTION).await;
+    assert_eq!(write.result, Some(TicketWriteResult::Sent));
+    assert_eq!(fixture.server.field(OWN, "State"), "Closed");
+    assert_eq!(fixture.server.field(OWN, "Title"), "A better title");
+}
+
+#[tokio::test]
+async fn a_state_that_somebody_changed_first_is_kept_and_named() {
+    let fixture = Fixture::linked().await;
+    let card = asked(fixture.state("Closed").await);
+    assert!(
+        card.body_html
+            .contains("If the state changes first, crewdeck changes nothing."),
+        "{}",
+        card.body_html
+    );
+    {
+        let mut board = fixture.server.board();
+        let item = board.items.get_mut(&OWN).unwrap();
+        item.fields["System.State"] = "Resolved".into();
+        item.revision += 1;
+    }
     let write = fixture.press(&card, SEND_TO_TICKET_OPTION).await;
     assert_eq!(write.result, Some(TicketWriteResult::Refused));
-    assert!(
-        write
-            .detail
-            .unwrap()
-            .contains("changed after the card was shown")
-    );
+    let reason = write.detail.unwrap();
+    assert!(reason.contains("is Resolved now"), "{reason}");
+    assert_eq!(fixture.server.field(OWN, "State"), "Resolved");
+    assert_eq!(fixture.server.writes(), 0);
+}
+
+#[tokio::test]
+async fn an_edit_in_the_moment_of_the_state_change_stops_it() {
+    let fixture = Fixture::linked().await;
+    let card = asked(fixture.state("Closed").await);
+    fixture.server.board().on_write = OnWrite::EditFirst;
+    let write = fixture.press(&card, SEND_TO_TICKET_OPTION).await;
+    assert_eq!(write.result, Some(TicketWriteResult::Refused));
+    let reason = write.detail.unwrap();
+    assert!(reason.contains("edited the ticket"), "{reason}");
+    assert_eq!(fixture.server.field(OWN, "State"), "Active");
+}
+
+#[tokio::test]
+async fn a_state_change_fails_with_its_reason_when_the_ticket_cannot_be_read_first() {
+    let fixture = Fixture::linked().await;
+    let card = asked(fixture.state("Closed").await);
+    fixture.server.board().answers_reads = false;
+    let write = fixture.press(&card, SEND_TO_TICKET_OPTION).await;
+    assert_eq!(write.result, Some(TicketWriteResult::Failed));
+    let reason = write.detail.unwrap();
+    assert!(reason.contains("503"), "{reason}");
+    assert_eq!(fixture.open_writes(), []);
+    assert_eq!(fixture.server.writes(), 0);
     assert_eq!(fixture.server.field(OWN, "State"), "Active");
 }
 

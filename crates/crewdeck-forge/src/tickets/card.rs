@@ -79,7 +79,7 @@ pub(super) fn state(item: &WorkItem, place: &TicketPlace, change: &StateChange) 
     TicketCard {
         title: format!("Change ticket {} to {}?", item.id, change.to),
         body_html: format!(
-            "<p>{}</p><p>State now: <strong>{}</strong><br>New state: <strong>{}</strong></p><p>Nothing else on the ticket changes. If someone changes the ticket first, crewdeck changes nothing.</p>",
+            "<p>{}</p><p>State now: <strong>{}</strong><br>New state: <strong>{}</strong></p><p>Nothing else on the ticket changes. If the state changes first, crewdeck changes nothing.</p>",
             named(item, place),
             escape_html(&change.from),
             escape_html(&change.to),

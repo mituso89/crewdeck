@@ -27,6 +27,7 @@ pub enum OnWrite {
     AcceptThenFail,
     LoseIt,
     Refuse,
+    EditFirst,
 }
 
 #[derive(Debug, Clone)]
@@ -220,6 +221,11 @@ impl Board {
                 let reason = json!({ "message": "TF401320: Rule Error for field Reason." });
                 return (StatusCode::BAD_REQUEST, axum::Json(reason)).into_response();
             }
+            OnWrite::EditFirst => {
+                for item in self.items.values_mut() {
+                    item.revision += 1;
+                }
+            }
             OnWrite::Accept | OnWrite::AcceptThenFail => {}
         }
         let done = if let Some(kind) = path.strip_prefix("workitems/$") {
@@ -231,6 +237,7 @@ impl Board {
             let text = body["text"].as_str().unwrap().to_owned();
             let item = self.items.get_mut(&id.parse().unwrap()).unwrap();
             item.comments.push(text);
+            item.revision += 1;
             axum::Json(json!({ "commentId": 50 })).into_response()
         } else {
             let id = path.strip_prefix("workitems/").unwrap().parse().unwrap();

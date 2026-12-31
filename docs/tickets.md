@@ -55,7 +55,8 @@ crewdeck checks the own ticket and the switch when the comment is saved, and onc
   When you ask for it in a later message, it is sent again.
 - **State:** the card shows the state now and the new state.
   Nothing else on the ticket changes.
-  When someone changes the ticket after the card was shown, crewdeck changes nothing and says so.
+  If the state changes first, crewdeck changes nothing and says which state the ticket has now.
+  Other edits, such as a comment or a new title, do not stop the change.
 - **New ticket:** the card shows the type, the title and the text.
   The text goes into the field `Repro Steps` when the type has that field, as bugs often do, and otherwise into `Description`.
   The card names the field.
