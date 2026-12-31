@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SettingsView, SharedCard, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SecondTarget, SettingsView, SharedCard, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -16,6 +16,7 @@ import {
   removeAnthropicKey,
   removeCardLink,
   removeProject,
+  removeSecondTarget,
   setAppSwitch,
   setAssistantAgent,
   setCheckMinutes,
@@ -26,6 +27,7 @@ import {
   setProjectReviewerModel,
   setProjectWorkerLocation,
   setReviewerAgent,
+  setSecondTarget,
   setShareCards,
   settings,
 } from "./ipc";
@@ -179,7 +181,11 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   );
 
   const applyProjectSetting = useCallback(
-    (project: Project, pending: Promise<SettingsView>): Promise<boolean> =>
+    (
+      project: Project,
+      pending: Promise<SettingsView>,
+      setting?: ProjectSettingError["setting"],
+    ): Promise<boolean> =>
       pending
         .then((next) => {
           applyView(next);
@@ -187,7 +193,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
           return true;
         })
         .catch((cause: unknown) => {
-          setProjectSettingError({ projectId: project.id, message: errorText(cause) });
+          setProjectSettingError({ projectId: project.id, setting, message: errorText(cause) });
           return false;
         }),
     [applyView],
@@ -235,6 +241,17 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     (project: Project, finishMode: FinishMode) => {
       applyProjectSetting(project, setProjectFinishMode({ projectId: project.id, finishMode }));
     },
+    [applyProjectSetting],
+  );
+
+  const saveSecondTarget = useCallback(
+    (project: Project, target: Omit<SecondTarget, "projectId">) =>
+      applyProjectSetting(project, setSecondTarget({ ...target, projectId: project.id }), "secondTarget"),
+    [applyProjectSetting],
+  );
+
+  const turnOffSecondTarget = useCallback(
+    (project: Project) => applyProjectSetting(project, removeSecondTarget(project.id), "secondTarget"),
     [applyProjectSetting],
   );
 
@@ -340,6 +357,8 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     changeProjectAgent,
     changeWorkerLocation,
     changeFinishMode,
+    saveSecondTarget,
+    turnOffSecondTarget,
     changeShareCards,
     removingLink,
     linkError,

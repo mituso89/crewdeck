@@ -53,6 +53,9 @@ pub struct Azure {
     organization: String,
     pub remote: PathBuf,
     pub request: Option<Value>,
+    pub earlier: Vec<Value>,
+    pub created: Vec<Value>,
+    pub changes: Vec<(u64, Value)>,
     pub on_complete: OnComplete,
     pub fail_create: bool,
     pub evaluations: Vec<Value>,
@@ -84,6 +87,9 @@ impl FakeAzure {
             organization,
             remote,
             request: None,
+            earlier: Vec::new(),
+            created: Vec::new(),
+            changes: Vec::new(),
             on_complete: OnComplete::Merge,
             fail_create: false,
             evaluations: Vec::new(),
@@ -154,14 +160,15 @@ impl KeySource for OneKey {
 
 impl Azure {
     fn head(&self) -> String {
-        let branch = self.request.as_ref().unwrap()["sourceRefName"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let branch = &self.request.as_ref().unwrap()["sourceRefName"];
+        self.commit_at(branch.as_str().unwrap())
+    }
+
+    fn commit_at(&self, branch: &str) -> String {
         let output = Command::new("git")
             .arg("-C")
             .arg(&self.remote)
-            .args(["rev-parse", &branch])
+            .args(["rev-parse", branch])
             .output()
             .unwrap();
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
@@ -256,12 +263,14 @@ impl Azure {
     }
 
     fn create(&mut self, body: &Value) -> Response {
+        self.created.push(body.clone());
+        self.earlier.extend(self.request.take());
         self.request = Some(json!({
-            "pullRequestId": 7,
+            "pullRequestId": 7 + self.earlier.len(),
             "status": "active",
             "title": body["title"],
             "description": body["description"],
-            "isDraft": false,
+            "isDraft": body["isDraft"] == true,
             "mergeStatus": "succeeded",
             "sourceRefName": body["sourceRefName"],
             "targetRefName": body["targetRefName"],
@@ -276,12 +285,34 @@ impl Azure {
         axum::Json(self.request.clone().unwrap()).into_response()
     }
 
-    fn listed(&self) -> Vec<Value> {
-        let Some(request) = self
-            .request
-            .as_ref()
-            .filter(|request| request["status"] == "active")
-        else {
+    fn change(&mut self, number: u64, change: Value) -> Response {
+        let current = self.earlier.iter_mut().chain(&mut self.request);
+        let request = current
+            .into_iter()
+            .find(|request| request["pullRequestId"] == number)
+            .unwrap();
+        for (field, value) in change.as_object().unwrap() {
+            request[field] = value.clone();
+        }
+        let answer = axum::Json(request.clone()).into_response();
+        self.changes.push((number, change));
+        answer
+    }
+
+    fn listed(&self, query: &str) -> Vec<Value> {
+        let asks = |request: &Value, name: &str, field: &str| {
+            let reference = request[field].as_str().unwrap().replace('/', "%2F");
+            query
+                .split('&')
+                .filter_map(|part| part.split_once('='))
+                .filter(|(asked, _)| *asked == format!("searchCriteria.{name}"))
+                .all(|(_, wanted)| wanted == reference)
+        };
+        let Some(request) = self.earlier.iter().chain(&self.request).find(|request| {
+            request["status"] == "active"
+                && asks(request, "sourceRefName", "sourceRefName")
+                && asks(request, "targetRefName", "targetRefName")
+        }) else {
             return Vec::new();
         };
         let mut fork = request.clone();
@@ -348,24 +379,58 @@ async fn answer(
         .strip_prefix(REPOSITORY)
         .unwrap_or_else(|| panic!("unexpected address {uri}"));
     let body = || serde_json::from_slice::<Value>(&body).unwrap();
+    let earlier = azure.earlier.len();
+    let earlier = (0..earlier).find(|index| {
+        let id = &azure.earlier[*index]["pullRequestId"];
+        path == format!("/pullrequests/{id}")
+    });
+    let current = azure
+        .request
+        .as_ref()
+        .map(|request| request["pullRequestId"].clone())
+        .unwrap_or_default();
+    let current_page = format!("/pullrequests/{current}");
+    let current_rules = format!("/pullRequests/{current}/");
+    if let Some(rest) = path.strip_prefix(&current_rules) {
+        return match rest {
+            "statuses" => list(&azure.request_statuses),
+            "iterations" => list(&azure.iterations),
+            _ => panic!("unexpected call {uri}"),
+        };
+    }
     match (method, path) {
-        (Method::GET, "/pullrequests") => list(&azure.listed()),
+        (Method::GET, "/pullrequests") => list(&azure.listed(query)),
         (Method::POST, "/pullrequests") => azure.create(&body()),
-        (Method::GET, "/pullrequests/7") => axum::Json(azure.read()).into_response(),
-        (Method::PATCH, "/pullrequests/7") => azure.patch(body()),
-        (Method::GET, "/pullRequests/7/statuses") => list(&azure.request_statuses),
-        (Method::GET, "/pullRequests/7/iterations") => list(&azure.iterations),
+        (Method::GET, _) if earlier.is_some() => {
+            axum::Json(azure.earlier[earlier.unwrap()].clone()).into_response()
+        }
+        (Method::GET, path) if path.starts_with("/pullRequests/") => list(&[]),
+        (Method::GET, path) if path == current_page => axum::Json(azure.read()).into_response(),
+        (Method::PATCH, path) if body().get("completionOptions").is_none() => {
+            let number = path.rsplit_once('/').unwrap().1.parse().unwrap();
+            azure.change(number, body())
+        }
+        (Method::PATCH, path) if path == current_page => azure.patch(body()),
         (Method::GET, "/refs") => {
-            let name = azure.request.as_ref().unwrap()["sourceRefName"].clone();
-            let longer = format!("{}-more", name.as_str().unwrap());
-            let head = azure.head();
+            let filter = query
+                .split('&')
+                .find_map(|part| part.strip_prefix("filter="))
+                .unwrap()
+                .replace("%2F", "/");
+            let name = format!("refs/{filter}");
+            let longer = format!("{name}-more");
+            let head = azure.commit_at(&name);
             list(&[
                 json!({ "name": longer, "objectId": "0".repeat(40) }),
                 json!({ "name": name, "objectId": head }),
             ])
         }
         (Method::GET, path) if path.starts_with("/commits/") => {
-            assert!(path.contains(&azure.head()), "{path}");
+            let mut requests = azure.earlier.iter().chain(&azure.request);
+            let is_head = |request: &Value| {
+                path.contains(&azure.commit_at(request["sourceRefName"].as_str().unwrap()))
+            };
+            assert!(requests.any(is_head), "{path}");
             list(&azure.commit_statuses)
         }
         (method, _) => panic!("unexpected call {method} {uri}"),

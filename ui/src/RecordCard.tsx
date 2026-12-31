@@ -30,6 +30,7 @@ import {
   transcript,
   workerLine,
 } from "./record";
+import { isWithTester } from "./tester";
 
 interface RecordCardProps {
   record: TaskRecord;
@@ -469,7 +470,7 @@ export function RecordCard({
   const continued = record.startedAgainAs.map(linkedTask).find((task) => !task.finished) ?? null;
   const canStartAgain = savedWork(record) !== null && continued === null;
   const task = record.task;
-  const status = recordStatus(task.state);
+  const status = recordStatus(task.state, isWithTester(task.id, record.cards));
   const finished = isFinished(task.state);
   const firstOpen = openCards(record).find((card) => shownCardIds.has(card.id)) ?? null;
   return (

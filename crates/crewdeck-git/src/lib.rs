@@ -10,6 +10,8 @@ mod guard;
 mod moved;
 mod origin;
 mod process;
+mod repo_text;
+mod second_target;
 mod settings;
 mod task_branch;
 
@@ -41,6 +43,9 @@ pub use moved::{
     ArrivedTask, Claim, Delivery, MovedContent, MovingCommit, MovingWork, WrittenMove,
 };
 pub use origin::{OriginAddress, OriginScheme};
+pub use second_target::{
+    Delivered, SecondCommit, SecondCommitMade, SecondFix, SecondTarget, SecondWork,
+};
 
 const TASK_MARKER_PREFIX: &str = "refs/crewdeck/tasks/";
 const KEPT_PREFIX: &str = "refs/crewdeck/kept/";

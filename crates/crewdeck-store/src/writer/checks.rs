@@ -1,7 +1,7 @@
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, CHECK_MINUTES_MAX, CHECKS_PER_PROJECT, CardId, CheckCommand, CheckId,
     CheckResult, CheckRun, CommitIntoTarget, InboxMessageBody, InboxRecipient, ProjectCheck,
-    ProjectId, RequiredChecks, Task, TaskEvent, TaskEventKind, TaskId, TaskState,
+    ProjectId, RequiredChecks, Task, TaskEvent, TaskEventKind, TaskId, TaskState, first_target,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
@@ -10,7 +10,7 @@ use super::{Writer, moving};
 use crate::batches::{self, BatchState};
 use crate::checks::{self, MINUTE_MS, command_json, has_waiting_run, open_rounds, required};
 use crate::queries;
-use crate::{Error, Result};
+use crate::{Error, Result, second_targets};
 
 fn time_limit_ms(minutes: u32) -> Result<i64> {
     if !(1..=CHECK_MINUTES_MAX).contains(&minutes) {
@@ -114,10 +114,22 @@ impl Writer {
             }
             moving::refuse_while_moving(tx, task_id)?;
             if batches::batch_led_by(tx, task_id, &change.head)?.is_none() {
+                let requests = second_targets::of_task(tx, task_id)?;
+                let events = queries::events(tx, task_id)?;
+                let first = first_target(&events, &requests);
+                let second = second_targets::of_project(tx, change.project_id)?;
+                let is_second = |round: &CommitIntoTarget| {
+                    first != Some(round.base.as_str())
+                        && second
+                            .iter()
+                            .map(|second| &second.branch)
+                            .chain(requests.iter().map(|request| &request.target))
+                            .any(|target| *target == round.base)
+                };
                 stop_rounds(tx, &task, now, |round| {
                     let of_batch = batches::batch_led_by(tx, task_id, &round.head)?
                         .is_some_and(|batch| batch.state == BatchState::Open);
-                    Ok(*round != change && !of_batch)
+                    Ok(*round != change && !of_batch && is_second(round) == is_second(&change))
                 })?;
             }
             let checks = required(tx, &change)?;
@@ -352,15 +364,25 @@ fn held_on_card(events: &[TaskEvent], id: CardId) -> Option<String> {
             )
         })
     };
-    events.iter().rev().find_map(|event| match &event.kind {
-        TaskEventKind::LocalMergeCardPosted { card_id, head, .. } if *card_id == id => {
-            Some(head.clone())
-        }
-        TaskEventKind::PullRequestMergeCardPosted {
-            card_id, task_head, ..
-        } if *card_id == id => task_head.clone().filter(|head| did_not_pass(head)),
-        _ => None,
-    })
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event.kind.on_any_target() {
+            TaskEventKind::LocalMergeCardPosted { card_id, head, .. } if *card_id == id => {
+                Some(head.clone())
+            }
+            TaskEventKind::PullRequestMergeCardPosted {
+                card_id,
+                task_head,
+                head,
+                ..
+            } if *card_id == id => task_head
+                .iter()
+                .chain([head])
+                .find(|head| did_not_pass(head))
+                .cloned(),
+            _ => None,
+        })
 }
 
 fn tell_assistant(tx: &Transaction<'_>, task_id: TaskId, head: String, now: i64) -> Result<()> {

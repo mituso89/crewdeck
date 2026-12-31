@@ -17,6 +17,22 @@ describe("formatAge", () => {
   });
 });
 
+describe("a step on the second target", () => {
+  it("is named as such and keeps the dot of the step", () => {
+    const merged = event({ type: "onSecondTarget", step: { type: "pullRequestMerged", url: "u", head: "h" } });
+    expect(eventWords(merged)).toBe("Second target: Merged");
+    expect(eventDot(merged)).toBe("accent");
+  });
+});
+
+describe("a card about work that no tester has", () => {
+  it("is a question to the user", () => {
+    const asked = event({ type: "untestedWorkCardPosted", cardId: "c", target: "test/integration", head: "h" });
+    expect(eventWords(asked)).toBe("Asked how to go on without a test");
+    expect(eventDot(asked)).toBe("hot");
+  });
+});
+
 describe("eventWords", () => {
   it("renders every kind", () => {
     expect(eventWords(event({ type: "created", title: "x" }))).toBe("Created");

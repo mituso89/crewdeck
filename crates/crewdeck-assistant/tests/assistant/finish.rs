@@ -6,7 +6,7 @@ use crewdeck_acp::AcpRuntime;
 use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_git::{Git, TaskWorktree};
-use crewdeck_store::LocalMergeDetails;
+use crewdeck_store::{LocalMergeDetails, OpenedPullRequest};
 use crewdeck_types::{
     Card, CardId, CardShape, CareLevel, LocalMergeAction, SavedStart, SessionState, Task,
     TaskEvent, TaskEventKind, TaskId, TaskState,
@@ -2952,6 +2952,51 @@ async fn landing_withdraws_the_other_merge_card_while_its_worktree_head_is_detac
     assert_eq!(task(fixture, started.first.id).state, TaskState::Done);
     assert_withdrawn_without_replacement(&started);
     assert!(line.contains("rebase"), "{line}");
+
+    let TwoMergeCards {
+        fixture,
+        assistant,
+        crew,
+        ..
+    } = started;
+    fixture.stop(assistant, crew).await;
+}
+
+#[tokio::test]
+async fn landing_on_the_second_target_of_a_task_asks_for_no_rebase_there() {
+    let started = start_two_merge_cards(immediate_turn()).await;
+    let fixture = &started.fixture;
+    fixture
+        .store
+        .writer()
+        .record_task_pull_request_opened(
+            started.second.id,
+            OpenedPullRequest {
+                target: "dev".to_owned(),
+                branch: Git::branch_name(started.second.id),
+                head: "own".to_owned(),
+                task_head: "own".to_owned(),
+                draft: true,
+                url: "https://github.com/acme/demo/pull/1".to_owned(),
+                number: 1,
+            },
+        )
+        .await
+        .expect("first pull request into dev");
+
+    answer(fixture, &started.first_card, "land").await;
+    let landed = || task(fixture, started.first.id).state == TaskState::Done;
+    wait_until(landed, "the landing").await;
+    fixture.post_user("what is next?").await;
+    let lines = fixture
+        .wait_for_assistant_log(|lines| {
+            received_prompts(lines)
+                .iter()
+                .any(|prompt| prompt.contains("what is next?"))
+        })
+        .await;
+    let prompts = received_prompts(&lines).join("\n");
+    assert!(!prompts.contains(MOVED_TARGET_PROMPT), "{prompts}");
 
     let TwoMergeCards {
         fixture,

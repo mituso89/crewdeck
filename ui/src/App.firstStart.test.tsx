@@ -87,6 +87,7 @@ const settingsView: SettingsView = {
   projects: [],
   rememberedCommands: [],
   projectChecks: [],
+  secondTargets: [],
   sharedCards: [],
   crewModels: [],
   notifyCards: true,

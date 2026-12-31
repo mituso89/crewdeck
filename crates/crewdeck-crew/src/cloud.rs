@@ -105,9 +105,10 @@ impl CloudSync {
         for event in events {
             match event.kind {
                 TaskEventKind::LocalMergeCardPosted {
+                    base,
                     base_head: Some(base_head),
                     ..
-                } => bases.push(base_head),
+                } if base == self.worktree.base => bases.push(base_head),
                 TaskEventKind::LocalMergeRefused {
                     action: LocalMergeAction::Land,
                     ..

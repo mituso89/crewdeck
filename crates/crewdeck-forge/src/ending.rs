@@ -8,7 +8,9 @@ use crate::{PullRequest, PullRequestState, TaskState};
 pub(crate) struct TaskWork {
     pub(crate) head: String,
     pub(crate) blocked: Option<String>,
+    pub(crate) untested: Option<String>,
     pub(crate) checks: RequiredChecks,
+    pub(crate) stands_on_target: Option<bool>,
 }
 
 pub(crate) enum Standing {

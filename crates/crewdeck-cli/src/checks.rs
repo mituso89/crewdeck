@@ -154,29 +154,12 @@ pub(crate) async fn list(
     project: Option<PathBuf>,
     json: bool,
 ) -> Result<(), String> {
-    let root = crewdeck_git::repo_root(Path::new(&absolute_project_path(project)?))
-        .await
-        .map_err(|error| error.to_string())?
-        .to_string_lossy()
-        .into_owned();
-    let database = data_dir.join(crewdeck_core::DB_FILE);
-    let checks = tokio::task::spawn_blocking(move || -> Result<_, String> {
-        let missing = || format!("no project is registered for {root}");
-        if !database.exists() {
-            return Err(missing());
-        }
-        let reader = Reader::open(&database).map_err(|error| error.to_string())?;
-        let projects = reader.projects().map_err(|error| error.to_string())?;
-        let project = projects
-            .iter()
-            .find(|project| project.repo_path == root)
-            .ok_or_else(missing)?;
-        let mut checks = reader.project_checks().map_err(|error| error.to_string())?;
+    let checks = read_of_project(data_dir, project, |reader, project| {
+        let mut checks = reader.project_checks()?;
         checks.retain(|check| check.project_id == project.id);
         Ok(checks)
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await?;
     if json {
         println!(
             "{}",
@@ -191,6 +174,34 @@ pub(crate) async fn list(
         println!("{}", check_text(check));
     }
     Ok(())
+}
+
+pub(crate) async fn read_of_project<T: Send + 'static>(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    query: impl FnOnce(&Reader, &Project) -> crewdeck_store::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let root = crewdeck_git::repo_root(Path::new(&absolute_project_path(project)?))
+        .await
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .into_owned();
+    let database = data_dir.join(crewdeck_core::DB_FILE);
+    tokio::task::spawn_blocking(move || {
+        let missing = || format!("no project is registered for {root}");
+        if !database.exists() {
+            return Err(missing());
+        }
+        let reader = Reader::open(&database).map_err(|error| error.to_string())?;
+        let projects = reader.projects().map_err(|error| error.to_string())?;
+        let project = projects
+            .iter()
+            .find(|project| project.repo_path == root)
+            .ok_or_else(missing)?;
+        query(&reader, project).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn parse_id(id: &str) -> Result<CheckId, String> {

@@ -6,7 +6,9 @@ use crewdeck_git::Git;
 use crewdeck_types::{PULL_REQUEST_CLOSED_REASON, PULL_REQUEST_MERGED_REASON, RepoVisibility};
 use serde::Deserialize;
 
-use crate::host::{BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest};
+use crate::host::{
+    BranchRule, CodeHost, HostCall, HostWords, MergeReply, NewPullRequest, TemplatePlace,
+};
 use crate::pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,
@@ -58,10 +60,11 @@ impl CodeHost for Gh {
         dir: &'a Path,
         repo: &'a str,
         branch: &'a str,
+        base: Option<&'a str>,
     ) -> HostCall<'a, Result<Option<String>>> {
         Box::pin(async move {
             Ok(self
-                .list_open(dir, repo, branch)
+                .list_open(dir, repo, branch, base)
                 .await?
                 .into_iter()
                 .find(|pr| !pr.is_cross_repository)
@@ -92,6 +95,33 @@ impl CodeHost for Gh {
         })
     }
 
+    fn mark_ready<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(async move {
+            self.execute(dir, argv!["pr", "ready", url.to_owned()])
+                .await
+                .map(drop)
+        })
+    }
+
+    fn close<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>> {
+        Box::pin(async move {
+            self.execute(dir, argv!["pr", "close", url.to_owned()])
+                .await
+                .map(drop)
+        })
+    }
+
+    fn template(&self) -> TemplatePlace {
+        TemplatePlace {
+            paths: &[
+                ".github/pull_request_template.md",
+                "pull_request_template.md",
+                "docs/pull_request_template.md",
+            ],
+            most_bytes: 50_000,
+        }
+    }
+
     fn branch_rule<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<BranchRule>> {
         Box::pin(async move {
             let raw: RawBranchRules = self.ask(dir, BRANCH_RULE_QUERY, url).await?;
@@ -118,24 +148,24 @@ impl Gh {
         dir: &Path,
         repo: &str,
         branch: &str,
+        base: Option<&str>,
     ) -> Result<Vec<OpenPullRequest>> {
-        let output = self
-            .execute(
-                dir,
-                argv![
-                    "pr",
-                    "list",
-                    "--repo",
-                    host_repo(repo),
-                    "--head",
-                    branch.to_owned(),
-                    "--state",
-                    "open",
-                    "--json",
-                    "url,isCrossRepository",
-                ],
-            )
-            .await?;
+        let mut args = argv![
+            "pr",
+            "list",
+            "--repo",
+            host_repo(repo),
+            "--head",
+            branch.to_owned(),
+            "--state",
+            "open",
+            "--json",
+            "url,isCrossRepository",
+        ];
+        if let Some(base) = base {
+            args.extend(argv!["--base", base.to_owned()]);
+        }
+        let output = self.execute(dir, args).await?;
         serde_json::from_slice(&output.stdout)
             .map_err(|error| Error::MalformedOutput(format!("pull request list JSON: {error}")))
     }
@@ -146,25 +176,30 @@ impl Gh {
         repo: &str,
         new: NewPullRequest<'_>,
     ) -> Result<String> {
-        let output = self
-            .execute(
-                dir,
-                argv![
-                    "pr",
-                    "create",
-                    "--repo",
-                    host_repo(repo),
-                    "--base",
-                    new.base.to_owned(),
-                    "--head",
-                    new.branch.to_owned(),
-                    "--title",
-                    new.title.to_owned(),
-                    "--body",
-                    new.body.to_owned(),
-                ],
-            )
-            .await?;
+        let mut args = argv![
+            "pr",
+            "create",
+            "--repo",
+            host_repo(repo),
+            "--base",
+            new.base.to_owned(),
+            "--head",
+            new.branch.to_owned(),
+            "--title",
+            new.title.to_owned(),
+            "--body",
+            new.body.to_owned(),
+        ];
+        if new.draft {
+            args.push("--draft".into());
+        }
+        if let Some(label) = new.label {
+            args.extend(argv!["--label", label.to_owned()]);
+        }
+        if let Some(assignee) = new.assignee {
+            args.extend(argv!["--assignee", assignee.to_owned()]);
+        }
+        let output = self.execute(dir, args).await?;
         let url = process::stdout_line(&output)?;
         if url.trim().is_empty() {
             return Err(Error::MalformedOutput(

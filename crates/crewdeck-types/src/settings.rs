@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentKind, CardId, CareLevel, FinishMode, Project, ProjectCheck, ProjectId, RememberedCommand,
-    SharedCard, WorkerLocation,
+    SecondTarget, SharedCard, WorkerLocation,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -27,6 +27,7 @@ pub struct SettingsView {
     pub projects: Vec<Project>,
     pub remembered_commands: Vec<RememberedCommand>,
     pub project_checks: Vec<ProjectCheck>,
+    pub second_targets: Vec<SecondTarget>,
     pub shared_cards: Vec<SharedCard>,
     pub creating_link: Option<CardId>,
     pub crew_models: Vec<AgentModel>,

@@ -64,6 +64,18 @@ pub(crate) fn pull_request_body(
     )
 }
 
+pub(crate) fn second_pull_request_body(
+    request: &str,
+    task_key: &str,
+    first_url: &str,
+    target: &str,
+) -> String {
+    format!(
+        "Opened by crewdeck for task {}.\n\nThis {request} brings the same change as {first_url} into `{target}`.",
+        without_private_words(task_key, &home_folders()),
+    )
+}
+
 pub(crate) fn command_message(stderr: &str) -> String {
     let words = stderr
         .split_whitespace()

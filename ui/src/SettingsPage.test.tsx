@@ -175,6 +175,15 @@ async function backend(command: string, args?: { input: ProjectInput; cardId?: s
       return view;
     case "clean_check_folder":
       return true;
+    case "set_second_target":
+      if (refuse) {
+        throw { message: refusal };
+      }
+      view = { ...view, secondTargets: [args?.input as unknown as SettingsView["secondTargets"][number]] };
+      return view;
+    case "remove_second_target":
+      view = { ...view, secondTargets: [] };
+      return view;
     default:
       throw new Error(`unexpected command ${command}`);
   }
@@ -205,6 +214,7 @@ beforeEach(async () => {
     projects: [project],
     rememberedCommands: [],
     projectChecks: [],
+    secondTargets: [],
     sharedCards: [],
     crewModels: [
       { agent: "devin", model: "swe-2" },
@@ -448,6 +458,62 @@ describe("project finish mode", () => {
     expect(select("harbor finish mode").value).toBe("pullRequest");
     expect(container.textContent).toContain("crewdeck pushes its branch to origin and opens a pull request");
     expect(container.textContent).toContain("It is merged only when you press Merge on its card.");
+  });
+
+  it("offers a second target only for pull requests and saves it", async () => {
+    const branch = () => container.querySelector<HTMLInputElement>('input[aria-label="harbor second target branch"]');
+    const press = (name: string) =>
+      act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)?.click());
+    expect(branch()).toBeNull();
+    await choose("harbor finish mode", "pullRequest");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(branch(), "test/integration");
+      branch()?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Save the second target of harbor");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_second_target", {
+      input: {
+        projectId: "p1",
+        branch: "test/integration",
+        firstDraft: true,
+        firstLabel: null,
+        firstAssignee: null,
+      },
+    });
+    await press("Turn off the second target of harbor");
+    expect(invokeMock).toHaveBeenLastCalledWith("remove_second_target", { projectId: "p1" });
+    expect(branch()?.value).toBe("");
+  });
+
+  it("shows why a second target is refused next to its branch, and other refusals at the end of the project", async () => {
+    const branch = () => container.querySelector<HTMLInputElement>('input[aria-label="harbor second target branch"]')!;
+    const errors = () => [...container.querySelectorAll(".settings-error")];
+    const isBefore = (first: Element, second: Element) =>
+      (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const nextField = () => container.querySelector('input[aria-label="Label of the first pull request of harbor"]')!;
+    const save = () =>
+      act(async () =>
+        container.querySelector<HTMLButtonElement>('button[aria-label="Save the second target of harbor"]')!.click(),
+      );
+    await choose("harbor finish mode", "pullRequest");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(branch(), "test/nope");
+      branch().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    refuse = true;
+    await save();
+    expect(errors().map((error) => error.textContent)).toEqual([refusal]);
+    expect(isBefore(branch(), errors()[0])).toBe(true);
+    expect(isBefore(errors()[0], nextField())).toBe(true);
+
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="harbor share cards"]')!.click());
+    expect(errors().map((error) => error.textContent)).toEqual([refusal]);
+    expect(isBefore(nextField(), errors()[0])).toBe(true);
+
+    refuse = false;
+    await save();
+    expect(errors()).toEqual([]);
   });
 });
 

@@ -160,6 +160,10 @@ pub enum Error {
         "joining finished tasks into one commit needs Git 2.41 or newer; update Git, or land the tasks one at a time"
     )]
     JoiningUnsupported,
+    #[error(
+        "a second target needs Git 2.41 or newer; update Git, or turn off the second target in Settings > Projects"
+    )]
+    SecondTargetUnsupported,
     #[error("task branch head moved after it was reviewed: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
     #[error(
@@ -211,6 +215,10 @@ pub enum Error {
         "the task branch `{branch}` on origin has commits that this computer does not have; crewdeck never force pushes, so nothing was pushed"
     )]
     TaskBranchDiverged { branch: String },
+    #[error(
+        "the branch `{branch}` on origin has commits that crewdeck did not push, so nothing was pushed; crewdeck makes that branch itself for the second target, so move those commits somewhere else and delete the branch on origin, then try again"
+    )]
+    SecondBranchChanged { branch: String },
     #[error(
         "the work was built on newer commits of `{base}` than this computer has; pull `{base}` here first, then try again"
     )]

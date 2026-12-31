@@ -169,6 +169,14 @@ pub enum TaskEventKind {
         actual_head: Option<String>,
         reason: String,
     },
+    OnSecondTarget {
+        step: Box<TaskEventKind>,
+    },
+    UntestedWorkCardPosted {
+        card_id: CardId,
+        target: String,
+        head: String,
+    },
     LocalMergeCardPosted {
         card_id: CardId,
         branch: String,

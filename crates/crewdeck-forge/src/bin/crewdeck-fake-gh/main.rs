@@ -171,6 +171,12 @@ fn run() -> FakeResult<i32> {
         Some(("pr", "list")) => list(&args, &state),
         Some(("pr", "create")) => create(&args, &invocation.state_path, &mut state),
         Some(("pr", "view")) => view(&args, &invocation.state_path, &mut state),
+        Some(("pr", "ready")) => change_pr(&args, &invocation.state_path, &mut state, |pr| {
+            pr["isDraft"] = Value::from(false);
+        }),
+        Some(("pr", "close")) => change_pr(&args, &invocation.state_path, &mut state, |pr| {
+            pr["state"] = Value::from("CLOSED");
+        }),
         Some(("pr", "merge")) => merge(&args, &invocation.state_path, &mut state),
         Some(("repo", "view")) => repository(&state),
         Some(("api", "graphql")) => merge_snapshot(&args, &state),
@@ -266,6 +272,17 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
         eprintln!("a pull request for branch {branch} already exists");
         return Ok(1);
     }
+    let new_commits = format!("refs/heads/{base}..refs/heads/{branch}");
+    if state.remote.is_some()
+        && branch_head(state, base)?.is_some()
+        && branch_head(state, branch)?.is_some()
+        && remote_git(state, &["rev-list", "--count", &new_commits])? == "0"
+    {
+        eprintln!(
+            "pull request create failed: GraphQL: No commits between {base} and {branch} (createPullRequest)"
+        );
+        return Ok(1);
+    }
     let number = state.next_number;
     state.next_number += 1;
     let url = format!("https://github.com/acme/demo/pull/{number}");
@@ -284,7 +301,10 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
         "url": url,
         "title": title,
         "state": "OPEN",
-        "isDraft": state.is_draft,
+        "isDraft": state.is_draft || args.iter().any(|arg| arg == "--draft"),
+        "body": value_after(args, "--body"),
+        "label": value_after(args, "--label"),
+        "assignee": value_after(args, "--assignee"),
         "mergeable": state.mergeable,
         "mergeStateStatus": state.merge_state_status,
         "headRefName": branch,
@@ -302,6 +322,24 @@ fn create(args: &[String], state_path: &Path, state: &mut FixtureState) -> FakeR
         return Ok(lost_answer());
     }
     println!("{}", pr["url"].as_str().unwrap_or_default());
+    Ok(0)
+}
+
+fn change_pr(
+    args: &[String],
+    state_path: &Path,
+    state: &mut FixtureState,
+    change: impl FnOnce(&mut Value),
+) -> FakeResult<i32> {
+    let Some(key) = args.get(2) else {
+        return Err(FakeError::Usage("pr change missing target".to_owned()));
+    };
+    let Some(pr) = state.prs.iter_mut().find(|pr| matches_key(pr, key)) else {
+        eprintln!("no pull requests found for {key}");
+        return Ok(1);
+    };
+    change(pr);
+    save(state_path, state)?;
     Ok(0)
 }
 

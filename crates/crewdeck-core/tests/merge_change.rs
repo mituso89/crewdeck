@@ -4,8 +4,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
+use crewdeck_git::{Git, SecondTarget, SecondWork};
 use crewdeck_store::{
-    BatchTask, LocalMergeCardDetails, NewAgentSession, NewMergeBatch, PullRequestCardDetails, Store,
+    BatchTask, LocalMergeCardDetails, NewAgentSession, NewMergeBatch, OpenedPullRequest,
+    PullRequestCardDetails, Store, Writer,
 };
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardId, CardShape, CommitIntoTarget, DecisionOption,
@@ -137,8 +139,18 @@ impl Fixture {
         head: &str,
         ended: Option<PullRequestEnd>,
     ) -> CardId {
-        self.store
-            .writer()
+        self.pull_request_card_by(&self.store.writer(), base_head, head, ended)
+            .await
+    }
+
+    async fn pull_request_card_by(
+        &self,
+        writer: &Writer,
+        base_head: Option<&str>,
+        head: &str,
+        ended: Option<PullRequestEnd>,
+    ) -> CardId {
+        writer
             .emit_pull_request_merge_card(
                 self.task,
                 "Merge pull request 1?",
@@ -438,14 +450,20 @@ async fn a_pull_request_card_shows_the_change_and_findings_of_the_commit_it_woul
             vec![finding(None, "about newer work")],
         )
         .await;
+    let writer = inner.store.writer();
+    for writer in [writer.clone(), writer.on_second_target()] {
+        let card = inner
+            .pull_request_card_by(&writer, Some(&base), &head, None)
+            .await;
+        let review = crewdeck_core::merge_review(&inner.store, card)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((review.head.as_str(), review.reviewed), (&*head, true));
+        assert_eq!(review.findings, current);
+        assert_eq!(fixture.files(card).await.total, 1);
+    }
     let card = inner.pull_request_card(Some(&base), &head, None).await;
-
-    let review = crewdeck_core::merge_review(&inner.store, card)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((review.head.as_str(), review.reviewed), (&*head, true));
-    assert_eq!(review.findings, current);
     let files = fixture.files(card).await;
     assert_eq!((files.total, files.files[0].path.as_str()), (1, "kept.txt"));
     let input = MergeFileRequest {
@@ -462,6 +480,83 @@ async fn a_pull_request_card_shows_the_change_and_findings_of_the_commit_it_woul
         .map(|line| line.text.as_str())
         .collect::<Vec<_>>();
     assert_eq!(added, ["2"]);
+}
+
+#[tokio::test]
+async fn a_commit_that_crewdeck_made_for_the_second_target_shows_the_review_of_the_task_commit() {
+    const SECOND: &str = "test/integration";
+    let fixture = RepoFixture::new().await;
+    let (repo, inner) = (fixture.repo.path(), &fixture.fixture);
+    let dirs = tempfile::tempdir().unwrap();
+    let origin = dirs.path().join("origin.git");
+    let origin = origin.to_str().unwrap();
+    git(repo, &["init", "-q", "--bare", origin]);
+    git(repo, &["remote", "add", "origin", origin]);
+    git(
+        repo,
+        &["push", "-q", "origin", "main", "main:test/integration"],
+    );
+    for (name, value) in [
+        ("user.name", "test"),
+        ("user.email", "test@example.invalid"),
+    ] {
+        git(repo, &["config", name, value]);
+    }
+    std::fs::write(repo.join("kept.txt"), "one\n2\n").unwrap();
+    commit(repo);
+    let task_head = fixture.head();
+    let findings = vec![finding(Some(2), "look at this before the merge")];
+    inner
+        .review(&task_head, ReviewVerdict::NeedsChanges, findings.clone())
+        .await;
+    let work = Git::new(repo, dirs.path().join("worktrees"))
+        .second_work(&SecondTarget {
+            task_id: inner.task,
+            first: "main",
+            second: SECOND,
+            head: &task_head,
+            delivered: None,
+            on_own_branch: true,
+            refused: None,
+            message: "Fix it",
+        })
+        .await
+        .unwrap();
+    let SecondWork::Ready(own) = work else {
+        unreachable!("the change fits");
+    };
+    assert_ne!(own.head, task_head);
+    let by_hand = git(
+        repo,
+        &["commit-tree", "-p", "main", "-m", "solved", "main^{tree}"],
+    );
+
+    let writer = inner.store.writer().on_second_target();
+    for (head, expected) in [(&own.head, Some(findings)), (&by_hand, None)] {
+        writer
+            .record_task_pull_request_opened(
+                inner.task,
+                OpenedPullRequest {
+                    target: SECOND.to_owned(),
+                    branch: "own".to_owned(),
+                    head: head.clone(),
+                    task_head: task_head.clone(),
+                    draft: false,
+                    url: "https://github.com/acme/demo/pull/1".to_owned(),
+                    number: 1,
+                },
+            )
+            .await
+            .unwrap();
+        let card = inner.pull_request_card_by(&writer, None, head, None).await;
+        let review = crewdeck_core::merge_review(&inner.store, card)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&review.head, head);
+        assert_eq!(review.reviewed, expected.is_some());
+        assert_eq!(review.findings, expected.unwrap_or_default());
+    }
 }
 
 #[tokio::test]

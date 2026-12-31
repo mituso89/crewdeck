@@ -12,7 +12,9 @@ use super::{
     answered_without_outcome, is_open_decision, local_merge_cards, map_git_error, offers_land,
 };
 use crate::backend::{escape_html, is_finished, map_store_error, read_store};
-use crate::pull_request::{has_opened_pull_request, has_pull_request, uses_pull_request};
+use crate::pull_request::{
+    has_opened_pull_request, has_pull_request, open_merge_card, uses_pull_request,
+};
 
 pub(crate) enum ChecksOutcome {
     Pass(PassedChecks),
@@ -46,6 +48,7 @@ impl PassedChecks {
 pub(crate) struct FailedChecks {
     pub(crate) checks: RequiredChecks,
     pub(crate) head: String,
+    pub(crate) second_target: Option<String>,
     pub(crate) card: Option<Card>,
     pub(crate) posted: bool,
 }
@@ -55,7 +58,20 @@ struct Checked {
     git: Git,
     inspection: Inspection,
     change: CommitIntoTarget,
+    on_card: CommitIntoTarget,
+    is_second: bool,
+    other_target: Option<String>,
+    has_request_card: bool,
     needs_rebase: bool,
+}
+
+pub(crate) struct SecondChange {
+    pub(crate) state: LocalState,
+    pub(crate) git: Git,
+    pub(crate) inspection: Inspection,
+    pub(crate) change: CommitIntoTarget,
+    pub(crate) has_request_card: bool,
+    pub(crate) again: bool,
 }
 
 impl<C> LocalFinish<C>
@@ -92,8 +108,19 @@ where
         if !opened && (inspection.landed || inspection.ahead_of_base == 0) {
             return Ok(None);
         }
+        let project_id = state.project.id;
+        let other_target = read_store(&self.store, move |reader| reader.second_target(project_id))
+            .await?
+            .map(|second| second.branch)
+            .filter(|branch| *branch != inspection.base);
         Ok(Some(Checked {
             change: self.change_to_check(&state, &inspection).await?,
+            on_card: inspection.change(state.project.id),
+            is_second: false,
+            has_request_card: has_pull_request(&state.events)
+                && (other_target.is_none()
+                    || open_merge_card(&state.events, &state.cards).is_some()),
+            other_target,
             needs_rebase: !uses_pull_request(&state) && !inspection.can_fast_forward,
             state,
             git,
@@ -162,10 +189,68 @@ where
         }))
     }
 
-    pub(crate) async fn check_again(
+    pub(crate) async fn look_at_second_checks(
         &self,
-        task_id: TaskId,
+        second: SecondChange,
     ) -> Result<ChecksOutcome, AssistantToolError> {
+        let SecondChange {
+            state,
+            git,
+            inspection,
+            change,
+            has_request_card,
+            again,
+        } = second;
+        let checked = Checked {
+            on_card: CommitIntoTarget {
+                head: inspection.head.clone(),
+                ..change.clone()
+            },
+            is_second: true,
+            other_target: Some(inspection.base.clone()),
+            has_request_card,
+            needs_rebase: false,
+            state,
+            git,
+            inspection,
+            change,
+        };
+        self.look_at_checks(&checked, again, None).await
+    }
+
+    pub(super) async fn check_card_again(
+        &self,
+        state: &LocalState,
+        record: &LocalMergeCard,
+    ) -> Result<ChecksOutcome, AssistantToolError> {
+        let outcome = self.check_again(state.task.id).await?;
+        if !matches!(outcome, ChecksOutcome::Pass(_)) {
+            return Ok(outcome);
+        }
+        let project_id = state.project.id;
+        let second =
+            read_store(&self.store, move |reader| reader.second_target(project_id)).await?;
+        let change = latest_ended_change(state, |change| change.base == record.base)
+            .filter(|change| second.is_some_and(|second| second.branch == change.base));
+        let Some(change) = change else {
+            return Ok(outcome);
+        };
+        let (checks, started) = self
+            .store
+            .writer()
+            .start_checks(state.task.id, change, true)
+            .await
+            .map_err(map_store_error)?;
+        if checks.standing() == CheckStanding::Waiting {
+            return Ok(ChecksOutcome::Waiting {
+                started,
+                commands: checks.commands(),
+            });
+        }
+        Ok(outcome)
+    }
+
+    async fn check_again(&self, task_id: TaskId) -> Result<ChecksOutcome, AssistantToolError> {
         match self.checked(task_id).await? {
             Some(checked) => self.look_at_checks(&checked, true, None).await,
             None => Ok(ChecksOutcome::Pass(PassedChecks::default())),
@@ -232,7 +317,7 @@ where
                 })
                 .await?;
                 Ok(ChecksOutcome::Pass(PassedChecks {
-                    head: inspection.head.clone(),
+                    head: checked.change.head.clone(),
                     checks,
                 }))
             }
@@ -254,11 +339,12 @@ where
             CheckStanding::Failed => {
                 let mut failed = FailedChecks {
                     checks,
-                    head: inspection.head.clone(),
+                    head: checked.change.head.clone(),
+                    second_target: checked.is_second.then(|| checked.change.base.clone()),
                     card: None,
                     posted: false,
                 };
-                if !has_pull_request(&checked.state.events) {
+                if !checked.has_request_card {
                     self.show_failed_checks(checked, &mut failed, action)
                         .await?;
                 }
@@ -274,12 +360,15 @@ where
         action: Option<AssistantAction>,
     ) -> Result<(), AssistantToolError> {
         let Checked {
-            state, inspection, ..
+            state,
+            inspection,
+            on_card,
+            ..
         } = checked;
         let body = failed_card_body(&checked.change, &failed.checks);
         let shown = self
             .withdraw_cards(checked, |card, record| {
-                (!record.is_for(inspection) || card.body_html != body)
+                (!record.is_for(on_card) || card.body_html != body)
                     .then_some("crewdeck looked at the required checks again")
             })
             .await?;
@@ -294,10 +383,7 @@ where
                         format!("A required check failed: {}", state.task.title),
                         body,
                         failed_card_shape(true),
-                        LocalMergeCardDetails::new(
-                            inspection.branch.clone(),
-                            inspection.change(state.project.id),
-                        ),
+                        LocalMergeCardDetails::new(inspection.branch.clone(), on_card.clone()),
                         action,
                     )
                     .await
@@ -316,6 +402,9 @@ where
         let Checked { state, git, .. } = checked;
         let mut kept = None;
         for record in local_merge_cards(&state.events) {
+            if checked.other_target.as_ref() == Some(&record.base) {
+                continue;
+            }
             let Some(card) = state
                 .cards
                 .iter()
@@ -373,10 +462,10 @@ where
 }
 
 impl LocalMergeCard {
-    fn is_for(&self, inspection: &Inspection) -> bool {
-        self.head == inspection.head
-            && self.base == inspection.base
-            && self.base_head.as_deref() == Some(inspection.base_head.as_str())
+    fn is_for(&self, change: &CommitIntoTarget) -> bool {
+        self.head == change.head
+            && self.base == change.base
+            && self.base_head.as_deref() == Some(change.base_head.as_str())
     }
 }
 
@@ -385,11 +474,36 @@ fn is_decided(state: &LocalState) -> bool {
 }
 
 fn shows_failed_checks(state: &LocalState) -> bool {
-    !has_pull_request(&state.events)
-        && state
-            .cards
-            .iter()
-            .any(|card| is_open_decision(card) && card.offers(CHECK_AGAIN_OPTION))
+    local_merge_cards(&state.events).iter().any(|record| {
+        state.cards.iter().any(|card| {
+            card.id == record.card_id && is_open_decision(card) && card.offers(CHECK_AGAIN_OPTION)
+        })
+    })
+}
+
+pub(crate) fn latest_ended_change(
+    state: &LocalState,
+    is_wanted: impl Fn(&CommitIntoTarget) -> bool,
+) -> Option<CommitIntoTarget> {
+    state
+        .events
+        .iter()
+        .rev()
+        .find_map(|event| match &event.kind {
+            TaskEventKind::ChecksEnded {
+                base,
+                base_head,
+                head,
+                ..
+            } => Some(CommitIntoTarget {
+                project_id: state.project.id,
+                base: base.clone(),
+                base_head: base_head.clone(),
+                head: head.clone(),
+            })
+            .filter(&is_wanted),
+            _ => None,
+        })
 }
 
 pub(crate) fn pushed(events: &[TaskEvent], commit: &str) -> bool {

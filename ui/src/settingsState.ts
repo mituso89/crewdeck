@@ -372,6 +372,8 @@ export function settingRowSpecs({
         "gist",
         "link",
         "required checks",
+        "second target",
+        "tester",
         "tests",
         "check folder",
         "remembered commands",
@@ -583,6 +585,7 @@ export function reviewHelp(
 
 export interface ProjectSettingError {
   projectId: string;
+  setting?: "secondTarget";
   message: string;
 }
 

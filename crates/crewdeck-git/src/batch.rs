@@ -10,6 +10,11 @@ use crate::{
 const BATCH_PREFIX: &str = "refs/crewdeck/batches/";
 const GIT_USAGE_ERROR: i32 = 129;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Winner {
+    Ours,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joining {
     pub head: String,
@@ -49,7 +54,7 @@ enum JoinAs {
     SquashedCommits,
 }
 
-struct Author {
+pub(crate) struct Author {
     name: String,
     email: String,
 }
@@ -102,7 +107,10 @@ impl Git {
         for task in tasks {
             self.fetch_missing_files_of(&[base_head, &task.head])
                 .await?;
-            match self.merged_tree(base_head, &tip, &task.head).await? {
+            match self
+                .merged_tree(base_head, None, &tip, &task.head, None)
+                .await?
+            {
                 Ok(tree) => {
                     date = date.max(self.commit_date(&task.head).await?);
                     let parents: &[&str] = match join_as {
@@ -123,27 +131,30 @@ impl Git {
         })
     }
 
-    async fn merged_tree(
+    pub(crate) async fn merged_tree(
         &self,
         base_head: &str,
+        start: Option<&str>,
         ours: &str,
         theirs: &str,
+        winner: Option<Winner>,
     ) -> Result<Result<String, Vec<String>>> {
+        let mut args = argv![
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            "-z",
+        ];
+        args.extend(start.map(|start| format!("--merge-base={start}").into()));
+        if let Some(Winner::Ours) = winner {
+            args.push("--strategy-option=ours".into());
+        }
+        args.extend(argv![ours.to_owned(), theirs.to_owned()]);
         let merged = self
             .guarded([ours, theirs])
             .await?
-            .execute_with_rules_of(
-                base_head,
-                argv![
-                    "merge-tree",
-                    "--write-tree",
-                    "--name-only",
-                    "--no-messages",
-                    "-z",
-                    ours.to_owned(),
-                    theirs.to_owned(),
-                ],
-            )
+            .execute_with_rules_of(base_head, args)
             .await?;
         let mut fields = merged
             .stdout
@@ -168,7 +179,7 @@ impl Git {
         }
     }
 
-    async fn join_commit(
+    pub(crate) async fn join_commit(
         &self,
         author: &Author,
         date: i64,
@@ -193,7 +204,7 @@ impl Git {
         stdout_line(self.run_with_env(&self.repo, args, &environment).await?)
     }
 
-    async fn merge_author(&self) -> Result<Author> {
+    pub(crate) async fn merge_author(&self) -> Result<Author> {
         let name = self.configured_text("user.name").await?;
         let email = self.configured_text("user.email").await?;
         Ok(match (name, email) {
@@ -216,7 +227,7 @@ impl Git {
         }
     }
 
-    async fn commit_date(&self, commit: &str) -> Result<i64> {
+    pub(crate) async fn commit_date(&self, commit: &str) -> Result<i64> {
         let output = self
             .guarded([commit, commit])
             .await?

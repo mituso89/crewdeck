@@ -84,6 +84,20 @@ pub enum Error {
         host: &'static str,
         failure: Option<String>,
     },
+    #[error(
+        "{host} has no user `{assignee}`, who should be assigned to the first pull request; change the assignee in Settings > Projects > Second target"
+    )]
+    AssigneeUnknown {
+        host: &'static str,
+        assignee: String,
+    },
+    #[error(
+        "the first {request} already goes into `{target}`, so there is no second one; choose another branch in Settings > Projects > Second target"
+    )]
+    SameTarget {
+        request: &'static str,
+        target: String,
+    },
     #[error("the answer of {host} was malformed: {detail}")]
     MalformedAnswer { host: &'static str, detail: String },
     #[error("{host} could not be reached; check the network. The error was: {stderr}")]

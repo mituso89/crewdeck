@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use azure::{FakeAzure, OnComplete, TOKEN};
 use crewdeck_forge::{
-    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, EndingKind, Error, Forge, HostWords, MERGE_OPTION_ID,
-    MergeCardOutcome, MergeOutcome, PullRequest, check_code_host_token, offered_merge,
+    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, EndingKind, Error, FirstPullRequest, Forge,
+    HostWords, MERGE_OPTION_ID, MergeCardOutcome, MergeOutcome, PullRequest, check_code_host_token,
+    offered_merge,
 };
-use crewdeck_git::Git;
+use crewdeck_git::{Git, SecondCommit, SecondCommitMade};
 use crewdeck_store::Store;
 use crewdeck_types::{
     Card, CardShape, CareLevel, CodeHostKind, KeyRefusal, Keys, SecretText, TaskId,
@@ -880,4 +881,71 @@ async fn a_ready_pull_request_that_is_behind_its_target_does_not_allow_a_shared_
     );
     assert_eq!(fixture.azure.lock().calls.len(), calls);
     assert_eq!(offered(&fixture.card().await)[0], MERGE_OPTION_ID);
+}
+
+#[tokio::test]
+async fn one_task_opens_a_draft_and_a_ready_pull_request_on_azure_devops() {
+    let fixture = Fixture::connected().await;
+    let (task, head) = (fixture.task, fixture.head.as_str());
+    git(
+        &fixture.remote,
+        &[
+            "update-ref",
+            "refs/heads/test/integration",
+            "refs/heads/main",
+        ],
+    );
+    let asked = FirstPullRequest {
+        draft: true,
+        label: Some("bug".to_owned()),
+        assignee: Some("mona".to_owned()),
+    };
+    let first = fixture.forge.open_first_pr(task, head, &asked).await;
+    let first = first.unwrap();
+    let ready = SecondCommit {
+        target: head.to_owned(),
+        head: head.to_owned(),
+        made: SecondCommitMade::TaskBranch,
+    };
+    let open_second = async |commit: &SecondCommit| {
+        fixture
+            .forge
+            .open_second_pr(task, "test/integration", head, commit)
+            .await
+            .unwrap()
+    };
+    let second = open_second(&ready).await;
+
+    assert_eq!((first.number, first.readiness.draft), (7, true));
+    assert_eq!((second.number, second.readiness.draft), (8, false));
+    let created = fixture.azure.lock().created.clone();
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0]["isDraft"], true);
+    assert_eq!(created[0]["labels"], json!([{ "name": "bug" }]));
+    assert_eq!(created[1]["targetRefName"], "refs/heads/test/integration");
+    assert_eq!(created[1].get("isDraft"), None);
+    assert_eq!(created[1].get("labels"), None);
+
+    let first = fixture.forge.mark_first_pr_ready(task).await.unwrap();
+    assert!(!first.readiness.draft);
+    let tree = format!("{head}^{{tree}}");
+    let own = git(
+        &fixture.worktree,
+        &["commit-tree", "-p", "main", "-m", "own change", &tree],
+    );
+    let moved = open_second(&SecondCommit {
+        head: own.clone(),
+        made: SecondCommitMade::OwnChange,
+        ..ready
+    })
+    .await;
+    assert_eq!((moved.number, moved.head), (9, own));
+    assert_eq!(
+        fixture.azure.lock().changes,
+        [
+            (7, json!({ "isDraft": false })),
+            (8, json!({ "status": "abandoned" }))
+        ]
+    );
+    assert_eq!(fixture.completions(), 0);
 }

@@ -65,6 +65,10 @@ export function eventWords(event: TaskEvent): string {
       return "Merge refused";
     case "pullRequestMergeDropped":
       return "Merge dropped";
+    case "onSecondTarget":
+      return `Second target: ${eventWords({ ...event, kind: kind.step })}`;
+    case "untestedWorkCardPosted":
+      return "Asked how to go on without a test";
     case "localMergeCardPosted":
       return "Merge question sent";
     case "localMerged":
@@ -129,7 +133,7 @@ export function eventWords(event: TaskEvent): string {
 export type EventDot = "hot" | "accent" | "idle";
 
 export function eventDot(event: TaskEvent): EventDot {
-  const kind = event.kind;
+  const kind = event.kind.type === "onSecondTarget" ? event.kind.step : event.kind;
   if (
     (kind.type === "stateChanged" && kind.to === "waiting") ||
     (kind.type === "statusReported" && kind.state === "waiting") ||
@@ -137,6 +141,7 @@ export function eventDot(event: TaskEvent): EventDot {
     kind.type === "agentSelfApprovalConfigured" ||
     kind.type === "startTextMissing" ||
     kind.type === "pullRequestMergeCardPosted" ||
+    kind.type === "untestedWorkCardPosted" ||
     kind.type === "localMergeCardPosted"
   ) {
     return "hot";

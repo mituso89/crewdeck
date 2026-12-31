@@ -11,7 +11,8 @@ use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, moved_here, saved_start,
+    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, first_target, moved_here,
+    saved_start,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -477,6 +478,12 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
         ActionKind::WaitingOnPullRequest => {
             "The pull request has a card that shows its state.".to_owned()
         }
+        ActionKind::WaitingForTester => {
+            "The work is with the tester; its card waits for what the tester says.".to_owned()
+        }
+        ActionKind::AskedAboutUntestedWork => {
+            "No tester has this work; a card asks how to go on.".to_owned()
+        }
         ActionKind::WaitedForChecks { started: true } => "Started the required checks.".to_owned(),
         ActionKind::WaitedForChecks { started: false } => {
             "The required checks are still running.".to_owned()
@@ -663,6 +670,10 @@ where
                 Ok(PullRequestAnswer::NotPullRequest) => {}
                 Ok(
                     answer @ (PullRequestAnswer::Refused { .. }
+                    | PullRequestAnswer::SecondRefused { .. }
+                    | PullRequestAnswer::SecondConflict { .. }
+                    | PullRequestAnswer::TesterProblem { .. }
+                    | PullRequestAnswer::OpenForTester { .. }
                     | PullRequestAnswer::Held { .. }
                     | PullRequestAnswer::CheckedAgain {
                         ready_to_push: true,
@@ -1204,6 +1215,7 @@ async fn gather_context(
         let mut card = None;
         let mut local_merge_refusal = None;
         let mut rebase_target = None;
+        let mut refused_on_second_target = false;
         let mut batch = None;
         let mut saved = None;
         let mut saved_from = None;
@@ -1268,9 +1280,21 @@ async fn gather_context(
                 {
                     in_cloud = works_in_cloud(&project, &sessions, &events);
                 }
+                let requests = reader.task_pull_requests(*task_id)?;
+                let first = first_target(&events, &requests);
+                let is_first = |base: &str| first.is_none_or(|first| first == base);
+                refused_on_second_target = events.iter().any(|event| {
+                    matches!(
+                        &event.kind,
+                        TaskEventKind::LocalMergeCardPosted { card_id: posted, base, .. }
+                            if posted == card_id && !is_first(base)
+                    )
+                });
                 if !in_cloud {
                     rebase_target = events.iter().rev().find_map(|event| match &event.kind {
-                        TaskEventKind::LocalMergeCardPosted { base, .. } => Some(base.clone()),
+                        TaskEventKind::LocalMergeCardPosted { base, .. } if is_first(base) => {
+                            Some(base.clone())
+                        }
                         _ => None,
                     });
                 }
@@ -1369,6 +1393,7 @@ async fn gather_context(
             card,
             local_merge_refusal,
             rebase_target,
+            refused_on_second_target,
             batch,
             local_merge_failure: None,
             local_merge_outcome: None,
@@ -1419,5 +1444,26 @@ mod tests {
             action_reply(&waiting).as_deref(),
             Some("The independent review is still running.")
         );
+    }
+
+    #[test]
+    fn a_task_with_the_tester_is_not_called_settled_or_waiting_for_a_merge() {
+        for (kind, reply) in [
+            (
+                ActionKind::WaitingForTester,
+                "The work is with the tester; its card waits for what the tester says.",
+            ),
+            (
+                ActionKind::AskedAboutUntestedWork,
+                "No tester has this work; a card asks how to go on.",
+            ),
+        ] {
+            let waiting = [TurnAction {
+                task_id: TaskId::new(),
+                kind,
+                confirmed: true,
+            }];
+            assert_eq!(action_reply(&waiting).as_deref(), Some(reply));
+        }
     }
 }

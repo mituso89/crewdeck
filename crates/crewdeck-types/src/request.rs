@@ -5,11 +5,11 @@ use crate::{
     AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AgentKind, AllowAndRemember,
     AnswerCard, AttachmentId, CardId, CheckId, CodeHostId, CreateSchedule, DeviceId, DirectionId,
     HookId, MergeFileRequest, MoveTask, OpenMovedTask, ProjectCommand, ProjectId, RemoveProject,
-    ReplaceServiceKey, RequestId, SaveCodeHost, ScheduleId, ServiceKeyId, SetAppSwitch,
-    SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled, SetProjectAgent,
-    SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel, SetReviewerAgent,
-    SetSchedulePaused, SetShareCards, SetWorkerLocation, ShareCard, SteerTask, SubmitText, TaskId,
-    UpdateDirection,
+    ReplaceServiceKey, RequestId, SaveCodeHost, ScheduleId, SecondTarget, ServiceKeyId,
+    SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
+    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation, ShareCard, SteerTask,
+    SubmitText, TaskId, UpdateDirection,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +73,8 @@ pub enum CoreCommand {
     SetProjectAgent(SetProjectAgent),
     SetProjectWorkerLocation(SetWorkerLocation),
     SetProjectFinishMode(SetFinishMode),
+    SetSecondTarget(SecondTarget),
+    RemoveSecondTarget { project_id: ProjectId },
     SetShareCards(SetShareCards),
     RememberCommand(ProjectCommand),
     ForgetCommand(ProjectCommand),
@@ -142,6 +144,7 @@ mod tests {
                 ("removeProject", "projectId"),
                 ("deleteProjectCheck", "checkId"),
                 ("cleanCheckFolder", "projectId"),
+                ("removeSecondTarget", "projectId"),
                 ("removeCodeHost", "codeHostId"),
                 ("deleteHook", "hookId"),
                 ("deleteServiceKey", "serviceKeyId"),
@@ -215,6 +218,16 @@ mod tests {
                 (
                     "setProjectFinishMode",
                     project("finishMode", json!("pullRequest")),
+                ),
+                (
+                    "setSecondTarget",
+                    json!({
+                        "projectId": ID,
+                        "branch": "test/integration",
+                        "firstDraft": true,
+                        "firstLabel": "bug",
+                        "firstAssignee": null
+                    }),
                 ),
                 ("setShareCards", project("on", json!(true))),
                 ("rememberCommand", project("command", json!("cargo test"))),

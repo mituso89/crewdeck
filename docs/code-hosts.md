@@ -179,17 +179,21 @@ Cards use the host's own name and its own word for a pull request.
 
 All code for one host lives in `crates/crewdeck-forge`, behind the `CodeHost` trait in `src/host.rs`.
 `Forge::host_of_origin` picks the host for a new pull request, and `Forge::host_of` picks it by the address of an open one.
-A host answers five calls:
+A host answers seven calls:
 
 | Call | Question | Answer |
 | --- | --- | --- |
-| `find` | Is there an open pull request for this branch, made from this repository and not from a fork? | Its address, or none |
-| `create` | Open a pull request for this branch | Its address |
+| `find` | Is there an open pull request for this branch, and into this target when one is given, made from this repository and not from a fork? | Its address, or none |
+| `create` | Open a pull request for this branch, as a draft and with a label and an assignee when they are given | Its address |
 | `read` | What is its state now? | A `PullRequest` |
 | `merge` | Squash exactly this commit | `Accepted`, `Refused` or `Unclear` |
+| `mark_ready` | Make this draft ready | Done, or an error |
+| `close` | Close this pull request without merging | Done, or an error |
 | `branch_rule` | Must a branch be up to date with the target before it merges? | `MayBeBehind`, `MustBeCurrent`, `Hidden` or `Unknown` |
 
 `words` gives the name of the host and its word for a pull request.
+`template` says where a repository keeps its default pull request template on this host, and how long it may be.
+The template, the draft, label and assignee of `create`, `mark_ready` and `close` are there for projects with a [second target](two-pull-requests.md).
 `merges_in_background` says whether the host can still be merging after it accepted a merge.
 It is true for Azure DevOps only.
 On such a host, an open pull request at another commit does not prove that a sent merge did nothing, so the merge stays unclear.

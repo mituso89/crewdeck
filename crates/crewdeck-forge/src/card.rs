@@ -2,12 +2,12 @@ use crewdeck_git::Git;
 use crewdeck_store::PullRequestCardDetails;
 use crewdeck_types::{
     Card, CardId, CardShape, CareLevel, CheckStanding, DecisionOption, PullRequestEnd,
-    PullRequestNeed, TaskEvent, TaskEventKind, unsettled_pull_request_merge,
+    PullRequestNeed, TaskEvent, TaskEventKind, TaskPullRequest, unsettled_pull_request_merge,
 };
 
 use crate::ending::{Ended, Ending, EndingKind, TaskWork};
 use crate::host::HostWords;
-use crate::pr::Problem;
+use crate::pr::{Problem, Refusal};
 use crate::{
     CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, FINISH_OPTION_ID, MERGE_OPTION_ID,
     PullRequest, PullRequestState, TaskState,
@@ -23,8 +23,25 @@ const IGNORED_FILES_NOTICE: &str =
 pub(crate) struct PullRequestRecord {
     pub(crate) url: String,
     pub(crate) head: String,
+    pub(crate) task_head: String,
     pub(crate) number: u64,
     pub(crate) pushed_at_ms: i64,
+}
+
+impl PullRequestRecord {
+    pub(crate) fn commit_for<'a>(&'a self, task_head: &'a str) -> &'a str {
+        if task_head == self.task_head {
+            &self.head
+        } else {
+            task_head
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FirstWork {
+    pub(crate) head: String,
+    pub(crate) into_second: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +101,13 @@ impl CardDraft {
         };
         let problem = problem.map(|problem| problem.text);
         let title = match &problem {
+            None if state.is_on_second_target => {
+                format!("Merge \"{}\" into {base}?", state.task.title)
+            }
             None => format!("Merge \"{}\"?", state.task.title),
+            Some(_) if state.is_on_second_target => {
+                format!("Not ready to merge into {base}: {}", state.task.title)
+            }
             Some(_) => format!("Not ready to merge: {}", state.task.title),
         };
         let review = state
@@ -106,7 +129,7 @@ impl CardDraft {
             title,
             body: body(
                 state,
-                record.number,
+                record,
                 &details,
                 review,
                 &work.checks.html(),
@@ -220,6 +243,11 @@ pub(crate) fn merge_problem(
     now_ms: i64,
 ) -> Option<Problem> {
     if status.head != record.head {
+        if let Some(first) = &state.first_work
+            && first.head == status.head
+        {
+            return Some(newer_work_problem(first, status, work));
+        }
         return Some(Problem::needs(
             PullRequestNeed::Attention,
             format!(
@@ -239,7 +267,10 @@ pub(crate) fn merge_problem(
     }
     let just_pushed = now_ms - record.pushed_at_ms < CHECKS_GRACE_MS;
     status
-        .problem()
+        .refusal()
+        .filter(|_| state.is_on_second_target)
+        .map(|refusal| refused_by_host(refusal, status, work.stands_on_target))
+        .or_else(|| status.problem())
         .map(|problem| Problem {
             need: problem
                 .need
@@ -254,7 +285,7 @@ pub(crate) fn merge_problem(
                 ))
             })
         })
-        .or_else(|| local_problem(state.words, record, work))
+        .or_else(|| local_problem(state, record, work))
         .or_else(|| {
             (status.checks.is_empty() && just_pushed).then(|| {
                 Problem::waiting(
@@ -264,15 +295,70 @@ pub(crate) fn merge_problem(
         })
 }
 
-fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
-    let held_back = work.checks.hold_back_reason(&work.head);
+fn refused_by_host(
+    refusal: Refusal,
+    status: &PullRequest,
+    stands_on_target: Option<bool>,
+) -> Problem {
+    let HostWords { host, request, .. } = status.words;
+    let base = &status.base;
+    let (need, reason) = match refusal {
+        Refusal::Conflict => (
+            PullRequestNeed::Conflict,
+            format!("{host} says that this {request} conflicts with {base}."),
+        ),
+        Refusal::Behind => (
+            PullRequestNeed::Attention,
+            format!("{host} merges this {request} only from the newest commit of {base}."),
+        ),
+    };
+    let next = match stands_on_target {
+        Some(false) => format!(
+            " crewdeck puts the finished work of this task on that newest commit, on a branch for {base} only, and checks it again. The task branch stays as it is, so do not update the branch on {host}. If that work conflicts there or needs a review, press Check again, and the assistant goes on."
+        ),
+        Some(true) => format!(
+            " Its commit already stands on the newest commit of {base}, so crewdeck makes no new one. Look at the {request} on {host}."
+        ),
+        None => String::new(),
+    };
+    Problem::needs(need, format!("{reason}{next}"))
+}
+
+fn newer_work_problem(first: &FirstWork, status: &PullRequest, work: &TaskWork) -> Problem {
+    let text = format!(
+        "The task's newer work, commit {}, is in the {} now, but it is not ready for {} yet",
+        short_head(&status.head),
+        status.words.request,
+        status.base
+    );
+    if work.head != status.head {
+        return Problem::waiting(format!("{text}."));
+    }
+    Problem {
+        text: match work.checks.hold_back_reason(&first.into_second) {
+            Some(reason) => format!("{text}: {reason}."),
+            None => format!("{text}."),
+        },
+        need: (work.checks.standing() == CheckStanding::Failed)
+            .then_some(PullRequestNeed::FailedCheck),
+    }
+}
+
+fn local_problem(
+    state: &TaskState,
+    record: &PullRequestRecord,
+    work: &TaskWork,
+) -> Option<Problem> {
+    let held_back = work
+        .checks
+        .hold_back_reason(state.commit_for(record, &work.head));
     let need =
         (work.checks.standing() == CheckStanding::Failed).then_some(PullRequestNeed::FailedCheck);
-    if work.head != record.head {
+    if work.head != record.task_head {
         let text = format!(
             "The task on this computer is now at commit {}, which is not in the {}.",
             short_head(&work.head),
-            words.request
+            state.words.request
         );
         return Some(Problem {
             text: match held_back {
@@ -282,7 +368,7 @@ fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) 
             need,
         });
     }
-    let text = match (&work.blocked, held_back) {
+    let text = match (&work.blocked, held_back.as_ref().or(work.untested.as_ref())) {
         (Some(blocked), _) => format!("The work on this computer is not ready: {blocked}."),
         (None, Some(reason)) => format!("crewdeck does not merge this yet: {reason}."),
         (None, None) => return None,
@@ -326,7 +412,7 @@ fn shape(options: &[(&str, &str)]) -> CardShape {
 
 fn body(
     state: &TaskState,
-    number: u64,
+    record: &PullRequestRecord,
     details: &PullRequestCardDetails,
     review: &str,
     own_checks: &str,
@@ -354,7 +440,7 @@ fn body(
     } else {
         "<p>Checks: none reported</p>".to_owned()
     };
-    let local = if details.task_head == details.head {
+    let local = if details.head == record.commit_for(&details.task_head) {
         String::new()
     } else {
         format!(
@@ -364,15 +450,27 @@ fn body(
         )
     };
     let base = escape_html(&details.base);
-    let choice = if problem.is_none() {
-        format!(
+    let choice = match (problem, state.is_on_second_target) {
+        (None, false) => format!(
             "Merge squashes exactly this commit into <code>{base}</code> on {host}. Your own checkout is not changed; pull to get the merged work. After the merge, the task's worktree and branch on this computer are removed too. "
+        ),
+        (None, true) => format!(
+            "Merge squashes exactly this commit into <code>{base}</code> on {host}. The task then goes to the tester and stays open; its first {request} is offered after the tester confirms. "
+        ),
+        (Some(_), _) => String::new(),
+    };
+    let left = if state.is_on_second_target {
+        format!(
+            "Both {request}s and their branches stay on {host}; close or delete them there if you do not want them."
         )
     } else {
-        String::new()
+        format!(
+            "The {request} and its branch stay on {host}; close or delete them there if you do not want them."
+        )
     };
     format!(
-        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}{own_checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
+        "{lead}{review}<p>{request_title} {number_mark}{} into <code>{base}</code></p>{address}{checks}{own_checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. {left}</p><p>{IGNORED_FILES_NOTICE}</p>",
+        record.number,
         escape_html(&details.head),
         address = state.words.address_html(&details.url),
     )
@@ -417,11 +515,38 @@ pub(crate) fn latest_pull_request(events: &[TaskEvent]) -> Option<PullRequestRec
         } => Some(PullRequestRecord {
             url: url.clone(),
             head: head.clone(),
+            task_head: head.clone(),
             number: *number,
             pushed_at_ms: event.at_ms,
         }),
         _ => None,
     })
+}
+
+pub(crate) fn first_work(
+    events: &[TaskEvent],
+    of_second: &[TaskEvent],
+    requests: &[TaskPullRequest],
+) -> Option<FirstWork> {
+    let head = latest_pull_request(events)?.head;
+    let shown = latest_pull_request(of_second)?.url;
+    let target = &requests
+        .iter()
+        .find(|request| request.url.as_ref() == Some(&shown))?
+        .target;
+    let into_second = events
+        .iter()
+        .skip_while(|event| {
+            !matches!(&event.kind, TaskEventKind::PullRequestOpened { head: opened, .. } if *opened == head)
+        })
+        .filter_map(|event| match &event.kind {
+            TaskEventKind::ChecksStarted { base, head, .. } if base == target => Some(head),
+            _ => None,
+        })
+        .last()
+        .unwrap_or(&head)
+        .clone();
+    Some(FirstWork { head, into_second })
 }
 
 pub(crate) fn recorded_merge(events: &[TaskEvent]) -> Option<&str> {

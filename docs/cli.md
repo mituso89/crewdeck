@@ -188,6 +188,29 @@ The project is `--project` or the current directory.
 A running `crewdeck-cli run` process is required.
 The success output starts with `project <name> finish mode is now <land|pull-request>;` and then says what is pushed.
 
+### `second-target`
+
+```sh
+crewdeck-cli --data-dir ./data second-target --project ~/src/example set test/integration --draft --label bug --assignee @me
+crewdeck-cli --data-dir ./data second-target --project ~/src/example show
+crewdeck-cli --data-dir ./data second-target --project ~/src/example show --json
+crewdeck-cli --data-dir ./data second-target --project ~/src/example remove
+```
+
+`second-target` manages the setting described in [Two pull requests for one fix](two-pull-requests.md).
+It counts only while the project's `finish-mode` is `pull-request`.
+`set` names the tester's branch, which must be on `origin`, and replaces the earlier setting as a whole.
+`--draft`, `--label` and `--assignee` are for the first pull request; without `--draft` it is opened ready.
+`set` and `show` print one line, or `No second target.`:
+
+```text
+also opens a pull request to <branch>; the first one is <a draft|ready>, label <label>, assignee <name>
+```
+
+`--json` prints the `SecondTarget` value, or `null`.
+The project is `--project` or the current directory, and it must already be registered.
+`show` reads the database directly; the others require a running `crewdeck-cli run` process.
+
 ### `reviewer-model <MODEL|auto>`
 
 ```sh
@@ -307,6 +330,8 @@ When finished work is ready to leave its task branch, the assistant posts a loca
 When a [required check](checks.md#when-a-check-fails) failed, the card offers `check-again` and `discard` instead, and there is no `land` until the checks pass.
 See [Merge cards](guide.md#merge-cards) in the user guide for what the card shows.
 The finding details, changed file list and diff described there are shown only in the desktop app, not by `crewdeck-cli cards`.
+With a [second target](two-pull-requests.md), the tester's card offers `tester-confirmed` and `tester-problem`; `answer` cannot add a note, so the assistant then asks what the tester saw.
+The card about [work that no tester has](two-pull-requests.md#when-there-is-nothing-to-add-for-the-tester) offers `open-for-tester` and `without-tester`.
 The review requirement described under `care` is checked again before `land` is carried out; `discard` does not require a review.
 `land` fast-forwards the project's target branch and then removes the task worktree and branch, and `discard` removes the task worktree and branch without merging.
 `crewdeck-cli` does not ask to confirm `discard`, so scripts keep working: the command already needs the card id and the whole word `discard`.
@@ -564,13 +589,13 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `check add`, `time`, `delete`, and `clean`, and `schedule create`, `pause`, `resume`, and `delete` require a running `crewdeck-cli run` core and call its control API.
 Those control commands never open the database themselves.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 When the desktop app holds the data folder, there is no live control API, and they fail with a one-line error that says so.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
 `service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` up to 2 minutes, because it also asks the server.
-`check add`, `time`, and `delete` also wait up to 60 seconds.
+`second-target`, `check add`, `time`, and `delete` also wait up to 60 seconds.
 `check clean` waits up to 10 minutes, because a check folder can be large.
 The others wait up to 30 seconds, because the core may run Git first, and Git can be slow the first time it runs on a computer.
 When they get no usable answer, the one-line error says whether the time ran out, the connection failed, or the answer could not be read.

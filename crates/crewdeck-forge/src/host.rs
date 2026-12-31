@@ -18,6 +18,7 @@ pub(crate) trait CodeHost: Debug + Send + Sync {
         dir: &'a Path,
         repo: &'a str,
         branch: &'a str,
+        base: Option<&'a str>,
     ) -> HostCall<'a, Result<Option<String>>>;
 
     fn create<'a>(
@@ -31,7 +32,19 @@ pub(crate) trait CodeHost: Debug + Send + Sync {
 
     fn merge<'a>(&'a self, dir: &'a Path, url: &'a str, head: &'a str) -> HostCall<'a, MergeReply>;
 
+    fn mark_ready<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>>;
+
+    fn close<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<()>>;
+
+    fn template(&self) -> TemplatePlace;
+
     fn branch_rule<'a>(&'a self, dir: &'a Path, url: &'a str) -> HostCall<'a, Result<BranchRule>>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TemplatePlace {
+    pub(crate) paths: &'static [&'static str],
+    pub(crate) most_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +61,9 @@ pub(crate) struct NewPullRequest<'a> {
     pub(crate) branch: &'a str,
     pub(crate) title: &'a str,
     pub(crate) body: &'a str,
+    pub(crate) draft: bool,
+    pub(crate) label: Option<&'a str>,
+    pub(crate) assignee: Option<&'a str>,
 }
 
 #[derive(Debug)]

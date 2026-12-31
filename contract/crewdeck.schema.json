@@ -1488,6 +1488,46 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "setSecondTarget"
+            },
+            "input": {
+              "$ref": "#/$defs/SecondTarget"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removeSecondTarget"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "projectId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "setShareCards"
             },
             "input": {
@@ -3978,6 +4018,37 @@
         "timezone"
       ]
     },
+    "SecondTarget": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "firstDraft": {
+          "type": "boolean"
+        },
+        "firstLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firstAssignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectId",
+        "branch",
+        "firstDraft"
+      ]
+    },
     "ServiceKey": {
       "type": "object",
       "properties": {
@@ -4281,6 +4352,12 @@
             "$ref": "#/$defs/ProjectCheck"
           }
         },
+        "secondTargets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SecondTarget"
+          }
+        },
         "sharedCards": {
           "type": "array",
           "items": {
@@ -4347,6 +4424,7 @@
         "projects",
         "rememberedCommands",
         "projectChecks",
+        "secondTargets",
         "sharedCards",
         "crewModels",
         "notifyCards",
@@ -5028,6 +5106,46 @@
             "url",
             "expectedHead",
             "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "onSecondTarget"
+            },
+            "step": {
+              "$ref": "#/$defs/TaskEventKind"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "untestedWorkCardPosted"
+            },
+            "cardId": {
+              "$ref": "#/$defs/CardId"
+            },
+            "target": {
+              "type": "string"
+            },
+            "head": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cardId",
+            "target",
+            "head"
           ]
         },
         {

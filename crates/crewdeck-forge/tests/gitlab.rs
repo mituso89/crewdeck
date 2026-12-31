@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use axum::http::Method;
 use crewdeck_forge::{
-    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, Forge, HostWords, MERGE_OPTION_ID,
-    MergeCardOutcome, MergeOutcome, PullRequest, offered_merge,
+    CHECK_AGAIN_OPTION_ID, DISCARD_OPTION_ID, Error, FirstPullRequest, Forge, HostWords,
+    MERGE_OPTION_ID, MergeCardOutcome, MergeOutcome, PullRequest, offered_merge,
 };
-use crewdeck_git::Git;
+use crewdeck_git::{Git, SecondCommit, SecondCommitMade};
 use crewdeck_store::Store;
 use crewdeck_types::{
     Card, CardShape, CareLevel, CodeHostKind, KeyAnswer, KeyLink, KeyRefusal, KeySource, Keys,
@@ -261,7 +261,7 @@ async fn an_existing_request_is_used_again_but_never_one_from_a_fork() {
     let (task, _, head) = other.finished_task().await;
     other.gitlab.script().requests = vec![json!({
         "iid": 7, "state": "opened", "source_branch": Git::branch_name(task),
-        "source_project_id": 99, "target_project_id": 5
+        "target_branch": "main", "source_project_id": 99, "target_project_id": 5
     })];
     let error = other.forge.open_pr(task, &head).await.unwrap_err();
     assert!(
@@ -741,4 +741,86 @@ async fn a_ready_merge_request_that_is_behind_its_target_allows_a_shared_card() 
     let moved = commit(&fixture.repo, "moved.txt", "moved\n");
     git(&fixture.repo, &["push", "-q", "origin", "main"]);
     assert_eq!(keeps_apart(&moved).await, None);
+}
+
+#[tokio::test]
+async fn one_task_opens_a_draft_and_a_ready_merge_request_on_gitlab() {
+    let fixture = Fixture::new().await;
+    fs::create_dir_all(fixture.repo.join(".gitlab/merge_request_templates")).unwrap();
+    commit(
+        &fixture.repo,
+        ".gitlab/merge_request_templates/Default.md",
+        "## Checklist\n",
+    );
+    git(
+        &fixture.repo,
+        &["push", "-q", "origin", "main", "main:test/integration"],
+    );
+    let (task, _, head) = fixture.finished_task().await;
+    let mut asked = FirstPullRequest {
+        draft: true,
+        label: Some("bug".to_owned()),
+        assignee: None,
+    };
+    for unknown in ["nobody", "@me"] {
+        asked.assignee = Some(unknown.to_owned());
+        let error = fixture.forge.open_first_pr(task, &head, &asked).await;
+        assert!(matches!(error, Err(Error::AssigneeUnknown { .. })));
+    }
+    asked.assignee = Some("mona".to_owned());
+
+    let first = fixture.forge.open_first_pr(task, &head, &asked).await;
+    let first = first.unwrap();
+    let ready = SecondCommit {
+        target: head.clone(),
+        head: head.clone(),
+        made: SecondCommitMade::TaskBranch,
+    };
+    let second = fixture
+        .forge
+        .open_second_pr(task, "test/integration", &head, &ready)
+        .await
+        .unwrap();
+
+    assert_eq!((first.number, first.readiness.draft), (7, true));
+    assert_eq!((second.number, second.readiness.draft), (8, false));
+    let created = fixture.gitlab.calls(&Method::POST, "/merge_requests");
+    assert_eq!(created.len(), 2);
+    assert_eq!(created[0].body["title"], "Draft: Fix the bug");
+    assert_eq!(created[0].body["labels"], "bug");
+    assert_eq!(created[0].body["assignee_id"], 12);
+    let text = created[0].body["description"].as_str().unwrap();
+    assert!(text.starts_with("## Checklist"), "{text}");
+    assert_eq!(created[1].body["title"], "Fix the bug");
+    assert_eq!(created[1].body["target_branch"], "test/integration");
+    assert_eq!(created[1].body.get("labels"), None);
+    let text = created[1].body["description"].as_str().unwrap();
+    assert!(
+        text.contains("This merge request brings the same change as"),
+        "{text}"
+    );
+
+    let first = fixture.forge.mark_first_pr_ready(task).await.unwrap();
+    assert!(!first.readiness.draft);
+    assert_eq!(first.title, "Fix the bug");
+
+    let tree = format!("{head}^{{tree}}");
+    let own = git(
+        &fixture.repo,
+        &["commit-tree", "-p", "main", "-m", "own change", &tree],
+    );
+    let on_own_branch = SecondCommit {
+        head: own.clone(),
+        made: SecondCommitMade::OwnChange,
+        ..ready
+    };
+    let moved = fixture
+        .forge
+        .open_second_pr(task, "test/integration", &head, &on_own_branch)
+        .await
+        .unwrap();
+    assert_eq!((moved.number, moved.head), (9, own));
+    let states = [0, 1, 2].map(|at| fixture.gitlab.script().requests[at]["state"].clone());
+    assert_eq!(states, ["opened", "closed", "opened"]);
+    assert_eq!(fixture.merges(), 0);
 }

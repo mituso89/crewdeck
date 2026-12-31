@@ -24,25 +24,67 @@ pub async fn merge_review(
     store: &Arc<Store>,
     card_id: CardId,
 ) -> Result<Option<MergeReview>, CommandError> {
-    read(store, move |reader| {
+    let found = read(store, move |reader| {
         let Some(card) = reader.card(card_id)? else {
             return Ok(None);
         };
         let events = reader.events(card.task_id)?;
         let batch = reader.merge_batch_on_card(card_id)?;
-        let Some(Offered { head, .. }) = offered_commits(&events, batch.as_ref(), card_id) else {
+        let Some(Offered {
+            head, pull_request, ..
+        }) = offered_commits(&events, batch.as_ref(), card_id)
+        else {
             return Ok(None);
         };
-        let review = latest_review_at(&events, head).map(|(_, review)| review);
-        Ok(Some(MergeReview {
-            head: head.to_owned(),
-            reviewed: review.is_some(),
-            findings: review
-                .map(|review| review.findings.clone())
-                .unwrap_or_default(),
-        }))
+        let shown = review_of(&events, head, head);
+        if shown.reviewed {
+            return Ok(Some((shown, None)));
+        }
+        let made_from = reader
+            .task_pull_requests(card.task_id)?
+            .into_iter()
+            .find(|request| pull_request.is_some() && request.url.as_deref() == pull_request)
+            .map(|request| review_of(&events, head, &request.task_head))
+            .filter(|review| review.reviewed);
+        let Some(made_from) = made_from else {
+            return Ok(Some((shown, None)));
+        };
+        let project = match reader.task(card.task_id)? {
+            Some(task) => reader.project(task.project_id)?,
+            None => None,
+        };
+        Ok(Some((
+            shown,
+            project.map(|project| (project.repo_path, card.task_id, made_from)),
+        )))
     })
-    .await
+    .await?;
+    let Some((shown, own_change)) = found else {
+        return Ok(None);
+    };
+    if let Some((repo, task_id, made_from)) = own_change
+        && in_time(async {
+            Git::new(repo, "")
+                .is_own_change_for_second(task_id, &shown.head)
+                .await
+                .map_err(|error| git_error(&error))
+        })
+        .await?
+    {
+        return Ok(Some(made_from));
+    }
+    Ok(Some(shown))
+}
+
+fn review_of(events: &[TaskEvent], head: &str, reviewed_head: &str) -> MergeReview {
+    let review = latest_review_at(events, reviewed_head).map(|(_, review)| review);
+    MergeReview {
+        head: head.to_owned(),
+        reviewed: review.is_some(),
+        findings: review
+            .map(|review| review.findings.clone())
+            .unwrap_or_default(),
+    }
 }
 
 struct Offered<'a> {
@@ -63,31 +105,33 @@ fn offered_commits<'a>(
             pull_request: None,
         });
     }
-    events.iter().find_map(|event| match &event.kind {
-        TaskEventKind::LocalMergeCardPosted {
-            card_id: posted,
-            base_head,
-            head,
-            ..
-        } if *posted == card_id => Some(Offered {
-            base_head: base_head.as_deref(),
-            head,
-            pull_request: None,
-        }),
-        TaskEventKind::PullRequestMergeCardPosted {
-            card_id: posted,
-            base_head,
-            head,
-            url,
-            ended: None,
-            ..
-        } if *posted == card_id => Some(Offered {
-            base_head: base_head.as_deref(),
-            head,
-            pull_request: Some(url),
-        }),
-        _ => None,
-    })
+    events
+        .iter()
+        .find_map(|event| match event.kind.on_any_target() {
+            TaskEventKind::LocalMergeCardPosted {
+                card_id: posted,
+                base_head,
+                head,
+                ..
+            } if *posted == card_id => Some(Offered {
+                base_head: base_head.as_deref(),
+                head,
+                pull_request: None,
+            }),
+            TaskEventKind::PullRequestMergeCardPosted {
+                card_id: posted,
+                base_head,
+                head,
+                url,
+                ended: None,
+                ..
+            } if *posted == card_id => Some(Offered {
+                base_head: base_head.as_deref(),
+                head,
+                pull_request: Some(url),
+            }),
+            _ => None,
+        })
 }
 
 pub async fn merge_files(

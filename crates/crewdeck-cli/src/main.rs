@@ -2,6 +2,7 @@ mod checks;
 mod code_hosts;
 mod hooks;
 mod moving;
+mod second_targets;
 mod service;
 mod service_keys;
 
@@ -41,6 +42,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{Notify, broadcast, watch};
+
+use second_targets::SecondTargetCommand;
 
 macro_rules! print_line {
     ($($line:tt)*) => {{
@@ -104,6 +107,10 @@ enum Command {
     },
     FinishMode {
         mode: FinishChoice,
+    },
+    SecondTarget {
+        #[command(subcommand)]
+        command: SecondTargetCommand,
     },
     ReviewerModel {
         model: String,
@@ -466,6 +473,7 @@ impl Command {
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
             Self::Check { command } => !matches!(command, CheckCommand::List { .. }),
+            Self::SecondTarget { command } => !matches!(command, SecondTargetCommand::Show { .. }),
             Self::Schedule { command } => match command {
                 ScheduleCommand::Create { .. }
                 | ScheduleCommand::Pause { .. }
@@ -508,6 +516,9 @@ async fn execute(cli: Cli) -> Result<(), String> {
             worker_location(&data_dir, cli.project, &location).await
         }
         Command::FinishMode { mode } => finish_mode(&data_dir, cli.project, mode.into()).await,
+        Command::SecondTarget { command } => {
+            second_targets::run(&data_dir, cli.project, command).await
+        }
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::BuilderModel { model } => {
             builder_model(&data_dir, cli.project, model.as_deref()).await
@@ -638,6 +649,11 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/care", post(care_handler))
         .route("/worker-location", post(worker_location_handler))
         .route("/finish-mode", post(finish_mode_handler))
+        .route("/second-target/set", post(second_targets::set_handler))
+        .route(
+            "/second-target/remove",
+            post(second_targets::remove_handler),
+        )
         .route("/reviewer-model", post(reviewer_model_handler))
         .route("/builder-model", post(builder_model_handler))
         .route("/schedules/create", post(create_schedule_handler))
@@ -2228,7 +2244,12 @@ mod tests {
                 for action in command.get_subcommands() {
                     let path = [name, action.get_name()];
                     let acts = acts_as_user(&path, action, false);
-                    let reads = [["schedule", "list"], ["check", "list"]].contains(&path);
+                    let reads = [
+                        ["schedule", "list"],
+                        ["check", "list"],
+                        ["second-target", "show"],
+                    ]
+                    .contains(&path);
                     assert_eq!(acts, !reads, "{path:?}");
                 }
                 continue;
