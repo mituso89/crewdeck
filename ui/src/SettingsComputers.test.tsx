@@ -27,6 +27,7 @@ const connected: ComputerConnection = {
     freeDiskBytes: 11_400_000_000,
     missing: ["gh"],
   },
+  publicHost: null,
 };
 const refused = {
   message: "mac-mini refused the sign-in.",
@@ -122,6 +123,13 @@ describe("Settings > Computers", () => {
     expect(text).toContain("crewdeck 0.7.0, 11 GB of disk space free");
     expect(text).toContain("Devin: signed in - Claude: installed, sign-in not known - Codex: not installed");
     expect(text).toContain("Missing there: gh, which GitHub pull requests need.");
+  });
+
+  it("warns about an address that looks public", async () => {
+    await render([computer("c1", "build", connected), computer("c2", "rented", { ...connected, publicHost: "203.0.113.7" })]);
+    const rows = [...container.querySelectorAll(".settings-row")].map((row) => row.textContent ?? "");
+    expect(rows[0]).not.toContain("looks public");
+    expect(rows[1]).toContain("The address 203.0.113.7 looks public.");
   });
 
   it("adds a computer from a name of the SSH settings", async () => {

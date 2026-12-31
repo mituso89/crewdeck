@@ -10,6 +10,7 @@ import {
   computersIntro,
   matchingNames,
   missingText,
+  publicHostText,
 } from "./computers";
 import { SettingsRow } from "./SettingsControls";
 import { useBusyAction } from "./useBusyAction";
@@ -91,6 +92,9 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
         <div className="computer-agents">{agentsText(connection.about)}</div>
       )}
       {!removing && missing && <div className="agent-warning">{missing}</div>}
+      {!removing && connection.kind === "connected" && connection.publicHost && (
+        <div className="agent-warning">{publicHostText(connection.publicHost)}</div>
+      )}
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
       )}

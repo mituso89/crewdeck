@@ -182,7 +182,7 @@ export interface ComputerAgent {
 
 export type ComputerConnection =
   | { kind: "connecting" }
-  | { kind: "connected"; about: AboutComputer }
+  | { kind: "connected"; about: AboutComputer; publicHost?: string | null }
   | { kind: "notConnected"; problem: ComputerProblem; tryingAgain: boolean };
 
 export type ComputerId = string;

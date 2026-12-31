@@ -49,6 +49,16 @@ crewdeck looks for `crewdeck-cli` on the `PATH` of the other computer and then i
 - `~/.local/bin`, `/usr/local/bin` and `/opt/homebrew/bin`
 - inside `crewdeck.app` in `/Applications` or in `~/Applications`
 
+### An address that looks public
+
+Do not open the SSH port of a computer to the internet for crewdeck: use your home network, or a private network such as Tailscale.
+crewdeck cannot stop you from using a public address, so it shows a warning on the row of the computer.
+
+For this it asks `ssh` which address your settings lead to, also for each `ProxyJump` computer on the way, and looks up names.
+Private are `10.x`, `192.168.x`, `172.16.x` to `172.31.x`, `100.64.x` to `100.127.x` (Tailscale), `169.254.x`, `127.x`, and IPv6 addresses that start with `fc`, `fd` or `fe80`, and `::1`.
+A name that also has a private address gives no warning, because many home computers have a public IPv6 address too.
+No warning is no proof: a router can still forward a port from the internet to a private address.
+
 ## When it does not connect
 
 | What crewdeck says | What to do |

@@ -29,6 +29,7 @@ pub enum ComputerConnection {
     Connecting,
     Connected {
         about: AboutComputer,
+        public_host: Option<String>,
     },
     NotConnected {
         problem: ComputerProblem,

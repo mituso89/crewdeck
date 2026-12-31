@@ -805,6 +805,12 @@
             },
             "about": {
               "$ref": "#/$defs/AboutComputer"
+            },
+            "publicHost": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

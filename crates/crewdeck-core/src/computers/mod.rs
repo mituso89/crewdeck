@@ -1,6 +1,7 @@
 mod about;
 mod link;
 mod names;
+mod network;
 mod problem;
 mod saved;
 mod ssh;
@@ -130,11 +131,11 @@ impl Computers {
             }
         };
         let computer = self.saved.add(&address).await?;
-        self.keep(
-            computer,
-            ComputerConnection::Connected { about },
-            Some(link),
-        );
+        let connected = ComputerConnection::Connected {
+            about,
+            public_host: link.public_host.clone(),
+        };
+        self.keep(computer, connected, Some(link));
         Ok(AddedComputer::Added {
             computers: self.list(),
         })
@@ -260,8 +261,10 @@ impl Keeper {
             match link.ask(ask).await {
                 Ok(LinkResult::About { about }) => {
                     told = Some(Instant::now());
-                    let about = shown_about(about);
-                    self.show(ComputerConnection::Connected { about });
+                    self.show(ComputerConnection::Connected {
+                        about: shown_about(about),
+                        public_host: link.public_host.clone(),
+                    });
                 }
                 Ok(LinkResult::Pong) => {}
                 Ok(LinkResult::Refused { reason, message }) => {

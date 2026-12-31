@@ -3,8 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use crewdeck_acp::resolve_command;
-use crewdeck_process::ProcessTree;
+use crewdeck_acp::{LaunchResolution, resolve_command};
+use crewdeck_process::{ProcessTree, read_kept};
 use crewdeck_types::ComputerId;
 use tokio::process::Command;
 
@@ -12,6 +12,7 @@ use super::problem::{LinkProblem, ProblemKind};
 
 const CONFIG_FILE: &str = "ssh-config";
 const ADDRESS_MAX_CHARS: usize = 255;
+const RESOLVED_MAX_BYTES: usize = 64 * 1024;
 const NOT_FOUND_THERE: &str = "crewdeck-cli-not-found";
 
 const OWN_SSH_SETTINGS: [(&str, &str); 16] = [
@@ -90,7 +91,7 @@ impl SshSetup {
         }
     }
 
-    pub(super) async fn start(&self, address: &str) -> Result<ProcessTree, LinkProblem> {
+    pub(super) async fn ready(&self) -> Result<Ssh, LinkProblem> {
         let Ok(launch) = resolve_command(&self.program).await else {
             return Err(LinkProblem::new(
                 ProblemKind::NoSsh,
@@ -98,18 +99,10 @@ impl SshSetup {
             ));
         };
         self.write_config().map_err(|error| not_started(&error))?;
-        let mut command = Command::new(launch.program);
-        command
-            .args(["-F", CONFIG_FILE, "--", address])
-            .arg(format!("sh -c {}", shell_words::quote(START_THERE)))
-            .current_dir(&self.folder)
-            .env("PATH", launch.path_env)
-            .env("SSH_ASKPASS_REQUIRE", "never")
-            .env_remove("SSH_ASKPASS")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        ProcessTree::spawn_without_terminal(command).map_err(|error| not_started(&error))
+        Ok(Ssh {
+            launch,
+            folder: self.folder.clone(),
+        })
     }
 
     fn write_config(&self) -> io::Result<()> {
@@ -138,6 +131,47 @@ impl SshSetup {
                 format!("Include \"{path}\"\n")
             });
         own.chain(included).collect()
+    }
+}
+
+pub(super) struct Ssh {
+    launch: LaunchResolution,
+    folder: PathBuf,
+}
+
+impl Ssh {
+    pub fn start(&self, address: &str) -> Result<ProcessTree, LinkProblem> {
+        let mut command = self.command();
+        command
+            .args(["--", address])
+            .arg(format!("sh -c {}", shell_words::quote(START_THERE)))
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped());
+        ProcessTree::spawn_without_terminal(command).map_err(|error| not_started(&error))
+    }
+
+    pub async fn resolved(&self, address: &str) -> Option<String> {
+        let mut command = self.command();
+        command
+            .args(["-G", "--", address])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        let mut tree = ProcessTree::spawn_without_terminal(command).ok()?;
+        let settings = read_kept(tree.stdout()?, RESOLVED_MAX_BYTES).await;
+        let status = tree.exited().await.ok()?;
+        status.success().then(|| settings.text())
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.launch.program);
+        command
+            .args(["-F", CONFIG_FILE])
+            .current_dir(&self.folder)
+            .env("PATH", &self.launch.path_env)
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env_remove("SSH_ASKPASS")
+            .stdout(Stdio::piped());
+        command
     }
 }
 

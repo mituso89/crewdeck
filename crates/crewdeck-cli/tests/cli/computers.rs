@@ -164,7 +164,10 @@ async fn about(computers: &Computers) -> AboutComputer {
         matches!(connection, ComputerConnection::Connected { .. })
     });
     match connected.await {
-        ComputerConnection::Connected { about } => about,
+        ComputerConnection::Connected { about, public_host } => {
+            assert_eq!(public_host, None);
+            about
+        }
         other => panic!("{other:?}"),
     }
 }

@@ -40,7 +40,7 @@ impl OtherSide {
         script(
             &ssh,
             &format!(
-                "echo \"$@\" > '{}/args'\nfor last; do :; done\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
+                "[ \"$3\" = -G ] && echo 'hostname 203.0.113.7' && exit\necho \"$@\" > '{}/args'\nfor last; do :; done\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
                 dir.path().display(),
                 home.display()
             ),
@@ -113,9 +113,10 @@ async fn the_cli_inside_the_mac_app_is_found_after_the_words_of_a_login_shell() 
     };
     assert_eq!(computers.len(), 1);
     assert_eq!(computers[0].name, "mac-mini");
-    let ComputerConnection::Connected { about } = &computers[0].connection else {
+    let ComputerConnection::Connected { about, public_host } = &computers[0].connection else {
         panic!("{computers:?}");
     };
+    assert_eq!(public_host.as_deref(), Some("203.0.113.7"));
     assert_eq!(about.version, "0.7.0");
     assert_eq!(about.free_disk_bytes, Some(5000));
     let args = fs::read_to_string(side.dir.path().join("args")).unwrap();

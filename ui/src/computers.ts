@@ -76,6 +76,10 @@ export function missingText({ agents, missing }: AboutComputer): string | null {
   return parts.length === 0 ? null : `Missing there: ${parts.join("; ")}.`;
 }
 
+export function publicHostText(host: string): string {
+  return `The address ${host} looks public. Do not open SSH to the internet for crewdeck; use a private network, such as Tailscale, instead.`;
+}
+
 const suggestionsShown = 8;
 
 export function matchingNames(names: string[], typed: string): string[] {
