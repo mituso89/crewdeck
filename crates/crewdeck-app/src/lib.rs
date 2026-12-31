@@ -1,6 +1,7 @@
 mod agent_checks;
 mod attachments;
 mod code_hosts;
+mod computers;
 mod directions;
 mod hooks;
 mod merge_change;
@@ -23,9 +24,9 @@ use crewdeck_acp::{
     OldNode, SignInState, devin_auth_status, find_old_node, resolve_launch,
 };
 use crewdeck_core::{
-    AgentProfiles, AwakeKeeper, CodeHosts, DataDirLock, Forge, HookDriver, Hooks,
-    KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys, SystemAwake, TaskMover,
-    command_error, inside_wsl, open_forge, read, system_secret_store, watch_work,
+    AgentProfiles, AwakeKeeper, CodeHosts, Computers, DataDirLock, Forge, HookDriver, Hooks,
+    KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, SecretStore, ServiceKeys, SshSetup, SystemAwake,
+    TaskMover, command_error, inside_wsl, open_forge, read, system_secret_store, watch_work,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -46,6 +47,9 @@ use tokio::sync::watch;
 pub use agent_checks::AgentChecks;
 pub use attachments::{attachment_content, checked_picture, picture_support, read_dropped};
 pub use code_hosts::{code_hosts, remove_code_host, save_code_host};
+pub use computers::{
+    add_computer, check_computer, computer_suggestions, computers, remove_computer,
+};
 pub use directions::{add_direction, delete_direction, directions, update_direction};
 pub use hooks::{add_hook, delete_hook, hooks, set_hook_enabled};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
@@ -71,6 +75,7 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub service_keys: Arc<ServiceKeys>,
     pub code_hosts: Arc<CodeHosts>,
+    pub computers: Arc<Computers>,
     pub hooks: Arc<Hooks>,
     pub agent_profiles: HashMap<AgentKind, AgentProfile>,
     pub data_dir: PathBuf,
@@ -131,6 +136,10 @@ impl AppState {
         Ok(Self {
             mover: TaskMover::new(Arc::clone(&store), data_dir),
             data_dir: data_dir.to_path_buf(),
+            computers: Arc::new(Computers::new(
+                Arc::clone(&store),
+                SshSetup::of_this_computer(data_dir),
+            )),
             code_hosts: Arc::new(CodeHosts::new(
                 Arc::clone(&store),
                 Arc::clone(&service_keys),
@@ -1233,6 +1242,19 @@ fn install_ready_state(
     let notices = Arc::clone(&app.state::<AppState>().notices);
     forward_store_changes(app.clone(), Arc::clone(&store));
     forward_notification_changes(app.clone(), notices.subscribe());
+    let computers = Arc::clone(&app.state::<AppState>().computers);
+    tauri::async_runtime::spawn(computers::forward_changes(
+        app.clone(),
+        computers.subscribe(),
+    ));
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = computers.start().await {
+            eprintln!(
+                "crewdeck: the other computers could not be read: {}",
+                error.message
+            );
+        }
+    });
     match AwakeKeeper::start(SystemAwake) {
         Ok(keeper) => {
             tauri::async_runtime::spawn(watch_work(Arc::clone(&store), keeper.clone()));
@@ -1374,6 +1396,7 @@ fn end_work(app: &AppHandle) {
 async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
     if let Some(state) = app.try_state::<AppState>() {
         state.checks.stop().await;
+        state.computers.stop().await;
     }
     if let Some(startups) = app.try_state::<StartupTaskSlot>()
         && let Some(startup) = startups.0.lock().await.take()
@@ -1527,6 +1550,11 @@ pub fn run() -> Result<(), StartupError> {
             code_hosts::code_hosts_command,
             code_hosts::save_code_host_command,
             code_hosts::remove_code_host_command,
+            computers::computers_command,
+            computers::computer_suggestions_command,
+            computers::add_computer_command,
+            computers::check_computer_command,
+            computers::remove_computer_command,
             hooks::hooks_command,
             hooks::add_hook_command,
             hooks::set_hook_enabled_command,

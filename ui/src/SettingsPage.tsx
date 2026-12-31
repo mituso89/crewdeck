@@ -4,6 +4,7 @@ import type { AgentKind, AgentStatusView, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAgentRow } from "./SettingsAgents";
 import { AddCodeHostRow, CodeHostRow, CodeHostsSection } from "./SettingsCodeHosts";
+import { AddComputerRow, ComputerRow, ComputersSection } from "./SettingsComputers";
 import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDirections";
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
@@ -13,6 +14,7 @@ import { AddHookRow, HookRow, HooksSection } from "./SettingsHooks";
 import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
 import { SharedCardRow } from "./SettingsSharedCards";
 import { addCodeHostRowId, codeHostKindList, codeHostRowSpecs } from "./codeHosts";
+import { computerRowSpecs } from "./computers";
 import { checkAgents, errorText } from "./ipc";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
@@ -33,6 +35,7 @@ import {
 } from "./settingsState";
 import { hookRowSpecs } from "./hooksState";
 import { useCodeHosts } from "./useCodeHosts";
+import { useComputers } from "./useComputers";
 import { useDirections } from "./useDirections";
 import { useHooks } from "./useHooks";
 import { useServiceKeys } from "./useServiceKeys";
@@ -50,6 +53,8 @@ function sectionTitle(name: SettingsSection): string {
       return "Directions";
     case "agents":
       return "Agents";
+    case "computers":
+      return "Computers";
     case "codeHosts":
       return "Code hosts";
     case "hooks":
@@ -74,6 +79,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
   const { clicked } = useShortcuts();
 
   const directions = useDirections();
+  const computers = useComputers();
   const codeHosts = useCodeHosts();
   const hooks = useHooks();
   const serviceKeys = useServiceKeys();
@@ -177,11 +183,12 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
         assistantAgent: view?.assistantAgent ?? null,
       }),
       ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
+      ...computerRowSpecs(computers.list ?? []),
       ...codeHostRowSpecs(codeHosts.list ?? []),
       ...hookRowSpecs(hooks.list ?? [], view?.projects ?? []),
       ...serviceKeyRowSpecs(serviceKeys.list ?? []),
     ],
-    [view, statuses, checking, directions.list, codeHosts.list, hooks.list, serviceKeys.list],
+    [view, statuses, checking, directions.list, computers.list, codeHosts.list, hooks.list, serviceKeys.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -310,6 +317,13 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
       return direction ? (
         <DirectionRow key={id} direction={direction} projects={view.projects} actions={directions} />
       ) : null;
+    }
+    if (id === "add-computer") {
+      return <AddComputerRow key={id} actions={computers} />;
+    }
+    if (id.startsWith("computer-")) {
+      const computer = computers.list?.find((candidate) => `computer-${candidate.id}` === id);
+      return computer ? <ComputerRow key={id} computer={computer} actions={computers} /> : null;
     }
     const newHostKind = codeHostKindList.find((kind) => addCodeHostRowId(kind) === id);
     if (newHostKind) {
@@ -462,6 +476,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
+              {section === "computers" && <ComputersSection actions={computers} />}
               {section === "codeHosts" && <CodeHostsSection actions={codeHosts} />}
               {section === "hooks" && <HooksSection projects={view.projects} actions={hooks} />}
               {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}

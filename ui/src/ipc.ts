@@ -2,11 +2,13 @@ import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type {
+  AddComputer,
   AddDirection,
   AddHook,
   AddProject,
   AddProjectCheck,
   AddServiceKey,
+  AddedComputer,
   AddedHook,
   AgentKind,
   AgentStatusView,
@@ -17,6 +19,7 @@ import type {
   CardSharing,
   ClipboardPicture,
   CodeHostView,
+  ComputerView,
   DroppedFiles,
   FileDrag,
   Conversation,
@@ -275,6 +278,30 @@ export function setHookEnabled(input: SetHookEnabled): Promise<Hook[]> {
 
 export function deleteHook(hookId: string): Promise<Hook[]> {
   return invoke<Hook[]>("delete_hook", { hookId });
+}
+
+export function computers(): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("computers");
+}
+
+export function computerSuggestions(): Promise<string[]> {
+  return invoke<string[]>("computer_suggestions");
+}
+
+export function addComputer(input: AddComputer): Promise<AddedComputer> {
+  return invoke<AddedComputer>("add_computer", { input });
+}
+
+export function checkComputer(computerId: string): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("check_computer", { computerId });
+}
+
+export function removeComputer(computerId: string): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("remove_computer", { computerId });
+}
+
+export function onComputersChanged(handler: () => void): Promise<() => void> {
+  return listen("computers-changed", () => handler());
 }
 
 export function serviceKeys(): Promise<ServiceKey[]> {

@@ -2,7 +2,7 @@ import type { AgentKind, AgentModelOption, AgentStatus, AgentStatusView, CareLev
 
 import { dateTime } from "./record";
 
-export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "codeHosts" | "hooks" | "serviceKeys";
+export type SettingsSection = "general" | "keyboard" | "projects" | "directions" | "agents" | "computers" | "codeHosts" | "hooks" | "serviceKeys";
 
 export interface SettingRowSpec {
   id: string;
@@ -23,6 +23,7 @@ export const settingsSections: SettingsSection[] = [
   "projects",
   "directions",
   "agents",
+  "computers",
   "codeHosts",
   "hooks",
   "serviceKeys",
