@@ -104,6 +104,51 @@ jobs:
           path: update/*
           if-no-files-found: error
 
+  cli:
+    name: cli (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux_x64
+            os: ubuntu-22.04
+          - name: linux_arm64
+            os: ubuntu-22.04-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the headless CLI
+        run: cargo build --locked --release -p crewdeck-cli
+      - name: Pack the headless CLI
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          folder="crewdeck-cli_${version}_${{ matrix.name }}"
+          mkdir -p dist "$folder"
+          strip -o "$folder/crewdeck-cli" target/release/crewdeck-cli
+          cp LICENSE "$folder/"
+          tar --owner=0 --group=0 -czf "dist/$folder.tar.gz" "$folder"
+          ls -la dist
+      - name: Check the packed CLI
+        run: |
+          mkdir check
+          tar -xzf dist/*.tar.gz -C check --strip-components=1
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test "$(check/crewdeck-cli --version)" = "crewdeck-cli $version"
+          ldd check/crewdeck-cli
+          if ldd check/crewdeck-cli | grep -vE 'linux-vdso|ld-linux|lib(c|m|gcc_s)\.so'; then
+            echo "::error::The headless CLI needs more than the basic system libraries"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crewdeck-cli-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
   sign:
     name: sign
     needs: bundle
@@ -147,7 +192,7 @@ jobs:
 
   release:
     name: release
-    needs: [bundle, sign]
+    needs: [bundle, cli, sign]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     timeout-minutes: 15
@@ -178,7 +223,7 @@ jobs:
             echo "::error::Release notes $notes are missing"
             exit 1
           fi
-          expected="crewdeck_${version}_amd64.AppImage crewdeck_${version}_amd64.deb crewdeck_${version}_universal.dmg crewdeck_${version}_universal.app.tar.gz crewdeck_${version}_x64-setup.exe latest.json"
+          expected="crewdeck_${version}_amd64.AppImage crewdeck_${version}_amd64.deb crewdeck_${version}_universal.dmg crewdeck_${version}_universal.app.tar.gz crewdeck_${version}_x64-setup.exe crewdeck-cli_${version}_linux_x64.tar.gz crewdeck-cli_${version}_linux_arm64.tar.gz latest.json"
           for file in $expected; do
             if [ ! -s "release/$file" ]; then
               echo "::error::Installer release/$file is missing"
