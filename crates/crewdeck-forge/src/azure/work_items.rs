@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use reqwest::Method;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{API_FOLDER, List, VERSION, api};
@@ -15,11 +15,12 @@ const PATCH: &str = "application/json-patch+json";
 const SHOWN_COMMENTS: &str = "20";
 const SEARCHED_COMMENTS: &str = "200";
 const SEARCHED_ITEMS: &str = "20";
+const DESCRIPTION: &str = "System.Description";
+const REPRO_STEPS: &str = "Microsoft.VSTS.TCM.ReproSteps";
 const ITERATION_DEPTH: &str = "10";
 
 pub(crate) struct WorkItems {
     api: WebApi,
-    page: String,
     project: String,
 }
 
@@ -51,11 +52,42 @@ pub(crate) struct Iteration {
     pub(crate) finish: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum TextField {
+    Description,
+    ReproSteps,
+}
+
+impl TextField {
+    fn reference(self) -> &'static str {
+        match self {
+            Self::Description => DESCRIPTION,
+            Self::ReproSteps => REPRO_STEPS,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Description => "Description",
+            Self::ReproSteps => "Repro Steps",
+        }
+    }
+}
+
 pub(crate) struct NewWorkItem<'a> {
     pub(crate) kind: &'a str,
     pub(crate) title: &'a str,
-    pub(crate) description: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) text_field: TextField,
     pub(crate) iteration: &'a str,
+}
+
+pub(crate) fn work_item_page(organization: &str, project: &str, id: u64) -> String {
+    format!(
+        "https://{organization}/{}/_workitems/edit/{id}",
+        encoded(project)
+    )
 }
 
 impl WorkItems {
@@ -64,13 +96,8 @@ impl WorkItems {
         let name = encoded(project);
         Ok(Self {
             api: api(address, &format!("{name}/{API_FOLDER}/wit"), token, timeout)?,
-            page: format!("https://{address}/{name}/_workitems/edit"),
             project: project.to_owned(),
         })
-    }
-
-    pub(crate) fn url(&self, id: u64) -> String {
-        format!("{}/{id}", self.page)
     }
 
     async fn get<T: DeserializeOwned>(
@@ -108,11 +135,11 @@ impl WorkItems {
             state: item.text("System.State").to_owned(),
             iteration: item.text("System.IterationPath").to_owned(),
             tags: item.text("System.Tags").to_owned(),
-            description: item.text("System.Description").to_owned(),
+            description: item.text(DESCRIPTION).to_owned(),
             acceptance_criteria: item
                 .text("Microsoft.VSTS.Common.AcceptanceCriteria")
                 .to_owned(),
-            steps_to_reproduce: item.text("Microsoft.VSTS.TCM.ReproSteps").to_owned(),
+            steps_to_reproduce: item.text(REPRO_STEPS).to_owned(),
         })
     }
 
@@ -171,6 +198,21 @@ impl WorkItems {
         Ok(names(kinds))
     }
 
+    pub(crate) async fn text_field(&self, kind: &str) -> Result<TextField> {
+        let fields: List<RawField> = self
+            .get(&format!("workitemtypes/{}/fields", encoded(kind)), &[])
+            .await?;
+        let has_steps = fields
+            .value
+            .iter()
+            .any(|field| field.reference_name.eq_ignore_ascii_case(REPRO_STEPS));
+        Ok(if has_steps {
+            TextField::ReproSteps
+        } else {
+            TextField::Description
+        })
+    }
+
     pub(crate) async fn change_state(
         &self,
         id: u64,
@@ -216,14 +258,20 @@ impl WorkItems {
         let field = |name: &str, value: &str| json!({ "op": "add", "path": format!("/fields/{name}"), "value": value });
         let changes = json!([
             field("System.Title", new.title),
-            field("System.Description", new.description),
+            field(new.text_field.reference(), new.text),
             field("System.IterationPath", new.iteration),
         ]);
         let path = format!("workitems/${}", encoded(new.kind));
         Ok(self.patch(Method::POST, &path, &changes).await?.id)
     }
 
-    pub(crate) async fn find_created(&self, title: &str, mark: &str) -> Result<Option<u64>> {
+    pub(crate) async fn find_created(
+        &self,
+        title: &str,
+        text_field: TextField,
+        mark: &str,
+    ) -> Result<Option<u64>> {
+        let text_field = text_field.reference();
         let query = format!(
             "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.Title] = '{}' ORDER BY [System.Id] DESC",
             title.replace('\'', "''")
@@ -239,12 +287,9 @@ impl WorkItems {
             .await?;
         for RawId { id } in found.work_items {
             let item: RawItem = self
-                .get(
-                    &format!("workitems/{id}"),
-                    &[("fields", "System.Description")],
-                )
+                .get(&format!("workitems/{id}"), &[("fields", text_field)])
                 .await?;
-            if item.text("System.Description").contains(mark) {
+            if item.text(text_field).contains(mark) {
                 return Ok(Some(id));
             }
         }
@@ -277,6 +322,12 @@ impl RawItem {
 #[derive(Debug, Deserialize)]
 struct RawNamed {
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawField {
+    reference_name: String,
 }
 
 #[derive(Debug, Deserialize)]

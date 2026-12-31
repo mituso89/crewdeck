@@ -12,6 +12,7 @@ use crate::queries::{self, CardOrigin};
 use crate::tickets::{self, TaskTicket, TicketPlace, TicketWrite};
 use crate::{AssistantAction, Error, Result};
 
+const WRITE_IN_ACTION: &str = "write";
 const NOT_BY_ITSELF: &str = "a comment goes by itself only to the task's own ticket, while the project sends comments by itself";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +98,42 @@ fn may_go_by_itself(tx: &Transaction<'_>, write: &TicketWrite) -> Result<bool> {
     Ok(is_on
         && write.kind == TicketWriteKind::Comment
         && own.is_some_and(|own| own.place == write.place && Some(own.ticket) == write.ticket))
+}
+
+fn was_saved_for(
+    tx: &Transaction<'_>,
+    message_id: InboxMessageId,
+    id: TicketWriteId,
+) -> Result<bool> {
+    let id = id.to_string();
+    let actions = queries::assistant_actions(tx, message_id)?;
+    Ok(actions.iter().any(|saved| {
+        let write = saved.action.get(WRITE_IN_ACTION);
+        write.and_then(serde_json::Value::as_str) == Some(id.as_str())
+    }))
+}
+
+fn earlier_comment(
+    tx: &Transaction<'_>,
+    new: &NewTicketWrite,
+    message_id: Option<InboxMessageId>,
+) -> Result<Option<TicketWrite>> {
+    for write in tickets::same_writes(tx, new.task_id, new.kind, &new.content)? {
+        if write.ticket != new.ticket || write.place != new.place {
+            continue;
+        }
+        let is_unsettled =
+            write.result.is_none() && (write.tried_at_ms.is_some() || write.card_id.is_none());
+        if is_unsettled
+            || message_id
+                .map(|message_id| was_saved_for(tx, message_id, write.id))
+                .transpose()?
+                .unwrap_or_default()
+        {
+            return Ok(Some(write));
+        }
+    }
+    Ok(None)
 }
 
 fn is_open(card: &Card) -> bool {
@@ -278,29 +315,28 @@ impl Writer {
     pub async fn save_own_ticket_comment(
         &self,
         new: NewTicketWrite,
-        action: Option<AssistantAction>,
+        mut action: Option<AssistantAction>,
     ) -> Result<TicketWrite> {
         self.write(move |tx, now| {
             moving::refuse_while_moving(tx, new.task_id)?;
-            let earlier = tickets::same_writes(tx, new.task_id, new.kind, &new.content)?
-                .into_iter()
-                .find(|write| {
-                    write.ticket == new.ticket
-                        && write.place == new.place
-                        && match write.result {
-                            None => write.card_id.is_none(),
-                            Some(result) => result == TicketWriteResult::Sent,
-                        }
-                });
-            if let Some(earlier) = earlier {
-                return Ok(earlier);
+            let message_id = action.as_ref().map(|action| action.message_id);
+            let write = match earlier_comment(tx, &new, message_id)? {
+                Some(earlier) => earlier,
+                None => {
+                    let write = insert(tx, &new, None, now)?;
+                    if !may_go_by_itself(tx, &write)? {
+                        return Err(Error::Invalid(NOT_BY_ITSELF.to_owned()));
+                    }
+                    write
+                }
+            };
+            if let Some(fields) = action
+                .as_mut()
+                .and_then(|action| action.action.as_object_mut())
+            {
+                fields.insert(WRITE_IN_ACTION.to_owned(), write.id.to_string().into());
             }
-            let task_id = new.task_id;
-            let write = insert(tx, &new, None, now)?;
-            if !may_go_by_itself(tx, &write)? {
-                return Err(Error::Invalid(NOT_BY_ITSELF.to_owned()));
-            }
-            insert_assistant_action_in_tx(tx, action.as_ref(), task_id, now)?;
+            insert_assistant_action_in_tx(tx, action.as_ref(), new.task_id, now)?;
             Ok(write)
         })
         .await

@@ -42,6 +42,10 @@ pub struct Board {
     pub on_write: OnWrite,
     pub accepts_token: bool,
     pub answers_reads: bool,
+    pub hangs: bool,
+    pub hanging: usize,
+    pub types_with_repro_steps: Vec<&'static str>,
+    pub reads: usize,
     pub writes: Vec<String>,
 }
 
@@ -81,6 +85,10 @@ impl FakeTickets {
             on_write: OnWrite::Accept,
             accepts_token: true,
             answers_reads: true,
+            hangs: false,
+            hanging: 0,
+            types_with_repro_steps: vec!["Bug"],
+            reads: 0,
             writes: Vec::new(),
         }));
         let app = Router::new()
@@ -144,10 +152,17 @@ impl KeySource for OneKey {
 }
 
 impl Board {
-    fn shown(&self, id: u64) -> Response {
+    fn shown(&self, id: u64, only: Option<&str>) -> Response {
         match self.items.get(&id) {
             Some(item) => {
-                let shown = json!({ "id": id, "rev": item.revision, "fields": item.fields });
+                let mut fields = item.fields.clone();
+                if let Some(only) = only {
+                    fields
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|name, _| name == only);
+                }
+                let shown = json!({ "id": id, "rev": item.revision, "fields": fields });
                 axum::Json(shown).into_response()
             }
             None => StatusCode::NOT_FOUND.into_response(),
@@ -169,7 +184,7 @@ impl Board {
             }
         }
         item.revision += 1;
-        self.shown(id)
+        self.shown(id, None)
     }
 
     fn create(&mut self, kind: &str, changes: &Value) -> Response {
@@ -236,6 +251,14 @@ fn names(names: &[&str]) -> Response {
     axum::Json(json!({ "count": values.len(), "value": values })).into_response()
 }
 
+fn fields(names: &[&str]) -> Response {
+    let values = names
+        .iter()
+        .map(|name| json!({ "referenceName": name }))
+        .collect::<Vec<_>>();
+    axum::Json(json!({ "count": values.len(), "value": values })).into_response()
+}
+
 fn iterations() -> Response {
     let sprint = |name: &str, start: &str, finish: &str| {
         json!({
@@ -266,6 +289,14 @@ async fn answer(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let hangs = {
+        let mut board = board.lock().unwrap();
+        board.hanging += usize::from(board.hangs);
+        board.hangs
+    };
+    if hangs {
+        std::future::pending::<()>().await;
+    }
     let mut board = board.lock().unwrap();
     let query = uri.query().unwrap_or_default();
     assert!(query.contains("api-version=7.1"), "{uri}");
@@ -287,6 +318,7 @@ async fn answer(
         assert_eq!(patch, path.starts_with("workitems/"), "{uri}");
         return board.write(&method, path, &sent());
     }
+    board.reads += 1;
     if !board.answers_reads {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -314,6 +346,16 @@ async fn answer(
             axum::Json(json!({ "workItems": found })).into_response()
         }
         path => {
+            if let Some(kind) = path
+                .strip_prefix("workitemtypes/")
+                .and_then(|rest| rest.strip_suffix("/fields"))
+            {
+                let mut names = vec!["System.Title", "System.Description"];
+                if board.types_with_repro_steps.contains(&kind) {
+                    names.push("Microsoft.VSTS.TCM.ReproSteps");
+                }
+                return fields(&names);
+            }
             if let Some(id) = path
                 .strip_prefix("workItems/")
                 .and_then(|rest| rest.strip_suffix("/comments"))
@@ -324,7 +366,10 @@ async fn answer(
                 .strip_prefix("workitems/")
                 .and_then(|id| id.parse().ok())
                 .unwrap_or_else(|| panic!("unexpected call {method} {uri}"));
-            board.shown(id)
+            let only = query
+                .split('&')
+                .find_map(|part| part.strip_prefix("fields="));
+            board.shown(id, only)
         }
     }
 }

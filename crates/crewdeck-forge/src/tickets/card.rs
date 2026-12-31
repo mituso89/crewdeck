@@ -1,9 +1,13 @@
+use std::cmp::Reverse;
+
 use crewdeck_store::{NewTicketWrite, TicketCard, TicketPlace};
 use crewdeck_types::{
     CardShape, DecisionOption, ITERATION_OPTION_PREFIX, KEEP_FROM_TICKET_OPTION,
     SEND_TO_TICKET_OPTION,
 };
 use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use super::text::signed;
 use super::{NewTicket, StateChange, refused};
@@ -95,11 +99,12 @@ pub(super) fn create(
             ticket.kind, new.place.azure_project
         ),
         body_html: format!(
-            "<p>New <strong>{}</strong> in {} ({}).</p><p>Title:</p>{}<p>Description:</p>{}{}",
+            "<p>New <strong>{}</strong> in {} ({}).</p><p>Title:</p>{}<p>This text goes into its field {}:</p>{}{}",
             escape_html(&ticket.kind),
             escape_html(&new.place.azure_project),
             escape_html(&new.place.organization),
             exact_text(&ticket.title),
+            ticket.text_field.label(),
             exact_text(&signed(&ticket.description, new.id)),
             choice.explained(),
         ),
@@ -117,25 +122,31 @@ fn day(time: Option<&str>) -> Option<&str> {
     time.and_then(|time| time.get(..DAY_CHARS))
 }
 
+pub(super) fn day_in(now_ms: i64, time_zone: &TimeZone) -> Result<Date> {
+    Timestamp::from_millisecond(now_ms)
+        .map(|now| time_zone.to_datetime(now).date())
+        .map_err(|error| refused(format!("the time of this computer is wrong: {error}")))
+}
+
 impl IterationChoice {
-    pub(super) fn new(all: Vec<Iteration>, named: Option<&str>, now_ms: i64) -> Result<Self> {
-        let now = Timestamp::from_millisecond(now_ms)
-            .map_err(|error| refused(format!("the time of this computer is wrong: {error}")))?
-            .to_string();
-        let today = day(Some(&now)).unwrap_or_default();
+    pub(super) fn new(all: Vec<Iteration>, named: Option<&str>, today: Date) -> Result<Self> {
+        let today = today.to_string();
+        let today = today.as_str();
         let mut all = all.into_iter();
         let root = all
             .next()
             .ok_or_else(|| refused("Azure DevOps shows no iteration for this project"))?;
         let mut rest = all.collect::<Vec<_>>();
         rest.sort_by_cached_key(|iteration| {
-            let start = day(iteration.start.as_deref()).unwrap_or_default();
-            let rank = if start.is_empty() {
-                2
-            } else {
-                u8::from(start > today)
+            let start = day(iteration.start.as_deref()).map(str::to_owned);
+            let finish = day(iteration.finish.as_deref()).map(str::to_owned);
+            let has_started = start.as_deref().is_some_and(|start| start <= today);
+            let rank = match &start {
+                None => 2,
+                Some(_) => u8::from(!has_started),
             };
-            (rank, start.to_owned())
+            let newest_first = Reverse(start.clone().filter(|_| has_started));
+            (rank, newest_first, start, finish.is_none(), finish)
         });
         let named = named.map(str::trim).filter(|named| !named.is_empty());
         let named = named
@@ -241,7 +252,7 @@ fn label(iteration: &Iteration) -> String {
 mod tests {
     use super::*;
 
-    const NEW_YEARS_EVE_2026: i64 = 1_798_700_000_000;
+    const NEW_YEARS_EVE_2026: Date = jiff::civil::date(2026, 12, 31);
 
     fn iteration(path: &str, dates: Option<(&str, &str)>) -> Iteration {
         let time = |day: &str| format!("{day}T00:00:00Z");
@@ -297,6 +308,59 @@ mod tests {
         assert_eq!(choice.left_out, 3);
         assert_eq!(choice.paths().first().unwrap(), "Shop\\Now");
         assert_eq!(choice.paths().last().unwrap(), "Shop");
+    }
+
+    #[test]
+    fn a_running_sprint_is_listed_before_the_longer_iterations_around_it() {
+        let choice = IterationChoice::new(
+            vec![
+                iteration("Shop", None),
+                iteration("Shop\\Year", Some(("2026-01-01", "2026-12-31"))),
+                iteration("Shop\\Half", Some(("2026-07-01", "2026-12-31"))),
+                iteration("Shop\\Quarter", Some(("2026-10-01", "2026-12-31"))),
+                iteration("Shop\\Month", Some(("2026-12-01", "2026-12-31"))),
+                iteration("Shop\\Month\\Sprint", Some(("2026-12-21", "2026-12-31"))),
+            ],
+            None,
+            NEW_YEARS_EVE_2026,
+        );
+        assert_eq!(
+            choice.unwrap().paths(),
+            [
+                "Shop\\Month\\Sprint",
+                "Shop\\Month",
+                "Shop\\Quarter",
+                "Shop\\Half",
+                "Shop"
+            ]
+        );
+        let same_start = IterationChoice::new(
+            vec![
+                iteration("Shop", None),
+                iteration("Shop\\Year", Some(("2027-01-01", "2027-12-31"))),
+                iteration("Shop\\Sprint", Some(("2027-01-01", "2027-01-14"))),
+            ],
+            None,
+            jiff::civil::date(2027, 1, 1),
+        );
+        assert_eq!(same_start.unwrap().paths()[0], "Shop\\Sprint");
+    }
+
+    #[test]
+    fn the_last_day_of_a_sprint_ends_with_the_local_day() {
+        let evening_in_the_west = "2027-01-01T04:00:00Z".parse::<Timestamp>().unwrap();
+        let day = |hours| {
+            let zone = TimeZone::fixed(jiff::tz::offset(hours));
+            day_in(evening_in_the_west.as_millisecond(), &zone).unwrap()
+        };
+        assert_eq!(day(0), jiff::civil::date(2027, 1, 1));
+        assert_eq!(day(-8), NEW_YEARS_EVE_2026);
+        let listed = |today| {
+            let choice = IterationChoice::new(all(), None, today).unwrap();
+            choice.paths().contains(&"Shop\\Now".to_owned())
+        };
+        assert!(listed(day(-8)));
+        assert!(!listed(day(0)));
     }
 
     #[test]

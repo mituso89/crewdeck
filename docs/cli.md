@@ -225,6 +225,7 @@ Add the organization with `code-host add` first.
 With `--comments`, a comment on a task's own ticket goes without a card; without it, every comment asks.
 `set` replaces the whole setting, so leave out `--comments` to turn that off again.
 `set` and `remove` need the running core, and `set` asks Azure DevOps once whether the saved token can read the project's work items.
+It does not ask when the project stays the same and `--comments` is left out, so you can always turn that off.
 
 ### `reviewer-model <MODEL|auto>`
 

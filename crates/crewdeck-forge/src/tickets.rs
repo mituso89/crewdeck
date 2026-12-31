@@ -13,17 +13,19 @@ use crewdeck_types::{
     ProjectId, TaskId, TicketSettings, TicketWriteId, TicketWriteKind, TicketWriteResult,
     crash_point,
 };
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use url::Url;
 
 use crate::azure::project_name;
-use crate::azure::work_items::{NewWorkItem, WorkItem, WorkItems};
+use crate::azure::work_items::{NewWorkItem, TextField, WorkItem, WorkItems, work_item_page};
 use crate::connection::{Connections, code_host_address};
 use crate::web::{ANSWER_TIMEOUT, Failure};
 use crate::{Error, READ_ATTEMPTS, READ_DELAY, Result};
 
+const SHOWN_AFTER: Duration = Duration::from_mins(2);
 const NOT_CONFIRMED: &str = "Azure DevOps did not confirm it, and crewdeck did not find it there afterwards; crewdeck does not send it a second time by itself";
 const TICKET_MOVED_ON: &str =
     "the ticket changed after the card was shown, so its state was not changed";
@@ -43,6 +45,19 @@ pub enum TicketOutcome {
     Asked(Card),
     Ended(TicketWrite),
     Unclear(TicketWrite),
+    Repeated(TicketWrite),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentStep<'a> {
+    Saved(TicketWriteId),
+    Asked(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Once,
+    SeveralTimes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +80,7 @@ struct NewTicket {
     kind: String,
     title: String,
     description: String,
+    text_field: TextField,
     iterations: Vec<String>,
     iteration: Option<String>,
 }
@@ -99,6 +115,10 @@ fn place_of(settings: &TicketSettings) -> TicketPlace {
         organization: settings.organization.clone(),
         azure_project: settings.azure_project.clone(),
     }
+}
+
+fn page_of(place: &TicketPlace, ticket: u64) -> String {
+    work_item_page(&place.organization, &place.azure_project, ticket)
 }
 
 fn refused(reason: impl Into<String>) -> Error {
@@ -179,7 +199,7 @@ impl Tickets {
             "notice": TICKET_NOTICE,
             "ticket": {
                 "number": item.id,
-                "address": items.url(item.id),
+                "address": page_of(place, item.id),
                 "type": item.kind,
                 "title": item.title,
                 "state": item.state,
@@ -222,7 +242,7 @@ impl Tickets {
         task_id: TaskId,
         asked: Option<u64>,
         words: &str,
-        action: impl Fn(Option<&str>) -> Option<AssistantAction>,
+        action: impl Fn(CommentStep<'_>) -> Option<AssistantAction>,
     ) -> Result<TicketOutcome> {
         let task = self.task_place(task_id).await?;
         let ticket = task.number(asked)?;
@@ -237,17 +257,26 @@ impl Tickets {
             content,
         };
         if is_own && task.settings.send_comments {
+            let action = action(CommentStep::Saved(new.id));
             let saved = self
                 .store
                 .writer()
-                .save_own_ticket_comment(new, action(None))
+                .save_own_ticket_comment(new, action)
                 .await?;
             crash_point("forge.ticket.after-save");
-            return self.carry_out(saved.id, None).await;
+            let was_tried = saved.tried_at_ms.is_some() || saved.result.is_some();
+            let write = self.carry_out(saved.id, None, Look::SeveralTimes).await?;
+            return Ok(if was_tried {
+                TicketOutcome::Repeated(write)
+            } else if write.result.is_some() {
+                TicketOutcome::Ended(write)
+            } else {
+                TicketOutcome::Unclear(write)
+            });
         }
         let item = self.work_items(&new.place).await?.read(ticket).await?;
         let card = card::comment(&item, &new, is_own);
-        let action = action(Some(&card.title));
+        let action = action(CommentStep::Asked(&card.title));
         self.ask(new, card, action).await
     }
 
@@ -305,12 +334,14 @@ impl Tickets {
                 place.azure_project
             )
         })?;
-        let choice =
-            card::IterationChoice::new(items.iterations().await?, named_iteration, self.now_ms())?;
+        let text_field = items.text_field(&kind).await?;
+        let today = card::day_in(self.now_ms(), &TimeZone::system())?;
+        let choice = card::IterationChoice::new(items.iterations().await?, named_iteration, today)?;
         let ticket = NewTicket {
             kind,
             title,
             description,
+            text_field,
             iterations: choice.paths(),
             iteration: None,
         };
@@ -362,14 +393,8 @@ impl Tickets {
             ) => chosen_ticket(&write, answer)?,
             _ => None,
         };
-        let write = match self.carry_out(write.id, chosen).await? {
-            TicketOutcome::Ended(write) | TicketOutcome::Unclear(write) => write,
-            TicketOutcome::Asked(_) => return Ok(None),
-        };
-        let url = match write.ticket {
-            Some(ticket) => Some(self.work_items(&write.place).await?.url(ticket)),
-            None => None,
-        };
+        let write = self.carry_out(write.id, chosen, Look::SeveralTimes).await?;
+        let url = write.ticket.map(|ticket| page_of(&write.place, ticket));
         Ok(Some(TicketAnswer { write, url }))
     }
 
@@ -385,18 +410,23 @@ impl Tickets {
             }
         };
         for write in open {
-            if let Err(error) = self.carry_out(write.id, None).await {
+            if let Err(error) = self.carry_out(write.id, None, Look::Once).await {
                 tracing::warn!(%error, write = %write.id, "a ticket write could not be settled");
             }
         }
     }
 
-    async fn carry_out(&self, id: TicketWriteId, chosen: Option<String>) -> Result<TicketOutcome> {
+    async fn carry_out(
+        &self,
+        id: TicketWriteId,
+        chosen: Option<String>,
+        look: Look,
+    ) -> Result<TicketWrite> {
         let _sending = self.sending.lock().await;
         let started = self.store.writer().start_ticket_write(id, chosen).await?;
         match started {
-            TicketStart::Ended(write) => Ok(TicketOutcome::Ended(write)),
-            TicketStart::AlreadyTried(write) => self.look_for(write).await,
+            TicketStart::Ended(write) => Ok(write),
+            TicketStart::AlreadyTried(write) => self.look_for(write, look).await,
             TicketStart::Send(write) => {
                 crash_point("forge.ticket.after-intent");
                 self.send(write).await
@@ -404,7 +434,7 @@ impl Tickets {
         }
     }
 
-    async fn send(&self, write: TicketWrite) -> Result<TicketOutcome> {
+    async fn send(&self, write: TicketWrite) -> Result<TicketWrite> {
         let items = match self.work_items(&write.place).await {
             Ok(items) => items,
             Err(error) => {
@@ -436,7 +466,8 @@ impl Tickets {
                     .create(&NewWorkItem {
                         kind: &new.kind,
                         title: &new.title,
-                        description: &text::signed_html(&new.description, write.id),
+                        text: &text::signed_html(&new.description, write.id),
+                        text_field: new.text_field,
                         iteration: &iteration,
                     })
                     .await
@@ -451,14 +482,18 @@ impl Tickets {
             }
             Err(failure) => {
                 tracing::warn!(error = %failure.error, write = %write.id, "a ticket write was not confirmed");
-                self.look_for(write).await
+                self.look_for(write, Look::SeveralTimes).await
             }
         }
     }
 
-    async fn look_for(&self, write: TicketWrite) -> Result<TicketOutcome> {
+    async fn look_for(&self, write: TicketWrite, look: Look) -> Result<TicketWrite> {
+        let attempts = match look {
+            Look::Once => 1,
+            Look::SeveralTimes => READ_ATTEMPTS,
+        };
         let mut unread = None;
-        for attempt in 0..READ_ATTEMPTS {
+        for attempt in 0..attempts {
             if attempt > 0 {
                 tokio::time::sleep(self.read_delay).await;
             }
@@ -470,11 +505,21 @@ impl Tickets {
         }
         if let Some(error) = unread {
             tracing::warn!(%error, write = %write.id, "a ticket could not be read, so it is not known whether a write arrived");
-            return Ok(TicketOutcome::Unclear(write));
+            return Ok(write);
+        }
+        if look == Look::Once && !self.had_time_to_show(&write) {
+            return Ok(write);
         }
         let failed = TicketWriteResult::Failed;
         self.end(&write, None, failed, NOT_CONFIRMED.to_owned())
             .await
+    }
+
+    fn had_time_to_show(&self, write: &TicketWrite) -> bool {
+        let passed = write
+            .tried_at_ms
+            .map(|tried| self.now_ms().saturating_sub(tried));
+        passed.is_some_and(|passed| i128::from(passed) >= SHOWN_AFTER.as_millis().cast_signed())
     }
 
     async fn find(&self, write: &TicketWrite) -> Result<Option<u64>> {
@@ -494,12 +539,12 @@ impl Tickets {
             }
             TicketWriteKind::Create => {
                 let new: NewTicket = read_back(write)?;
-                items.find_created(&new.title, &mark).await
+                items.find_created(&new.title, new.text_field, &mark).await
             }
         }
     }
 
-    async fn was_sent(&self, write: &TicketWrite, ticket: u64) -> Result<TicketOutcome> {
+    async fn was_sent(&self, write: &TicketWrite, ticket: u64) -> Result<TicketWrite> {
         let note = match write.kind {
             TicketWriteKind::Comment => write.content.clone(),
             TicketWriteKind::State => read_back::<StateChange>(write)?.to,
@@ -515,13 +560,13 @@ impl Tickets {
         ticket: Option<u64>,
         result: TicketWriteResult,
         note: String,
-    ) -> Result<TicketOutcome> {
+    ) -> Result<TicketWrite> {
         let ended = self
             .store
             .writer()
             .end_ticket_write(write.id, ticket, result, note)
             .await?;
-        Ok(TicketOutcome::Ended(ended))
+        Ok(ended)
     }
 
     async fn task_place(&self, task_id: TaskId) -> Result<TaskPlace> {

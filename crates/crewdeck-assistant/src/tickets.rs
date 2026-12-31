@@ -1,6 +1,6 @@
-use crewdeck_forge::{Error, TicketAnswer, TicketOutcome, Tickets};
+use crewdeck_forge::{CommentStep, Error, TicketAnswer, TicketOutcome, Tickets};
 use crewdeck_mcp::{AssistantToolError, TicketCall};
-use crewdeck_store::AssistantAction;
+use crewdeck_store::{AssistantAction, TicketWrite};
 use crewdeck_types::{
     CardId, InboxMessageId, ProjectId, TaskId, TicketWriteKind, TicketWriteResult,
 };
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::backend::{ActionKind, TurnAction};
 
 const LOOKS_AGAIN: &str = "It is not known yet whether this reached Azure DevOps. crewdeck looks at the ticket again by itself and writes the result into the task's history. Do not ask for it a second time.";
+const NOT_SENT_AGAIN: &str = "already sent earlier for this message, not sent again";
 const CARD_GUIDANCE: &str = "crewdeck shows the user a card with exactly what would be sent. Nothing is sent before they say yes. A message brings you the answer; do not settle the task before that, because settling ends the open card.";
 
 pub(crate) struct Turn {
@@ -17,7 +18,7 @@ pub(crate) struct Turn {
 }
 
 pub(crate) struct Done {
-    pub(crate) result: Value,
+    pub(crate) result: Result<Value, AssistantToolError>,
     pub(crate) action: Option<TurnAction>,
 }
 
@@ -41,7 +42,7 @@ pub(crate) async fn call(
                 .ok_or_else(|| AssistantToolError::Refused("projectId is required".to_owned()))?;
             let result = tickets.read(project_id, ticket).await;
             return Ok(Done {
-                result: result.map_err(|error| refused(&error))?,
+                result: result.map_err(|error| refused(&error)),
                 action: None,
             });
         }
@@ -52,7 +53,7 @@ pub(crate) async fn call(
                 .await
                 .map_err(|error| refused(&error))?;
             return Ok(Done {
-                result: json!({ "linked": linked }),
+                result: Ok(json!({ "linked": linked })),
                 action: Some(confirmed(task_id, kind)),
             });
         }
@@ -61,8 +62,14 @@ pub(crate) async fn call(
             ticket,
             text,
         } => {
-            let action = |title: Option<&str>| {
-                let kind = title.map_or(ActionKind::CommentedOnTicket, asked_kind);
+            let action = |step: CommentStep<'_>| {
+                let kind = match step {
+                    CommentStep::Saved(write) => ActionKind::CommentedOnTicket {
+                        write,
+                        result: None,
+                    },
+                    CommentStep::Asked(title) => asked_kind(title),
+                };
                 journal(task_id, &kind)
             };
             (
@@ -102,26 +109,45 @@ pub(crate) async fn call(
             (task_id, created)
         }
     };
-    match outcome.map_err(|error| refused(&error))? {
+    let (write, is_repeat) = match outcome.map_err(|error| refused(&error))? {
         TicketOutcome::Asked(card) => {
             let kind = asked_kind(&card.title);
-            Ok(Done {
-                result: json!({ "card": card, "waitingFor": "answer", "next": CARD_GUIDANCE }),
+            return Ok(Done {
+                result: Ok(json!({ "card": card, "waitingFor": "answer", "next": CARD_GUIDANCE })),
                 action: Some(confirmed(task_id, kind)),
-            })
+            });
         }
-        TicketOutcome::Ended(write) if write.result == Some(TicketWriteResult::Sent) => Ok(Done {
-            result: json!({ "sent": true, "ticket": write.ticket }),
-            action: Some(confirmed(task_id, ActionKind::CommentedOnTicket)),
-        }),
-        TicketOutcome::Ended(write) => Err(AssistantToolError::Refused(format!(
-            "the comment is not on the ticket: {}",
-            write.detail.unwrap_or_default()
-        ))),
-        TicketOutcome::Unclear(_) => Ok(Done {
-            result: json!({ "sent": "unknown", "next": LOOKS_AGAIN }),
-            action: Some(confirmed(task_id, ActionKind::CommentedOnTicket)),
-        }),
+        TicketOutcome::Ended(write) | TicketOutcome::Unclear(write) => (write, false),
+        TicketOutcome::Repeated(write) => (write, true),
+    };
+    let kind = ActionKind::CommentedOnTicket {
+        write: write.id,
+        result: write.result,
+    };
+    Ok(Done {
+        result: told(&write, is_repeat),
+        action: Some(confirmed(task_id, kind)),
+    })
+}
+
+fn told(write: &TicketWrite, is_repeat: bool) -> Result<Value, AssistantToolError> {
+    match (write.result, is_repeat) {
+        (Some(TicketWriteResult::Sent), false) => {
+            Ok(json!({ "sent": true, "ticket": write.ticket }))
+        }
+        (Some(TicketWriteResult::Sent), true) => {
+            Ok(json!({ "sent": false, "ticket": write.ticket, "reason": NOT_SENT_AGAIN }))
+        }
+        (None, false) => Ok(json!({ "sent": "unknown", "next": LOOKS_AGAIN })),
+        (None, true) => {
+            Ok(json!({ "sent": "unknown", "reason": NOT_SENT_AGAIN, "next": LOOKS_AGAIN }))
+        }
+        (Some(TicketWriteResult::Refused | TicketWriteResult::Failed), _) => {
+            let detail = write.detail.as_deref().unwrap_or_default();
+            Err(AssistantToolError::Refused(format!(
+                "the comment is not on the ticket: {detail}. crewdeck does not send it again for this message; tell the user, who can ask for it again"
+            )))
+        }
     }
 }
 

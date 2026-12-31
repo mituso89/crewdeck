@@ -52,3 +52,40 @@ async fn the_azure_devops_project_is_saved_only_when_its_tickets_can_be_read() {
     remove_ticket_settings(&store, project).await.unwrap();
     assert_eq!(store.reader().unwrap().ticket_settings().unwrap(), []);
 }
+
+#[tokio::test]
+async fn sending_comments_by_itself_is_turned_off_without_azure_devops() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+    let created = store.writer().create_project("shop", "/repos/shop").await;
+    let project = created.unwrap().id;
+    let server = FakeTickets::start().await;
+    let keys = server.connect(&store).await;
+    let address = format!("{}/My%20Shop", server.organization);
+    let set = async |keys: &Keys, address: &str, send_comments: bool| {
+        let input = SetTicketSettings {
+            send_comments,
+            ..input(project, address)
+        };
+        set_ticket_settings(&store, keys.clone(), input).await
+    };
+    let sends = || store.reader().unwrap().ticket_settings().unwrap()[0].send_comments;
+
+    set(&keys, &address, true).await.unwrap();
+    server.board().answers_reads = false;
+    set(&keys, &address, false).await.unwrap();
+    assert!(!sends());
+    set(&keys, &address, true).await.unwrap_err();
+    assert!(!sends());
+
+    server.board().answers_reads = true;
+    set(&keys, &address, true).await.unwrap();
+    let hosts = store.reader().unwrap().code_hosts().unwrap();
+    let deleted = store.writer().delete_code_host(hosts[0].id).await;
+    deleted.unwrap();
+    let other = format!("{}/Other", server.organization);
+    set(&Keys::default(), &other, false).await.unwrap_err();
+    assert!(sends());
+    set(&Keys::default(), &address, false).await.unwrap();
+    assert!(!sends());
+}

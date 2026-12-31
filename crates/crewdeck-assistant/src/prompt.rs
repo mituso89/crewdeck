@@ -4,7 +4,8 @@ use crewdeck_git::{REVIEW_DIFF_INLINE_CAP, ReviewMaterial};
 use crewdeck_store::{BatchState, LANDED_TOGETHER_REASON, MergeBatch, Reader};
 use crewdeck_types::{
     Attachment, Card, CardShape, FinishMode, InboxMessage, InboxMessageBody, MovedHere, Project,
-    RequiredChecks, ReviewRequest, ReviewVerdict, SavedStart, SessionRole, Task, WorkerLocation,
+    RequiredChecks, ReviewRequest, ReviewVerdict, SavedStart, SessionRole, Task, TicketWriteResult,
+    WorkerLocation,
 };
 
 use crate::backend::{ActionKind, ChecksNews, TurnAction};
@@ -688,8 +689,13 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                 .map(|card| card.title.as_str())
                 .unwrap_or("unknown card");
             let mut text = if let Some(news) = &context.ticket_news {
+                let next = if note.as_deref().is_some_and(|note| !note.trim().is_empty()) {
+                    "The user also wrote a note, given below. Do what it asks before you settle the task."
+                } else {
+                    "If the task has nothing else to do, call settle_task."
+                };
                 format!(
-                    "The user answered a card about an Azure DevOps ticket.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nResult: {news}\nTell the user the result in one short sentence, with the number of a new ticket. If the task has nothing else to do, call settle_task.",
+                    "The user answered a card about an Azure DevOps ticket.\n{}\nCard: {title} ({card_id})\nChosen option: {label} ({option_id})\nResult: {news}\nTell the user the result in one short sentence, with the number of a new ticket. {next}",
                     task_context(context)
                 )
             } else if let Some(outcome) = &context.joint_outcome {
@@ -795,6 +801,7 @@ pub(crate) fn render_message(context: &RenderContext) -> String {
                     || context.pull_request_answer.is_some()
                     || context.joint_outcome.is_some()
                     || context.checks_news.is_some()
+                    || context.ticket_news.is_some()
                 {
                     text.push_str("\nAct on any follow-up in the user's note.");
                 }
@@ -970,9 +977,17 @@ fn describe_action(action: &TurnAction, tasks: &[KeyedTask]) -> String {
         ActionKind::LinkedTicket { ticket } => {
             format!("linked task {task} to its own ticket {ticket}")
         }
-        ActionKind::CommentedOnTicket => {
-            format!("sent a comment to the own ticket of task {task}")
-        }
+        ActionKind::CommentedOnTicket { result, .. } => match result {
+            Some(TicketWriteResult::Sent) => {
+                format!("added a comment to the own ticket of task {task}")
+            }
+            Some(TicketWriteResult::Refused | TicketWriteResult::Failed) => format!(
+                "tried to add a comment to the own ticket of task {task}, but it is not on the ticket; read_state shows the reason. Tell the user, who can ask for it again"
+            ),
+            None => format!(
+                "asked crewdeck to add a comment to the own ticket of task {task}; it is not known yet whether it arrived. crewdeck finds that out by itself, and read_state shows the result"
+            ),
+        },
         ActionKind::WaitedForReview { started: true } => {
             format!("started the independent review on task {task}")
         }
@@ -1715,6 +1730,37 @@ mod tests {
         assert!(rendered.contains("Use SQLite (sqlite)"), "{rendered}");
         assert!(rendered.contains("keep it small"), "{rendered}");
         assert!(rendered.contains("CR-7 \"Fix the build\""), "{rendered}");
+    }
+
+    #[test]
+    fn a_note_on_a_ticket_card_is_acted_on_before_the_task_is_settled() {
+        let project = project();
+        let task = task(project.id);
+        let rendered = |note: Option<&str>| {
+            let mut context = context(message(InboxMessageBody::DecisionAnswered {
+                task_id: task.id,
+                card_id: CardId::new(),
+                option_id: "do-not-send".to_owned(),
+                label: "Do not create".to_owned(),
+                note: note.map(str::to_owned),
+            }));
+            context.ticket_news = Some("nothing was created".to_owned());
+            context.task = Some(KeyedTask::new(task.clone(), Some(&project)));
+            render_message(&context)
+        };
+        let with_note = rendered(Some("Sprint 12"));
+        assert!(with_note.contains("Sprint 12"), "{with_note}");
+        assert!(
+            with_note.contains("Do what it asks before you settle the task."),
+            "{with_note}"
+        );
+        assert!(
+            with_note.contains("Act on any follow-up in the user's note."),
+            "{with_note}"
+        );
+        assert!(!with_note.contains("call settle_task"), "{with_note}");
+        let without = rendered(None);
+        assert!(without.contains("call settle_task"), "{without}");
     }
 
     #[test]

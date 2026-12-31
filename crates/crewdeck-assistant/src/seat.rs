@@ -9,10 +9,10 @@ use crewdeck_acp::{
 use crewdeck_crew::{AttachmentReader, CloudReloadAnswer, attachment_parts};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{AssistantBackend, GrantId, McpServer};
-use crewdeck_store::Store;
+use crewdeck_store::{Reader, Store};
 use crewdeck_types::{
-    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, first_target, moved_here,
-    saved_start,
+    InboxMessage, InboxMessageBody, InboxRecipient, TaskEventKind, TicketWriteResult, first_target,
+    moved_here, saved_start,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -130,7 +130,7 @@ where
         let backend = Arc::clone(&backend);
         let every = config.pull_request_poll;
         let stop = shutdown.clone();
-        async move { backend.watch_pull_requests(every, stop).await }
+        async move { backend.watch_code_hosts(every, stop).await }
     };
     let checks = {
         let backend = Arc::clone(&backend);
@@ -449,8 +449,30 @@ fn fallback_reply(kept: Vec<String>, actions: &[TurnAction]) -> Option<String> {
         .into_iter()
         .map(|reply| format!("{reply}."))
         .chain(action_reply(actions))
+        .chain(actions.iter().skip(1).filter_map(lost_comment_reply))
         .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn comment_reply(result: Option<TicketWriteResult>) -> &'static str {
+    match result {
+        Some(TicketWriteResult::Sent) => "Added a comment to the task's ticket.",
+        Some(TicketWriteResult::Refused | TicketWriteResult::Failed) => {
+            "The comment is not on the task's ticket; the history of the task says why."
+        }
+        None => {
+            "It is not known yet whether the comment reached the task's ticket; the history of the task will say so."
+        }
+    }
+}
+
+fn lost_comment_reply(action: &TurnAction) -> Option<String> {
+    match action.kind {
+        ActionKind::CommentedOnTicket { result, .. } if result != Some(TicketWriteResult::Sent) => {
+            Some(comment_reply(result).to_owned())
+        }
+        _ => None,
+    }
 }
 
 fn action_reply(actions: &[TurnAction]) -> Option<String> {
@@ -492,7 +514,7 @@ fn action_reply(actions: &[TurnAction]) -> Option<String> {
             "A required check failed, so the work cannot land yet.".to_owned()
         }
         ActionKind::LinkedTicket { ticket } => format!("Linked the task to ticket {ticket}."),
-        ActionKind::CommentedOnTicket => "Sent a comment to the task's ticket.".to_owned(),
+        ActionKind::CommentedOnTicket { result, .. } => comment_reply(*result).to_owned(),
         ActionKind::WaitedForReview { started: true } => {
             "Started the independent review.".to_owned()
         }
@@ -1175,6 +1197,16 @@ where
     stopped(events, error)
 }
 
+fn with_comment_result(
+    reader: &Reader,
+    mut action: TurnAction,
+) -> crewdeck_store::Result<TurnAction> {
+    if let ActionKind::CommentedOnTicket { write, result } = &mut action.kind {
+        *result = reader.ticket_write(*write)?.and_then(|write| write.result);
+    }
+    Ok(action)
+}
+
 async fn gather_context(
     store: &Arc<Store>,
     message: &InboxMessage,
@@ -1371,13 +1403,15 @@ async fn gather_context(
             let kind: ActionKind = serde_json::from_value(action.action).map_err(|error| {
                 crewdeck_store::Error::Corrupt(format!("assistant action body: {error}"))
             })?;
-            earlier_actions.push(TurnAction {
+            let action = TurnAction {
                 task_id: action.task_id,
                 kind,
                 confirmed: action.confirmed,
-            });
+            };
+            earlier_actions.push(with_comment_result(&reader, action)?);
         }
         for action in attempted {
+            let action = with_comment_result(&reader, action)?;
             if !earlier_actions.contains(&action) {
                 earlier_actions.push(action);
             }
@@ -1430,9 +1464,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use crewdeck_types::TaskId;
+    use crewdeck_types::{TaskId, TicketWriteId, TicketWriteResult};
 
-    use super::{ActionKind, TurnAction, action_reply};
+    use super::{ActionKind, TurnAction, action_reply, fallback_reply};
 
     #[test]
     fn review_wait_fallbacks_do_not_claim_the_task_was_settled() {
@@ -1475,6 +1509,54 @@ mod tests {
                 confirmed: true,
             }];
             assert_eq!(action_reply(&waiting).as_deref(), Some(reply));
+        }
+    }
+
+    #[test]
+    fn a_comment_is_called_added_only_when_it_is_known_to_be_on_the_ticket() {
+        let task_id = TaskId::new();
+        let action = |kind| TurnAction {
+            task_id,
+            kind,
+            confirmed: true,
+        };
+        for (result, reply) in [
+            (
+                Some(TicketWriteResult::Sent),
+                "Added a comment to the task's ticket.",
+            ),
+            (
+                Some(TicketWriteResult::Refused),
+                "The comment is not on the task's ticket; the history of the task says why.",
+            ),
+            (
+                Some(TicketWriteResult::Failed),
+                "The comment is not on the task's ticket; the history of the task says why.",
+            ),
+            (
+                None,
+                "It is not known yet whether the comment reached the task's ticket; the history of the task will say so.",
+            ),
+        ] {
+            let comment = action(ActionKind::CommentedOnTicket {
+                write: TicketWriteId::new(),
+                result,
+            });
+            assert_eq!(
+                fallback_reply(Vec::new(), std::slice::from_ref(&comment)).as_deref(),
+                Some(reply)
+            );
+            let linked = action(ActionKind::LinkedTicket { ticket: 4312 });
+            let both = fallback_reply(Vec::new(), &[linked, comment]).unwrap();
+            assert!(
+                both.starts_with("Linked the task to ticket 4312."),
+                "{both}"
+            );
+            assert_eq!(
+                both.ends_with(reply),
+                result != Some(TicketWriteResult::Sent),
+                "{both}"
+            );
         }
     }
 }

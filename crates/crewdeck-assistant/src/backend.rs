@@ -12,8 +12,8 @@ use crewdeck_mcp::{
 use crewdeck_store::{AssistantAction, MessageContent, Reader, Store};
 use crewdeck_types::{
     AgentSession, AgentSessionId, AttachmentId, CardId, CareLevel, InboxMessageId, Keys, Project,
-    ProjectId, SavedStart, SessionState, Task, TaskEvent, TaskId, TaskState, WorkerLocation,
-    moved_here, saved_start, unsettled_move,
+    ProjectId, SavedStart, SessionState, Task, TaskEvent, TaskId, TaskState, TicketWriteId,
+    TicketWriteResult, WorkerLocation, moved_here, saved_start, unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,22 +63,40 @@ pub(crate) struct TurnAction {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum ActionKind {
-    CreatedTask { title: String },
+    CreatedTask {
+        title: String,
+    },
     SpawnedCrewmate,
-    SteeredCrewmate { text: String },
+    SteeredCrewmate {
+        text: String,
+    },
     InterruptedCrewmate,
     RecoveredCrewmate,
-    PostedCard { title: String },
-    SettledTask { state: TaskState },
+    PostedCard {
+        title: String,
+    },
+    SettledTask {
+        state: TaskState,
+    },
     WaitingOnLocalMerge,
     WaitingOnPullRequest,
     WaitingForTester,
     AskedAboutUntestedWork,
-    WaitedForReview { started: bool },
-    WaitedForChecks { started: bool },
+    WaitedForReview {
+        started: bool,
+    },
+    WaitedForChecks {
+        started: bool,
+    },
     ShowedFailedChecks,
-    LinkedTicket { ticket: u64 },
-    CommentedOnTicket,
+    LinkedTicket {
+        ticket: u64,
+    },
+    CommentedOnTicket {
+        write: TicketWriteId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<TicketWriteResult>,
+    },
 }
 
 pub(crate) enum ChecksNews {
@@ -381,7 +399,7 @@ where
         if let Some(action) = done.action {
             self.record(action);
         }
-        Ok(done.result)
+        done.result
     }
 
     pub(crate) async fn answer_ticket_card(&self, card_id: CardId) -> Option<String> {
@@ -1358,25 +1376,32 @@ where
         Ok(answer)
     }
 
-    pub(crate) async fn watch_pull_requests(
+    pub(crate) async fn watch_code_hosts(
         &self,
         every: std::time::Duration,
         mut stop: tokio::sync::watch::Receiver<Stop>,
     ) {
-        let mut ticks = tokio::time::interval(every);
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                () = stop_requested(&mut stop) => return,
-                _ = ticks.tick() => {}
-            }
-            tokio::select! {
-                () = stop_requested(&mut stop) => return,
-                () = async {
+        let ticks = || {
+            let mut ticks = tokio::time::interval(every);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks
+        };
+        let mut ticket_ticks = ticks();
+        let mut pull_request_ticks = ticks();
+        tokio::select! {
+            () = stop_requested(&mut stop) => {}
+            () = async {
+                loop {
+                    ticket_ticks.tick().await;
                     self.tickets.settle().await;
+                }
+            } => {}
+            () = async {
+                loop {
+                    pull_request_ticks.tick().await;
                     self.look_at_pull_requests().await;
-                } => {}
-            }
+                }
+            } => {}
         }
     }
 

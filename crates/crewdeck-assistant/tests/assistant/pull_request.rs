@@ -7,13 +7,15 @@ use crewdeck_assistant::Assistant;
 use crewdeck_crew::CrewSupervisor;
 use crewdeck_forge::Forge;
 use crewdeck_git::{DiscardUncommitted, Git};
-use crewdeck_store::LocalMergeDetails;
+use crewdeck_store::{LocalMergeDetails, NewTicketWrite, TaskTicket, TicketPlace, TicketStart};
 use crewdeck_types::{
     AgentKind, Card, CardShape, CareLevel, FinishMode, SavedStart, SessionRole, Task,
-    TaskEventKind, TaskId, TaskState, WorkerLocation,
+    TaskEventKind, TaskId, TaskState, TicketSettings, TicketWriteId, TicketWriteKind,
+    WorkerLocation,
 };
 use serde_json::{Value, json};
 
+use crate::azure_tickets::{FakeTickets, PROJECT};
 use crate::finish::{
     answer, answer_with_note, cards, cloud_options, cloud_work_turn, create_spawn_turn,
     crew_commit_turn, events, kept_ref, quick_fixture, ref_exists, run_git, settle_turn, task,
@@ -923,6 +925,68 @@ async fn a_pull_request_merged_on_github_finishes_the_task_by_itself() {
     assert_eq!(started.gh.commands("merge"), 0);
     assert!(note(&started.fixture, started.task.id, "Merged").is_some());
     assert!(open_cards(&started.fixture, started.task.id).is_empty());
+    started.stop().await;
+}
+
+#[tokio::test]
+async fn an_azure_devops_that_never_answers_does_not_hold_up_pull_requests() {
+    let (mut fixture, gh) = pull_request_fixture(&json!([
+        create_spawn_turn(),
+        settle_turn(),
+        immediate_turn(),
+        immediate_turn()
+    ]))
+    .await;
+    let server = FakeTickets::start().await;
+    fixture.keys = server.connect(&fixture.store).await;
+    fixture.pull_request_poll = Duration::from_millis(100);
+    let writer = fixture.store.writer();
+    let place = TicketPlace {
+        organization: server.organization.clone(),
+        azure_project: PROJECT.to_owned(),
+    };
+    let settings = TicketSettings {
+        project_id: fixture.project.id,
+        organization: place.organization.clone(),
+        azure_project: place.azure_project.clone(),
+        send_comments: true,
+    };
+    let saved = writer.set_ticket_settings(settings).await;
+    saved.expect("ticket settings");
+    let started = started(fixture, gh).await;
+
+    let writer = started.fixture.store.writer();
+    let message = started.fixture.post_user("this is ticket 4312").await;
+    let own = TaskTicket {
+        place: place.clone(),
+        ticket: 4312,
+    };
+    let linked = writer
+        .link_ticket(started.task.id, Some(message.id), own, None)
+        .await;
+    linked.expect("link");
+    server.board().hangs = true;
+    let comment = NewTicketWrite {
+        id: TicketWriteId::new(),
+        task_id: started.task.id,
+        place,
+        kind: TicketWriteKind::Comment,
+        ticket: Some(4312),
+        content: "Fixed".to_owned(),
+    };
+    let id = comment.id;
+    let saved = writer.save_own_ticket_comment(comment, None).await;
+    saved.expect("save");
+    let start = writer.start_ticket_write(id, None).await;
+    assert!(matches!(start.expect("start"), TicketStart::Send(_)));
+    wait_until(|| server.board().hanging > 0, "a look at the ticket").await;
+
+    started.gh.set_pr("state", Value::from("MERGED"));
+    started.wait_done().await;
+    let open = started
+        .fixture
+        .read(|reader| reader.unsettled_ticket_writes());
+    assert_eq!(open.len(), 1);
     started.stop().await;
 }
 

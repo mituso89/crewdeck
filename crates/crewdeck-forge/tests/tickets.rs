@@ -11,15 +11,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azure_tickets::{FakeTickets, OnWrite, PROJECT, TICKET_TOKEN};
-use crewdeck_forge::{Result, TicketOutcome, Tickets, azure_project_address};
-use crewdeck_store::{Store, TicketWrite};
+use crewdeck_forge::{CommentStep, Result, TicketOutcome, Tickets, azure_project_address};
+use crewdeck_store::{
+    AssistantAction, NewTicketWrite, Store, TicketPlace, TicketStart, TicketWrite,
+};
 use crewdeck_types::{
-    Card, CardShape, KEEP_FROM_TICKET_OPTION, Keys, ProjectId, SEND_TO_TICKET_OPTION, TaskId,
-    TicketSettings, TicketWriteResult,
+    Card, CardShape, InboxMessageId, KEEP_FROM_TICKET_OPTION, Keys, ManualClock, ProjectId,
+    SEND_TO_TICKET_OPTION, TaskId, TicketSettings, TicketWriteId, TicketWriteKind,
+    TicketWriteResult,
 };
 use tempfile::TempDir;
 
 const OWN: u64 = 4312;
+const DECEMBER_2026: i64 = 1_798_700_000_000;
+const REPRO_STEPS: &str = "Microsoft.VSTS.TCM.ReproSteps";
+const DESCRIPTION: &str = "System.Description";
 const TEXT: &str = "Fixed in https://dev.azure.com/example/Shop/_git/web/pullrequest/2101";
 
 struct Fixture {
@@ -30,12 +36,18 @@ struct Fixture {
     tickets: Tickets,
     project: ProjectId,
     task: TaskId,
+    message: InboxMessageId,
+    clock: ManualClock,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let clock = ManualClock::new(DECEMBER_2026);
+        let store = Arc::new(
+            Store::open_with_clock(dir.path().join("crewdeck.db"), Arc::new(clock.clone()))
+                .unwrap(),
+        );
         let server = FakeTickets::start().await;
         let keys = server.connect(&store).await;
         let writer = store.writer();
@@ -56,6 +68,8 @@ impl Fixture {
             keys,
             project: project.id,
             task: task.id,
+            message: message.id,
+            clock,
         };
         fixture.comments_by_themselves(true).await;
         fixture
@@ -91,6 +105,25 @@ impl Fixture {
             .await
     }
 
+    async fn comment_for(&self, message_id: InboxMessageId, text: &str) -> Result<TicketOutcome> {
+        let action = |step: CommentStep<'_>| {
+            assert!(matches!(step, CommentStep::Saved(_)), "{step:?}");
+            Some(AssistantAction {
+                message_id,
+                task_id: self.task,
+                action: serde_json::json!({ "type": "commentedOnTicket" }),
+                confirmed: true,
+            })
+        };
+        self.tickets.comment(self.task, None, text, action).await
+    }
+
+    async fn later_message(&self) -> InboxMessageId {
+        let writer = self.store.writer();
+        let later = writer.post_user_message(self.project, "say it again").await;
+        later.unwrap().id
+    }
+
     async fn state(&self, state: &str) -> Result<TicketOutcome> {
         self.tickets
             .change_state(self.task, None, state, |_| None)
@@ -98,9 +131,13 @@ impl Fixture {
     }
 
     async fn create(&self, title: &str) -> Card {
+        self.create_of("bug", title).await
+    }
+
+    async fn create_of(&self, kind: &str, title: &str) -> Card {
         let created = self
             .tickets
-            .create(self.task, "bug", title, "Steps", None, |_| None)
+            .create(self.task, kind, title, "Steps", None, |_| None)
             .await;
         asked(created)
     }
@@ -142,6 +179,13 @@ fn ended(outcome: Result<TicketOutcome>) -> TicketWrite {
     match outcome.unwrap() {
         TicketOutcome::Ended(write) => write,
         other => panic!("the write did not end: {other:?}"),
+    }
+}
+
+fn repeated(outcome: Result<TicketOutcome>) -> TicketWrite {
+    match outcome.unwrap() {
+        TicketOutcome::Repeated(write) => write,
+        other => panic!("the comment was not taken as a repeat: {other:?}"),
     }
 }
 
@@ -204,18 +248,61 @@ async fn a_ticket_of_another_project_is_neither_read_nor_linked() {
 }
 
 #[tokio::test]
-async fn a_comment_on_the_own_ticket_goes_by_itself_and_only_once() {
+async fn a_comment_on_the_own_ticket_goes_by_itself_and_once_for_each_message() {
     let fixture = Fixture::linked().await;
-    let write = ended(fixture.comment(None, TEXT).await);
+    let write = ended(fixture.comment_for(fixture.message, TEXT).await);
     assert_eq!(write.result, Some(TicketWriteResult::Sent));
-    let again = ended(fixture.comment(Some(OWN), TEXT).await);
-    assert_eq!(again.id, write.id);
+    let again = repeated(fixture.comment_for(fixture.message, TEXT).await);
+    assert_eq!(again, write);
     let comments = fixture.server.comments(OWN);
     assert_eq!(comments.len(), 1);
     assert!(
         comments[0].contains("Sent by crewdeck, ref "),
         "{comments:?}"
     );
+
+    let later = fixture.later_message().await;
+    let new = ended(fixture.comment_for(later, TEXT).await);
+    assert_ne!(new.id, write.id);
+    assert_eq!(new.result, Some(TicketWriteResult::Sent));
+    assert_eq!(fixture.server.comments(OWN).len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_comment_is_not_sent_again_for_the_same_message() {
+    let fixture = Fixture::linked().await;
+    fixture.server.board().on_write = OnWrite::Refuse;
+    let refused = ended(fixture.comment_for(fixture.message, TEXT).await);
+    assert_eq!(refused.result, Some(TicketWriteResult::Refused));
+    fixture.server.board().on_write = OnWrite::Accept;
+    let again = repeated(fixture.comment_for(fixture.message, TEXT).await);
+    assert_eq!(again, refused);
+    assert_eq!(fixture.server.writes(), 1);
+    let later = fixture.later_message().await;
+    let sent = ended(fixture.comment_for(later, TEXT).await);
+    assert_eq!(sent.result, Some(TicketWriteResult::Sent));
+}
+
+#[tokio::test]
+async fn an_open_comment_is_not_sent_again_for_a_later_message() {
+    let fixture = Fixture::linked().await;
+    {
+        let mut board = fixture.server.board();
+        board.on_write = OnWrite::AcceptThenFail;
+        board.answers_reads = false;
+    }
+    let first = fixture.comment_for(fixture.message, TEXT).await.unwrap();
+    assert!(matches!(first, TicketOutcome::Unclear(_)), "{first:?}");
+    let later = fixture.later_message().await;
+    let open = repeated(fixture.comment_for(later, TEXT).await);
+    assert_eq!(open.result, None);
+    fixture.server.board().answers_reads = true;
+    for _ in 0..2 {
+        let found = repeated(fixture.comment_for(later, TEXT).await);
+        assert_eq!(found.id, open.id);
+        assert_eq!(found.result, Some(TicketWriteResult::Sent));
+    }
+    assert_eq!(fixture.server.writes(), 1);
 }
 
 #[tokio::test]
@@ -381,6 +468,105 @@ async fn a_write_stays_open_while_the_ticket_cannot_be_read_and_is_settled_later
     assert_eq!(fixture.open_writes(), []);
     assert_eq!(fixture.server.comments(OWN).len(), 1);
     assert_eq!(fixture.server.writes(), 1);
+}
+
+#[tokio::test]
+async fn a_comment_that_a_crash_interrupted_fails_only_after_azure_devops_had_time_to_show_it() {
+    let fixture = Fixture::linked().await;
+    let writer = fixture.store.writer();
+    let new = NewTicketWrite {
+        id: TicketWriteId::new(),
+        task_id: fixture.task,
+        place: TicketPlace {
+            organization: fixture.server.organization.clone(),
+            azure_project: PROJECT.to_owned(),
+        },
+        kind: TicketWriteKind::Comment,
+        ticket: Some(OWN),
+        content: TEXT.to_owned(),
+    };
+    let saved = writer.save_own_ticket_comment(new, None).await.unwrap();
+    let started = writer.start_ticket_write(saved.id, None).await.unwrap();
+    assert!(matches!(started, TicketStart::Send(_)), "{started:?}");
+
+    let reads = fixture.server.board().reads;
+    fixture.tickets.settle().await;
+    assert_eq!(fixture.server.board().reads, reads + 1);
+    assert_eq!(fixture.open_writes().len(), 1);
+
+    fixture.clock.advance_to(DECEMBER_2026 + 120_000);
+    fixture.tickets.settle().await;
+    assert_eq!(fixture.server.board().reads, reads + 2);
+    let reader = fixture.store.reader().unwrap();
+    let ended = reader.ticket_write(saved.id).unwrap().unwrap();
+    assert_eq!(ended.result, Some(TicketWriteResult::Failed));
+    assert_eq!(fixture.server.writes(), 0);
+}
+
+#[tokio::test]
+async fn the_text_of_a_new_work_item_fills_the_field_that_its_type_shows() {
+    for (kind, with_steps) in [
+        ("Bug", true),
+        ("Bug", false),
+        ("Task", true),
+        ("Task", false),
+    ] {
+        for on_write in [OnWrite::Accept, OnWrite::AcceptThenFail] {
+            let fixture = Fixture::linked().await;
+            {
+                let mut board = fixture.server.board();
+                board.types_with_repro_steps = if with_steps { vec![kind] } else { vec![] };
+                board.on_write = on_write;
+            }
+            let (field, shown) = if with_steps {
+                (REPRO_STEPS, "its field Repro Steps:")
+            } else {
+                (DESCRIPTION, "its field Description:")
+            };
+            let card = fixture.create_of(kind, "Totals").await;
+            assert!(card.body_html.contains(shown), "{}", card.body_html);
+            let write = fixture.press(&card, "iteration-0").await;
+            assert_eq!(write.result, Some(TicketWriteResult::Sent), "{write:?}");
+            let board = fixture.server.board();
+            assert_eq!(board.writes.len(), 1);
+            let sent = &board.items[&write.ticket.unwrap()].fields;
+            for name in [REPRO_STEPS, DESCRIPTION] {
+                let text = sent[name].as_str().unwrap_or_default();
+                assert_eq!(
+                    text.contains("Steps<br><br>Sent by crewdeck"),
+                    name == field,
+                    "{kind} {with_steps} {on_write:?} {name}: {text}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_result_of_a_card_is_told_after_the_organization_was_removed() {
+    let fixture = Fixture::linked().await;
+    let sent = asked(fixture.state("Closed").await);
+    let kept = asked(fixture.state("Resolved").await);
+    fixture.press(&sent, SEND_TO_TICKET_OPTION).await;
+    let writer = fixture.store.writer();
+    let hosts = fixture.store.reader().unwrap().code_hosts().unwrap();
+    writer.delete_code_host(hosts[0].id).await.unwrap();
+    let no = writer.answer_decision(kept.id, KEEP_FROM_TICKET_OPTION, None);
+    no.await.unwrap();
+    for (card, result) in [
+        (sent, TicketWriteResult::Sent),
+        (kept, TicketWriteResult::Refused),
+    ] {
+        let answer = fixture.tickets.answer_card(card.id).await.unwrap().unwrap();
+        assert_eq!(answer.write.result, Some(result));
+        assert_eq!(
+            answer.url.unwrap(),
+            format!(
+                "https://{}/My%20Shop/_workitems/edit/4312",
+                fixture.server.organization
+            )
+        );
+    }
 }
 
 #[tokio::test]

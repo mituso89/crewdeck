@@ -11,7 +11,9 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 
 use crate::azure_tickets::{FakeTickets, OnWrite, PROJECT};
-use crate::support::{Fixture, immediate_turn, mcp_results, read_log_lines, received_prompts};
+use crate::support::{
+    Fixture, TEST_START_MS, immediate_turn, mcp_results, read_log_lines, received_prompts,
+};
 
 const OWN: u64 = 4312;
 
@@ -221,6 +223,47 @@ async fn a_ticket_that_only_another_ticket_names_never_gets_a_comment_by_itself(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_is_delivered_again_tells_what_became_of_its_comment_and_sends_no_second() {
+    for (on_write, told, repeated) in [
+        (
+            OnWrite::Accept,
+            "added a comment to the own ticket",
+            "already sent earlier for this message, not sent again",
+        ),
+        (
+            OnWrite::Refuse,
+            "but it is not on the ticket",
+            "does not send it again for this message",
+        ),
+    ] {
+        let turns = json!([
+            turn(&json!([
+                create_task(),
+                on_created("link_ticket", json!({"ticket": OWN})),
+                on_created("comment_on_ticket", json!({"text":"Work has started."})),
+                {"type":"exit","once":true},
+            ])),
+            immediate_turn(),
+            immediate_turn(),
+        ]);
+        let (fixture, server) = ticket_fixture(&turns, &json!([])).await;
+        server.board().on_write = on_write;
+        let (assistant, crew) = fixture.start().await;
+        fixture.post_user("please do ticket 4312").await;
+        let lines = fixture
+            .wait_for_assistant_log(|lines| mcp_results(lines, "comment_on_ticket").len() == 2)
+            .await;
+        fixture.wait_for_assistant_empty().await;
+        let prompts = received_prompts(&lines);
+        assert!(prompts[1].contains(told), "{}", prompts[1]);
+        let results = mcp_results(&lines, "comment_on_ticket");
+        assert!(results[1].to_string().contains(repeated), "{results:?}");
+        assert_eq!(server.writes(), 1);
+        fixture.stop(assistant, crew).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_comment_that_a_crash_interrupted_is_looked_up_after_the_restart_and_not_sent_again() {
     let (fixture, server) = ticket_fixture(&json!([]), &json!([])).await;
     server.board().on_write = OnWrite::Accept;
@@ -251,6 +294,7 @@ async fn a_comment_that_a_crash_interrupted_is_looked_up_after_the_restart_and_n
     saved.expect("save");
     let started = writer.start_ticket_write(id, None).await;
     assert!(matches!(started.expect("start"), TicketStart::Send(_)));
+    fixture.clock.advance_to(TEST_START_MS + 120_000);
 
     let (assistant, crew) = fixture.start().await;
     tokio::time::timeout(Duration::from_secs(60), async {

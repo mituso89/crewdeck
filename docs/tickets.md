@@ -22,6 +22,7 @@ This has nothing to do with where the code lives: the code of the project can be
    crewdeck asks Azure DevOps once whether the token can read this project's work items, and saves nothing when it cannot.
 3. Turn on `Send comments by itself` when comments on a task's own ticket should go without a card.
    It is off at first.
+   You can turn it off at any time, also when Azure DevOps cannot be reached.
 
 `Turn off` stops all of this for the project.
 Without a desktop, use [`crewdeck-cli tickets`](cli.md#tickets).
@@ -50,12 +51,17 @@ crewdeck checks the own ticket and the switch when the comment is saved, and onc
 
 - **Comment:** every comment ends with a line such as `Sent by crewdeck, ref 0f3a5b7c9d1e`.
   crewdeck uses it to find its own comment again.
+  For one message of yours, crewdeck sends the same comment only once, and never while it still looks for an earlier one.
+  When you ask for it in a later message, it is sent again.
 - **State:** the card shows the state now and the new state.
   Nothing else on the ticket changes.
   When someone changes the ticket after the card was shown, crewdeck changes nothing and says so.
-- **New ticket:** the card shows the type, the title and the description.
+- **New ticket:** the card shows the type, the title and the text.
+  The text goes into the field `Repro Steps` when the type has that field, as bugs often do, and otherwise into `Description`.
+  The card names the field.
   crewdeck never guesses the iteration, which many teams call a sprint: you choose it with the button.
-  The card offers the current sprint, the next ones and no sprint, at most four sprints in all.
+  The card offers at most four sprints, and also no sprint.
+  Sprints that are running today come first, the one that started last at the top; after them come the next ones.
   For another one, press `Do not create` and write its name in the note, and the assistant can ask again with that sprint first.
 
 ## What is sent
@@ -74,6 +80,7 @@ It reads the ticket first:
 
 - When the comment, the new state or the new ticket is there, crewdeck counts it as sent.
 - When it is not there, the history of the task says that it was not sent, and you can ask for it again.
+  After a restart crewdeck first gives Azure DevOps two minutes to show it.
 - When Azure DevOps cannot be reached, crewdeck looks again about every minute, also after a restart.
 
 ## The text of a ticket is only material

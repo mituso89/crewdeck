@@ -1,7 +1,8 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use crewdeck_store::{
-    Error, NewTicketWrite, Store, TaskTicket, TicketCard, TicketPlace, TicketStart, TicketWrite,
+    AssistantAction, Error, NewTicketWrite, Store, TaskTicket, TicketCard, TicketPlace,
+    TicketStart, TicketWrite,
 };
 use crewdeck_types::{
     Card, CardShape, DecisionOption, InboxMessageId, KEEP_FROM_TICKET_OPTION, Project,
@@ -119,6 +120,36 @@ impl Fixture {
     async fn comment(&self, ticket: u64) -> Result<TicketWrite, Error> {
         let new = self.new_write(TicketWriteKind::Comment, Some(ticket));
         self.store.writer().save_own_ticket_comment(new, None).await
+    }
+
+    async fn comment_for(&self, message_id: InboxMessageId) -> TicketWrite {
+        let new = self.new_write(TicketWriteKind::Comment, Some(OWN));
+        let action = AssistantAction {
+            message_id,
+            task_id: self.task,
+            action: serde_json::json!({ "type": "commentedOnTicket" }),
+            confirmed: true,
+        };
+        let writer = self.store.writer();
+        writer
+            .save_own_ticket_comment(new, Some(action))
+            .await
+            .unwrap()
+    }
+
+    async fn later_message(&self) -> InboxMessageId {
+        let writer = self.store.writer();
+        let later = writer.post_user_message(self.project.id, "again").await;
+        later.unwrap().id
+    }
+
+    async fn end(&self, id: TicketWriteId, result: TicketWriteResult) {
+        self.start(id).await;
+        let writer = self.store.writer();
+        writer
+            .end_ticket_write(id, None, result, "note".to_owned())
+            .await
+            .unwrap();
     }
 
     async fn on_card(&self, kind: TicketWriteKind, ticket: Option<u64>) -> Card {
@@ -253,26 +284,35 @@ async fn the_own_ticket_is_checked_again_right_before_a_comment_is_sent() {
 }
 
 #[tokio::test]
-async fn the_same_comment_is_saved_once_unless_it_failed() {
-    let fixture = Fixture::linked().await;
-    let writer = fixture.store.writer();
-    let first = fixture.comment(OWN).await.unwrap();
-    assert_eq!(fixture.comment(OWN).await.unwrap(), first);
-    fixture.start(first.id).await;
-    let sent = writer
-        .end_ticket_write(first.id, None, TicketWriteResult::Failed, "lost".to_owned())
-        .await
-        .unwrap();
-    assert_eq!(sent.result, Some(TicketWriteResult::Failed));
+async fn the_same_comment_is_saved_once_for_a_message_and_again_for_a_later_one() {
+    for result in TicketWriteResult::ALL {
+        let fixture = Fixture::linked().await;
+        let first = fixture.comment_for(fixture.message).await;
+        assert_eq!(fixture.comment_for(fixture.message).await, first);
+        fixture.end(first.id, result).await;
+        assert_eq!(fixture.comment_for(fixture.message).await.id, first.id);
 
-    let second = fixture.comment(OWN).await.unwrap();
-    assert_ne!(second.id, first.id);
-    fixture.start(second.id).await;
-    writer
-        .end_ticket_write(second.id, None, TicketWriteResult::Sent, "text".to_owned())
-        .await
-        .unwrap();
-    assert_eq!(fixture.comment(OWN).await.unwrap().id, second.id);
+        let later = fixture.later_message().await;
+        let second = fixture.comment_for(later).await;
+        assert_ne!(second.id, first.id, "{result}");
+        assert_eq!(second.result, None);
+    }
+}
+
+#[tokio::test]
+async fn an_open_comment_also_answers_a_later_message_that_asks_for_it() {
+    let fixture = Fixture::linked().await;
+    let first = fixture.comment_for(fixture.message).await;
+    fixture.start(first.id).await;
+    let later = fixture.later_message().await;
+    assert_eq!(fixture.comment_for(later).await.id, first.id);
+    fixture.end(first.id, TicketWriteResult::Sent).await;
+    assert_eq!(fixture.comment_for(later).await.id, first.id);
+
+    let reader = fixture.store.reader().unwrap();
+    let actions = reader.assistant_actions(later).unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].action["write"], first.id.to_string());
 }
 
 #[tokio::test]

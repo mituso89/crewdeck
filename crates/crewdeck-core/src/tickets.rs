@@ -5,7 +5,7 @@ use crewdeck_mcp::{TicketReader, TicketReading};
 use crewdeck_store::Store;
 use crewdeck_types::{CommandError, Keys, ProjectId, SetTicketSettings, TaskId, TicketSettings};
 
-use crate::command_error;
+use crate::{command_error, read};
 
 pub(crate) struct CrewTickets(pub(crate) Tickets);
 
@@ -29,14 +29,24 @@ pub async fn set_ticket_settings(
         azure_project_address(&input.address).map_err(|error| CommandError {
             message: error.to_string(),
         })?;
-    Tickets::new(Arc::clone(store), keys)
-        .check_project(&organization, &azure_project)
-        .await
-        .map_err(|error| not_reached(&error, &organization, &azure_project))?;
+    let project_id = input.project_id;
+    let saved = read(store, move |reader| {
+        reader.project_ticket_settings(project_id)
+    })
+    .await?;
+    let is_same_place = saved.is_some_and(|saved| {
+        saved.organization == organization && saved.azure_project == azure_project
+    });
+    if input.send_comments || !is_same_place {
+        Tickets::new(Arc::clone(store), keys)
+            .check_project(&organization, &azure_project)
+            .await
+            .map_err(|error| not_reached(&error, &organization, &azure_project))?;
+    }
     store
         .writer()
         .set_ticket_settings(TicketSettings {
-            project_id: input.project_id,
+            project_id,
             organization,
             azure_project,
             send_comments: input.send_comments,
