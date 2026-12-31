@@ -1196,7 +1196,7 @@ In the project on your computer, the same branch is called `crewdeck/work/<id>/t
 It does this without asking again, because you chose it in Settings.
 The pull request shows the task title and how many commits and files changed, and GitHub shows the commits with their messages and changes.
 If the title contains your home folder path or a token in a well-known format, such as a GitHub token, that part is replaced with `[removed]`; commit messages and file contents are not checked.
-crewdeck never pushes another branch, never force pushes a branch, and never changes the repository's settings.
+crewdeck pushes no other branch, except the one that a [second target](two-pull-requests.md#when-the-work-conflicts-with-the-testers-branch) may need, never force pushes the task branch, and never changes the repository's settings.
 The push runs in your project folder, so a push hook of the project runs as you have it there, never as a crewmate changed it in the task worktree.
 A push hook that runs tests on the checked-out files therefore checks your project folder, not the task's files.
 
@@ -1229,6 +1229,9 @@ The same holds when you press `Merge` or `Discard` but the pull request had alre
 
 When two or more pull requests of a project are ready for the same target branch, one more card can merge them with one press, but not on Azure DevOps yet; see [Merging several pull requests together](pull-request-batches.md).
 
+A tester may have to try the work in another branch first.
+For that, a project can open a second pull request for each task and merge it before this one; see [Two pull requests for one fix](two-pull-requests.md).
+
 **What the card offers in each case.**
 The columns are the pull request on GitHub; the rows compare it with the task's commit on this computer.
 
@@ -1246,7 +1249,7 @@ Finishing never removes uncommitted changes: the card names them and waits until
 `Discard` on an open pull request keeps uncommitted changes at the same kept ref.
 The receipt says what happened: merged, merged without the newer commits, merged at another commit, merged without a review, or closed without merging.
 After `Discard` you can [start the task again](#starting-a-discarded-task-again); a task whose pull request was merged or closed cannot be started again.
-crewdeck never opens a second pull request for a task.
+crewdeck opens one pull request for a task, and one more only in a project with a [second target](two-pull-requests.md).
 If you reopen a closed pull request on GitHub, crewdeck offers to merge it again.
 
 **When you press Merge.**

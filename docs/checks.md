@@ -49,6 +49,7 @@ What is checked is always one commit on its way into one target:
   A check that still runs for the older target commit is stopped, and the checks start again from the beginning.
   So when the target branch moves more often than the checks take, `Merge` is not offered until the branch stays still long enough.
   Faster checks help here.
+- With a [second target](two-pull-requests.md), the checks also run for the commit on its way into that branch, before the second pull request is opened.
 
 crewdeck looks at the results again when you press `Land` or `Merge`.
 If the target branch moved, or you added a check after the card was made, that press is refused and a note names the check that has not run.
