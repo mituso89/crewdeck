@@ -4,9 +4,12 @@ export type RecordTab = "info" | "timeline" | "cards" | "activity" | "worker";
 
 export type StatusTone = "hot" | "accent" | "idle" | "done" | "danger";
 
-export function recordStatus(state: TaskState): { label: string; tone: StatusTone } {
+export function recordStatus(state: TaskState, withTester = false): { label: string; tone: StatusTone } {
   switch (state) {
     case "waiting":
+      if (withTester) {
+        return { label: "WITH THE TESTER", tone: "hot" };
+      }
       return { label: "WAITING ON YOU", tone: "hot" };
     case "running":
       return { label: "WORKING", tone: "accent" };

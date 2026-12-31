@@ -95,6 +95,7 @@ interface TaskGlanceProps {
   activity: TaskEvent[];
   version: number;
   now: number;
+  withTester: boolean;
   onClose: () => void;
 }
 
@@ -107,6 +108,7 @@ export function TaskGlance({
   activity,
   version,
   now,
+  withTester,
   onClose,
 }: TaskGlanceProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -158,7 +160,7 @@ export function TaskGlance({
     element.style.visibility = "visible";
   });
 
-  const status = recordStatus(task.state);
+  const status = recordStatus(task.state, withTester);
   const latest = glanceLatest(task, record, activity);
   const worker = glanceWorker(record);
   return (

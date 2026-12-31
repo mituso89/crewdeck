@@ -20,6 +20,7 @@ function markClass(state: Task["state"]): string {
 interface RowContext {
   keyOf: (task: Task) => string;
   projectNameOf: (task: Task) => string;
+  isWithTester: (task: Task) => boolean;
   now: number;
   onOpen: (task: Task) => void;
 }
@@ -28,7 +29,7 @@ interface RowProps extends RowContext {
   task: Task;
 }
 
-function Row({ task, keyOf, projectNameOf, now, onOpen }: RowProps) {
+function Row({ task, keyOf, projectNameOf, isWithTester, now, onOpen }: RowProps) {
   return (
     <div className="board-row" role="listitem">
       <button type="button" className="row-open" onClick={() => onOpen(task)}>
@@ -41,6 +42,7 @@ function Row({ task, keyOf, projectNameOf, now, onOpen }: RowProps) {
             {(task.state === "failed" || task.state === "cancelled") && (
               <span className="board-outcome">{task.state}</span>
             )}
+            {task.state === "waiting" && isWithTester(task) && <span className="board-outcome">With the tester</span>}
             <span className="board-age">{formatAge(now - task.updatedAtMs)}</span>
           </span>
         </span>
@@ -77,9 +79,9 @@ interface TaskBoardProps extends RowContext {
   onMoved: () => void;
 }
 
-export function TaskBoard({ tasks, keyOf, projectNameOf, now, onClose, onMoved, onOpen }: TaskBoardProps) {
+export function TaskBoard({ tasks, keyOf, projectNameOf, isWithTester, now, onClose, onMoved, onOpen }: TaskBoardProps) {
   const groups = groupTasks(tasks);
-  const row = { keyOf, projectNameOf, now, onOpen };
+  const row = { keyOf, projectNameOf, isWithTester, now, onOpen };
   return (
     <div className="stack wide">
       <article className="card maximized board" role="dialog" aria-label="Task board">

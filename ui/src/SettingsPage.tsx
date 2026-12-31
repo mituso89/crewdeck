@@ -90,6 +90,8 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     changeProjectAgent,
     changeWorkerLocation,
     changeFinishMode,
+    saveSecondTarget,
+    turnOffSecondTarget,
     changeShareCards,
     removingLink,
     linkError,
@@ -237,10 +239,17 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     onClean: cleanChecks,
   };
 
+  const secondTarget = {
+    targets: view?.secondTargets ?? [],
+    onSave: saveSecondTarget,
+    onRemove: turnOffSecondTarget,
+  };
+
   const projectRowProps = {
     review,
     remembered,
     required,
+    secondTarget,
     removeState,
     onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
@@ -436,6 +445,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
                   review={review}
                   remembered={remembered}
                   required={required}
+                  secondTarget={secondTarget}
                   shared={shared}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}

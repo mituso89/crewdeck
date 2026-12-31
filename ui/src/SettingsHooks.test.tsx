@@ -32,6 +32,7 @@ const view: SettingsView = {
   sharedCards: [],
   rememberedCommands: [],
   projectChecks: [],
+  secondTargets: [],
   crewModels: [],
   notifyCards: true,
   stayAwake: true,

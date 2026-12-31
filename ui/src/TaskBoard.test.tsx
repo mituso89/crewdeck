@@ -53,6 +53,7 @@ function mountBoard(tasks: Task[]): HTMLElement {
         tasks={tasks}
         keyOf={(t) => `CR-${t.number}`}
         projectNameOf={() => "harbor"}
+        isWithTester={() => false}
         now={3 * 3_600_000}
         onClose={() => {}}
         onOpen={() => {}}

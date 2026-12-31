@@ -86,6 +86,8 @@ function record(extra: Partial<TaskRecord>): TaskRecord {
 describe("recordStatus", () => {
   it("names every task state", () => {
     expect(recordStatus("waiting")).toEqual({ label: "WAITING ON YOU", tone: "hot" });
+    expect(recordStatus("waiting", true)).toEqual({ label: "WITH THE TESTER", tone: "hot" });
+    expect(recordStatus("running", true).label).toBe("WORKING");
     expect(recordStatus("running").label).toBe("WORKING");
     expect(recordStatus("queued").label).toBe("QUEUED");
     expect(recordStatus("done").label).toBe("DONE");

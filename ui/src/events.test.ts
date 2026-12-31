@@ -17,6 +17,14 @@ describe("formatAge", () => {
   });
 });
 
+describe("a step on the second target", () => {
+  it("is named as such and keeps the dot of the step", () => {
+    const merged = event({ type: "onSecondTarget", step: { type: "pullRequestMerged", url: "u", head: "h" } });
+    expect(eventWords(merged)).toBe("Second target: Merged");
+    expect(eventDot(merged)).toBe("accent");
+  });
+});
+
 describe("eventWords", () => {
   it("renders every kind", () => {
     expect(eventWords(event({ type: "created", title: "x" }))).toBe("Created");

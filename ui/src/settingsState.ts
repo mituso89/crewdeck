@@ -372,6 +372,8 @@ export function settingRowSpecs({
         "gist",
         "link",
         "required checks",
+        "second target",
+        "tester",
         "tests",
         "check folder",
         "remembered commands",

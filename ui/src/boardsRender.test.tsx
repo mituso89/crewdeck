@@ -76,7 +76,7 @@ describe("TasksDock", () => {
 describe("TaskBoard", () => {
   it("renders the waiting group and the three columns with counts", () => {
     const html = renderToStaticMarkup(
-      <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
+      <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} isWithTester={(task) => task.id === "tested"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
     );
     expect(html).toContain("Task board");
     expect(html).toContain("Waiting on you<");
@@ -90,13 +90,22 @@ describe("TaskBoard", () => {
 
   it("renders cancelled faintly for cancelled done tasks", () => {
     const html = renderToStaticMarkup(
-      <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
+      <TaskBoard tasks={[task("cancelled", 8)]} keyOf={keyOf} projectNameOf={() => "crewdeck"} isWithTester={(task) => task.id === "tested"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
     );
     expect(html).toContain(">cancelled</span>");
   });
 
+  it("says which waiting task is with the tester", () => {
+    const board = (id: string) =>
+      renderToStaticMarkup(
+        <TaskBoard tasks={[{ ...task("waiting", 8), id }]} keyOf={keyOf} projectNameOf={() => "crewdeck"} isWithTester={(shown) => shown.id === "tested"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
+      );
+    expect(board("tested")).toContain(">With the tester</span>");
+    expect(board("other")).not.toContain("With the tester");
+  });
+
   it("shows the empty message without tasks", () => {
-    const html = renderToStaticMarkup(<TaskBoard tasks={[]} keyOf={keyOf} projectNameOf={() => "crewdeck"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />);
+    const html = renderToStaticMarkup(<TaskBoard tasks={[]} keyOf={keyOf} projectNameOf={() => "crewdeck"} isWithTester={(task) => task.id === "tested"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />);
     expect(html).toContain("No tasks yet.");
     expect(html).not.toContain("Queued");
   });

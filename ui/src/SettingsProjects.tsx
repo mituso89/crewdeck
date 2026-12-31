@@ -3,6 +3,7 @@ import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Pro
 import { ProjectChecks, type ProjectChecksProps } from "./SettingsChecks";
 import { ModelPicker, SettingsRow, SettingsSelect, SwitchControl } from "./SettingsControls";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
+import { ProjectSecondTarget, type SecondTargetProps } from "./SettingsSecondTarget";
 import { SharedCardsList, type SharedCardsProps } from "./SettingsSharedCards";
 import {
   addProjectCopy,
@@ -169,6 +170,7 @@ export function ProjectRow({
   review,
   remembered,
   required,
+  secondTarget,
   onWorkerLocationChange,
 }: {
   project: Project;
@@ -181,6 +183,7 @@ export function ProjectRow({
   review: ProjectReviewProps;
   remembered?: RememberedCommandsProps;
   required?: ProjectChecksProps;
+  secondTarget?: SecondTargetProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
 }) {
   if (removeState.confirmingId === project.id) {
@@ -245,6 +248,9 @@ export function ProjectRow({
       <div className="project-agent-status">{agentSentence}</div>
       <ProjectReview project={project} builderStatus={agentStatus} {...reviewProps} />
       <ProjectFinish project={project} onFinishModeChange={onFinishModeChange} />
+      {secondTarget && project.finishMode === "pullRequest" && (
+        <ProjectSecondTarget project={project} {...secondTarget} />
+      )}
       {required && <ProjectChecks project={project} {...required} />}
       <ProjectSharing project={project} onShareCardsChange={onShareCardsChange} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
@@ -303,6 +309,7 @@ export interface ProjectsSectionProps {
   review: ProjectReviewProps;
   remembered?: RememberedCommandsProps;
   required?: ProjectChecksProps;
+  secondTarget?: SecondTargetProps;
   shared: SharedCardsProps;
   newProjectPath: string;
   addProjectError: string | null;
@@ -323,6 +330,7 @@ export function ProjectsSection({
   review,
   remembered,
   required,
+  secondTarget,
   shared,
   newProjectPath,
   addProjectError,
@@ -345,6 +353,7 @@ export function ProjectsSection({
     review,
     remembered,
     required,
+    secondTarget,
     onWorkerLocationChange,
   };
   return (

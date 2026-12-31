@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SettingsView, SharedCard, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SecondTarget, SettingsView, SharedCard, WorkerLocation } from "@contract";
 
 import {
   addProject,
@@ -16,6 +16,7 @@ import {
   removeAnthropicKey,
   removeCardLink,
   removeProject,
+  removeSecondTarget,
   setAppSwitch,
   setAssistantAgent,
   setCheckMinutes,
@@ -26,6 +27,7 @@ import {
   setProjectReviewerModel,
   setProjectWorkerLocation,
   setReviewerAgent,
+  setSecondTarget,
   setShareCards,
   settings,
 } from "./ipc";
@@ -238,6 +240,17 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyProjectSetting],
   );
 
+  const saveSecondTarget = useCallback(
+    (project: Project, target: Omit<SecondTarget, "projectId">) =>
+      applyProjectSetting(project, setSecondTarget({ ...target, projectId: project.id })),
+    [applyProjectSetting],
+  );
+
+  const turnOffSecondTarget = useCallback(
+    (project: Project) => applyProjectSetting(project, removeSecondTarget(project.id)),
+    [applyProjectSetting],
+  );
+
   const changeShareCards = useCallback(
     (project: Project, on: boolean) => {
       void applyProjectSetting(project, setShareCards({ projectId: project.id, on }));
@@ -340,6 +353,8 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     changeProjectAgent,
     changeWorkerLocation,
     changeFinishMode,
+    saveSecondTarget,
+    turnOffSecondTarget,
     changeShareCards,
     removingLink,
     linkError,

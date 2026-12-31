@@ -43,6 +43,7 @@ import type {
   ServiceKey,
   SetAppSwitch,
   SetCheckMinutes,
+  SecondTarget,
   SetFinishMode,
   SetHookEnabled,
   SetAssistantAgent,
@@ -158,6 +159,14 @@ export function addProjectCheck(input: AddProjectCheck): Promise<SettingsView> {
 
 export function setCheckMinutes(input: SetCheckMinutes): Promise<SettingsView> {
   return invoke<SettingsView>("set_check_minutes", { input });
+}
+
+export function setSecondTarget(input: SecondTarget): Promise<SettingsView> {
+  return invoke<SettingsView>("set_second_target", { input });
+}
+
+export function removeSecondTarget(projectId: string): Promise<SettingsView> {
+  return invoke<SettingsView>("remove_second_target", { projectId });
 }
 
 export function deleteProjectCheck(checkId: string): Promise<SettingsView> {

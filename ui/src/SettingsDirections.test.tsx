@@ -32,6 +32,7 @@ const view: SettingsView = {
   projects: [harbor],
   rememberedCommands: [],
   projectChecks: [],
+  secondTargets: [],
   sharedCards: [],
   crewModels: [],
   notifyCards: true,

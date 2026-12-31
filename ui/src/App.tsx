@@ -17,6 +17,7 @@ import { KeyTeaching, KeyTip, ShortcutsContext, useKeysWhileHeld, useShortcutSta
 import { SettingsPage } from "./SettingsPage";
 import type { SettingsSection } from "./settingsState";
 import { TaskBoard } from "./TaskBoard";
+import { isWithTester } from "./tester";
 import { GLANCE_ID, type GlanceProps, TaskGlance, useGlance } from "./TaskGlance";
 import { toNewAttachments } from "./attachments";
 import { commandForChord } from "./bindings";
@@ -860,6 +861,7 @@ export function App() {
           tasks={snap.tasks}
           keyOf={keyOfTask}
           projectNameOf={(task) => projectsById.get(task.projectId)?.name ?? "Unknown project"}
+          isWithTester={(task) => isWithTester(task.id, openCards)}
           now={now}
           onClose={(event) => {
             shortcuts.value.clicked("board.toggle", event);
@@ -1031,6 +1033,7 @@ export function App() {
           activity={snap.activity}
           version={snap.lastSeq}
           now={now}
+          withTester={isWithTester(glanceTask.id, openCards)}
           onClose={hideGlance}
         />
       )}
