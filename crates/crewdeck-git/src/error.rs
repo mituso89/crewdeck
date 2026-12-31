@@ -160,6 +160,10 @@ pub enum Error {
         "joining finished tasks into one commit needs Git 2.41 or newer; update Git, or land the tasks one at a time"
     )]
     JoiningUnsupported,
+    #[error(
+        "a second target needs Git 2.41 or newer; update Git, or turn off the second target in Settings > Projects"
+    )]
+    SecondTargetUnsupported,
     #[error("task branch head moved after it was reviewed: expected {expected}, found {actual}")]
     HeadMoved { expected: String, actual: String },
     #[error(

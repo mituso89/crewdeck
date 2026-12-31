@@ -243,15 +243,7 @@ impl Git {
             .await?;
         let same = match &merged {
             Ok(tree) => *tree == self.tree_id(wanted.head).await?,
-            Err(_) => {
-                let kept = self
-                    .merge_won_by(Winner::Theirs, &earlier_start, &start, delivered.task_head)
-                    .await?;
-                match kept {
-                    Some(Ok(tree)) => tree == self.tree_id(wanted.head).await?,
-                    Some(Err(_)) | None => false,
-                }
-            }
+            Err(_) => false,
         };
         if same && (delivered.tester_answered || !is_gone) {
             return Ok(None);
@@ -297,10 +289,7 @@ impl Git {
         };
         let mut again = self.merge_from(Some(start), target, brought).await?;
         if again.is_err() {
-            again = match self
-                .merge_won_by(Winner::Ours, start, target, brought)
-                .await?
-            {
+            again = match self.merge_won_by_ours(start, target, brought).await? {
                 Some(settled) => settled,
                 None => {
                     self.merge_from(Some(earlier_start), target, task_head)
@@ -445,18 +434,20 @@ impl Git {
         let commits = [Some(ours), Some(theirs), start];
         self.fetch_missing_files_of(&commits.into_iter().flatten().collect::<Vec<_>>())
             .await?;
-        self.merged_tree(ours, start, ours, theirs, None).await
+        match self.merged_tree(ours, start, ours, theirs, None).await {
+            Err(Error::JoiningUnsupported) => Err(Error::SecondTargetUnsupported),
+            merged => merged,
+        }
     }
 
-    async fn merge_won_by(
+    async fn merge_won_by_ours(
         &self,
-        winner: Winner,
         start: &str,
         ours: &str,
         theirs: &str,
     ) -> Result<Option<Result<String, Vec<String>>>> {
         match self
-            .merged_tree(ours, Some(start), ours, theirs, Some(winner))
+            .merged_tree(ours, Some(start), ours, theirs, Some(Winner::Ours))
             .await
         {
             Err(Error::JoiningUnsupported) => Ok(None),

@@ -13,7 +13,6 @@ const GIT_USAGE_ERROR: i32 = 129;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Winner {
     Ours,
-    Theirs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,13 +147,9 @@ impl Git {
             "-z",
         ];
         args.extend(start.map(|start| format!("--merge-base={start}").into()));
-        args.extend(winner.map(|winner| {
-            match winner {
-                Winner::Ours => "--strategy-option=ours",
-                Winner::Theirs => "--strategy-option=theirs",
-            }
-            .into()
-        }));
+        if let Some(Winner::Ours) = winner {
+            args.push("--strategy-option=ours".into());
+        }
         args.extend(argv![ours.to_owned(), theirs.to_owned()]);
         let merged = self
             .guarded([ours, theirs])

@@ -765,7 +765,7 @@ async fn work_that_left_the_second_target_before_the_test_is_offered_again() {
 }
 
 #[tokio::test]
-async fn a_conflict_with_the_first_target_after_the_test_does_not_ask_the_tester_again() {
+async fn a_conflict_with_the_first_target_after_the_test_takes_the_confirmation_away() {
     let running = Running::start(fixture_with(6, &[], &[]).await).await;
     let card = running.card(INTO_SECOND).await;
     answer(&running.fixture, &card, "merge").await;
@@ -791,14 +791,27 @@ async fn a_conflict_with_the_first_target_after_the_test_does_not_ask_the_tester
     let head = commit_in(&folder, &ours);
 
     running.fixture.post_user("the conflict is solved").await;
-    let shown = || {
-        running
-            .open()
-            .into_iter()
-            .find(|card| card.title == INTO_FIRST && card.body_html.contains(&head))
-    };
-    wait_until(|| shown().is_some(), "the card for the new commit").await;
-    let first = shown().expect("card");
+    let fix = Steps::read(&running.settle_result("git cherry-pick").await);
+    assert!(running.open().is_empty(), "{:?}", running.open());
+    run_git(
+        &folder,
+        &["switch", "-q", "--no-track", "-c", &fix.branch, &fix.target],
+    );
+    let picked = Command::new("git")
+        .current_dir(&folder)
+        .args(["cherry-pick", &fix.own_change])
+        .output()
+        .expect("cherry-pick");
+    assert!(!picked.status.success());
+    run_git(&folder, &["cherry-pick", "--skip"]);
+    run_git(&folder, &["switch", "-q", &fix.task_branch]);
+
+    running.fixture.post_user("nothing was left to add").await;
+    let asked = running.card(NOT_TESTED).await;
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    answer(&running.fixture, &asked, WITHOUT_TESTER_OPTION).await;
+    let first = running.card(INTO_FIRST).await;
+    assert!(first.body_html.contains(&head), "{}", first.body_html);
     assert!(option_ids(&first).contains(&"merge"), "{}", first.body_html);
     assert_eq!(running.gh.commands("create"), 2);
     answer(&running.fixture, &first, "merge").await;

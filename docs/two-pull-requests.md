@@ -53,7 +53,9 @@ If someone merges the second pull request on the code host, crewdeck sees that w
 If someone closes it there, a note says so; tell the assistant to offer the work again, and crewdeck opens a new one.
 If the tester's branch is reset or the merge is reverted before the tester answered, tell the assistant to offer the work again, and crewdeck opens a new pull request with the whole change.
 After `Tester confirmed`, a reset of that branch changes nothing.
-If the first target then conflicts with the work and the crewmate solves that on the task branch, the tester is asked again only when the task's change is not the one that the tester confirmed.
+When the first target moves and the work still fits without a conflict, the confirmation still counts.
+After any conflict with the first target, it does not: the solution is made by hand on the task branch, so it goes through the review and to the tester again, also when it is correct.
+When the tester's branch needs nothing from that solution, a card says that the tester has not seen this work and asks how to go on; see [When there is nothing to add for the tester](#when-there-is-nothing-to-add-for-the-tester).
 If someone merges the first pull request on the code host before the tester answered, the task is done, and the open card goes away.
 
 `Discard` on the second card works as on the first: it removes the task's worktree and branch on this computer, keeps the work, and leaves both pull requests on the code host.
@@ -84,6 +86,7 @@ Sometimes crewdeck has nothing to put into the tester's branch, although no test
 
 - crewdeck compares the branches with Git and sees that the tester's branch already has the whole change, for example because someone put it there by hand.
 - A crewmate solved a conflict by hand, and the solution adds nothing. The change may then be missing there.
+  After a conflict with the first target, this is also the normal case when the tester's branch already has the earlier work.
 
 crewdeck does not take that as a test.
 The first pull request stays held back, and a card says that the tester has not seen this work, and why.
@@ -108,8 +111,7 @@ The assistant gets the output and has the crewmate fix the cause.
 ## Limits
 
 - One project has at most one second target.
-- With a Git older than 2.43, crewdeck cannot compare a solved conflict with the work that the tester confirmed.
-  The tester is then asked again after every conflict with the first target.
+- A second target needs Git 2.41 or newer.
 - [Several pull requests together](pull-request-batches.md) covers the first pull requests only; each second one has its own card.
 - A pull request template longer than 50,000 bytes, or 3,500 on Azure DevOps, is left out.
   A repository with several templates to choose from uses only its default one.
