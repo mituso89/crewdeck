@@ -238,20 +238,57 @@ impl IterationChoice {
 }
 
 fn place_of_named(iterations: &[Iteration], named: &str) -> Result<usize> {
-    let same = |text: &str| text.eq_ignore_ascii_case(named);
-    let mut found = iterations.iter().enumerate().filter(|(_, iteration)| {
-        let leaf = iteration.path.rsplit('\\').next().unwrap_or_default();
-        same(&iteration.path) || same(leaf)
-    });
-    match (found.next(), found.next()) {
-        (Some((index, _)), None) => Ok(index),
-        (None, _) => Err(refused(format!(
+    let forms: [fn(&Iteration) -> Option<&str>; 3] =
+        [|iteration| Some(&iteration.path), inside, last_part];
+    let found = forms
+        .into_iter()
+        .map(|form| fitting(iterations, form, named))
+        .find(|found| !found.is_empty())
+        .unwrap_or_default();
+    match found.as_slice() {
+        [index] => Ok(*index),
+        [] => Err(refused(format!(
             "there is no iteration `{named}` in this Azure DevOps project; leave iteration out, and the card lists the current and next ones"
         ))),
-        (Some(_), Some(_)) => Err(refused(format!(
-            "more than one iteration is called `{named}`; pass its whole path"
-        ))),
+        several => {
+            let paths = several
+                .iter()
+                .map(|index| format!("`{}`", path_to_pass(iterations, &iterations[*index])))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(refused(format!(
+                "more than one iteration is called `{named}`; pass one of these paths: {paths}"
+            )))
+        }
     }
+}
+
+fn fitting(
+    iterations: &[Iteration],
+    form: fn(&Iteration) -> Option<&str>,
+    named: &str,
+) -> Vec<usize> {
+    let fits = |iteration: &Iteration| {
+        form(iteration).is_some_and(|text| text.eq_ignore_ascii_case(named))
+    };
+    (0..)
+        .zip(iterations)
+        .filter_map(|(index, iteration)| fits(iteration).then_some(index))
+        .collect()
+}
+
+fn path_to_pass<'a>(iterations: &[Iteration], iteration: &'a Iteration) -> &'a str {
+    inside(iteration)
+        .filter(|shown| {
+            iterations
+                .iter()
+                .all(|other| !other.path.eq_ignore_ascii_case(shown))
+        })
+        .unwrap_or(&iteration.path)
+}
+
+fn last_part(iteration: &Iteration) -> Option<&str> {
+    iteration.path.rsplit('\\').next()
 }
 
 fn inside(iteration: &Iteration) -> Option<&str> {
@@ -514,17 +551,79 @@ mod tests {
         assert!(error.contains("no iteration `Sprint 99`"), "{error}");
     }
 
+    fn first_listed(all: &[Iteration], named: &str) -> String {
+        let choice = IterationChoice::new(all.to_vec(), Some(named), NEW_YEARS_EVE_2026).unwrap();
+        assert!(choice.options().iter().all(|option| !option.recommended));
+        choice.paths().swap_remove(0)
+    }
+
+    fn refusal(all: &[Iteration], named: &str) -> String {
+        IterationChoice::new(all.to_vec(), Some(named), NEW_YEARS_EVE_2026)
+            .unwrap_err()
+            .to_string()
+    }
+
     #[test]
-    fn an_iteration_name_that_is_used_twice_needs_its_whole_path() {
-        let twice = vec![
+    fn a_sprint_that_is_not_listed_can_be_named_as_the_card_shows_paths() {
+        let mut all = all();
+        let finished = Some(("2023-01-01", "2023-01-14"));
+        all.push(iteration("Shop\\Release 9\\Sprint 12", finished));
+        let unnamed = IterationChoice::new(all.clone(), None, NEW_YEARS_EVE_2026).unwrap();
+        let path = "Shop\\Release 9\\Sprint 12".to_owned();
+        assert!(!unnamed.paths().contains(&path));
+        for named in [
+            "Release 9\\Sprint 12",
+            "release 9\\sprint 12",
+            "Sprint 12",
+            "Shop\\Release 9\\Sprint 12",
+        ] {
+            assert_eq!(first_listed(&all, named), path, "{named}");
+        }
+    }
+
+    #[test]
+    fn a_sprint_name_that_is_used_twice_is_refused_with_paths_that_are_accepted() {
+        let twice = [
             iteration("Shop", None),
             iteration("Shop\\A\\Sprint 1", None),
             iteration("Shop\\B\\Sprint 1", None),
         ];
-        let error = IterationChoice::new(twice.clone(), Some("Sprint 1"), NEW_YEARS_EVE_2026)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("whole path"), "{error}");
-        IterationChoice::new(twice, Some("Shop\\B\\Sprint 1"), NEW_YEARS_EVE_2026).unwrap();
+        let error = refusal(&twice, "Sprint 1");
+        assert!(
+            error.contains("pass one of these paths: `A\\Sprint 1`, `B\\Sprint 1`"),
+            "{error}"
+        );
+        for named in ["A\\Sprint 1", "B\\Sprint 1"] {
+            let path = format!("Shop\\{named}");
+            assert_eq!(first_listed(&twice, named), path);
+            assert_eq!(first_listed(&twice, &path), path);
+        }
+    }
+
+    #[test]
+    fn a_whole_path_wins_over_a_shorter_form_that_looks_the_same() {
+        let all = [
+            iteration("Shop", None),
+            iteration("Shop\\Release 9\\Sprint 1", None),
+            iteration("Shop\\Sprint 1", None),
+        ];
+        assert_eq!(first_listed(&all, "Sprint 1"), "Shop\\Sprint 1");
+
+        let all = [
+            iteration("Shop", None),
+            iteration("Shop\\Shop\\A\\Sprint 1", None),
+            iteration("Shop\\A\\Sprint 1", None),
+        ];
+        assert_eq!(first_listed(&all, "Shop\\A\\Sprint 1"), "Shop\\A\\Sprint 1");
+        let error = refusal(&all, "Sprint 1");
+        assert!(
+            error.contains("`Shop\\Shop\\A\\Sprint 1`, `A\\Sprint 1`"),
+            "{error}"
+        );
+        assert_eq!(
+            first_listed(&all, "Shop\\Shop\\A\\Sprint 1"),
+            "Shop\\Shop\\A\\Sprint 1"
+        );
+        assert_eq!(first_listed(&all, "A\\Sprint 1"), "Shop\\A\\Sprint 1");
     }
 }
