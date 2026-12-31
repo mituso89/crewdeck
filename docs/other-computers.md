@@ -34,7 +34,7 @@ In the desktop app, the switch also lets `crewdeck-cli` on the same computer con
 ## How crewdeck protects it
 
 - crewdeck opens nothing to the network: it listens only on this computer, on a random port.
-- Every request needs a random token that is new each time.
+- Every request needs a random token, and crewdeck makes a new one each time it starts to listen.
   It is in the file `cli-control.json` in crewdeck's data folder, which on Linux and macOS only your account can read.
 - A program that the assistant or a crewmate started is refused, also when it has the token.
   crewdeck looks at which program opened the connection and at the programs that started it.

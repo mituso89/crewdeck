@@ -18,7 +18,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, command operations, the service key store, the saved code hosts, the hook service, and keeping the computer awake |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, and keeping the computer awake |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core, and for running it as a service |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
