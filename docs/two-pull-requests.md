@@ -46,11 +46,12 @@ A task that already has its first pull request gets the second one the next time
    - `Tester found a problem`: write in the note what the tester saw.
      The assistant gives your note to the crewmate.
      When the fix is committed, it goes through the same steps, and crewdeck opens a new pull request into the tester's branch with only what is not there yet.
-     When the earlier work is no longer in the tester's branch, because the branch was reset or the merge was reverted, the new pull request brings the whole change of the task again.
+     When crewdeck does not find the earlier work in the tester's branch any more, the new pull request brings the whole change of the task again.
+     That happens when the branch was reset or the merge was reverted, and it can also happen when someone renamed a file there that the task added; see [Limits](#limits).
      When the report was wrong, or you pressed the button by mistake, tell the assistant that no code change is needed.
      The task then shows `With the tester` again with a new card, which says that the tester reported a problem and no code changed since then.
      The newest answer counts, so `Tester confirmed` on that card goes on with the first pull request.
-     When the work is no longer in the tester's branch, crewdeck opens a new pull request with the whole change instead of showing that card.
+     When crewdeck does not find the work in the tester's branch any more, for one of the same reasons, it opens a new pull request with the whole change instead of showing that card.
 6. After you merge the first pull request, the task is done.
 
 If someone merges the second pull request on the code host, crewdeck sees that within about a minute and shows the tester's card.
@@ -129,5 +130,8 @@ The assistant gets the output and has the crewmate fix the cause.
 - [Several pull requests together](pull-request-batches.md) covers the first pull requests only; each second one has its own card.
 - A pull request template longer than 50,000 bytes, or 3,500 on Azure DevOps, is left out.
   A repository with several templates to choose from uses only its default one.
+- When someone renames a file in the tester's branch that the task added, crewdeck can take the work for gone.
+  The next time the work is offered, it opens a new pull request that adds the file again under its old name.
+  You see the duplicate in that pull request, and nothing is merged before you press `Merge`.
 - crewdeck does not delete the branches on the code host.
 - A task that already has a pull request cannot be moved to another computer.
