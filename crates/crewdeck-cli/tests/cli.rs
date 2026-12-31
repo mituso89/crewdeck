@@ -238,6 +238,8 @@ fn only_reading_commands_work_inside_an_agent_session() {
         &["check", "time", id, "45"],
         &["check", "delete", id],
         &["check", "clean"],
+        &["second-target", "set", "staging"],
+        &["second-target", "remove"],
         &["hook", "list"],
         &["hook", "add", "--kind", "slack", "--name", "a"],
         &["hook", "on", id],
@@ -1212,6 +1214,38 @@ fn finish_mode_goes_through_the_running_core() {
         &["finish-mode", "pull-request", "--project", repo_arg],
     );
     assert!(!stopped.status.success());
+}
+
+#[test]
+fn a_second_target_is_set_shown_and_removed_through_the_running_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let repo = dir.path().join("repo");
+    support::init_repo(&repo);
+    let project = repo.to_str().unwrap();
+    let turns = json!([immediate_turn()]);
+    let _core = start_core(dir.path(), &data, &turns, &turns);
+    printed(&data, &["say", "hello", "--project", project]);
+    let second = |args: &[&str]| {
+        let args = [&["second-target", "--project", project], args].concat();
+        printed(&data, &args)
+    };
+
+    assert_eq!(second(&["show"]), "No second target.\n");
+    let saved = second(&["set", "test/integration", "--draft", "--label", "bug"]);
+    assert_eq!(
+        saved,
+        "also opens a pull request to test/integration; the first one is a draft, label bug\n"
+    );
+    assert_eq!(second(&["show"]), saved);
+    let json: serde_json::Value = serde_json::from_str(&second(&["show", "--json"])).unwrap();
+    assert_eq!(json["branch"], "test/integration");
+    assert_eq!(json["firstDraft"], true);
+    assert_eq!(
+        second(&["remove"]),
+        "tasks of this project now open one pull request\n"
+    );
+    assert_eq!(second(&["show", "--json"]), "null\n");
 }
 
 #[test]

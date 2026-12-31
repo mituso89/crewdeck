@@ -7,6 +7,7 @@ mod merge_change;
 mod moving;
 mod notices;
 mod project_checks;
+mod second_targets;
 mod service_keys;
 mod sharing;
 mod updates;
@@ -55,6 +56,7 @@ pub use notices::{
 pub use project_checks::{
     add_project_check, clean_check_folder, delete_project_check, set_check_minutes,
 };
+pub use second_targets::{remove_second_target, set_second_target};
 pub use service_keys::{add_service_key, delete_service_key, replace_service_key, service_keys};
 pub use sharing::{card_sharing, remove_card_link, set_share_cards, share_card};
 pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
@@ -237,13 +239,14 @@ pub async fn delete_schedule(
 
 pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
     let creating_link = state.forge.creating_link();
-    let (stored, projects, remembered_commands, project_checks, shared_cards) =
+    let (stored, projects, remembered_commands, project_checks, second_targets, shared_cards) =
         read(&state.store, |reader| {
             Ok((
                 reader.settings()?,
                 reader.projects()?,
                 reader.remembered_commands()?,
                 reader.project_checks()?,
+                reader.second_targets()?,
                 reader.shared_cards()?,
             ))
         })
@@ -266,6 +269,7 @@ pub async fn settings(state: &AppState) -> Result<SettingsView, CommandError> {
         projects,
         remembered_commands,
         project_checks,
+        second_targets,
         shared_cards,
         creating_link,
         crew_models: crewdeck_core::crew_models(),
@@ -1518,6 +1522,8 @@ pub fn run() -> Result<(), StartupError> {
             project_checks::set_check_minutes_command,
             project_checks::delete_project_check_command,
             project_checks::clean_check_folder_command,
+            second_targets::set_second_target_command,
+            second_targets::remove_second_target_command,
             code_hosts::code_hosts_command,
             code_hosts::save_code_host_command,
             code_hosts::remove_code_host_command,

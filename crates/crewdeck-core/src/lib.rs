@@ -5,6 +5,7 @@ mod device;
 mod hooks;
 mod merge_change;
 mod moving;
+mod second_targets;
 mod secrets;
 mod service_keys;
 mod sharing;
@@ -47,6 +48,7 @@ use crewdeck_types::{
 pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
+pub use second_targets::{remove_second_target, set_second_target};
 pub use secrets::{
     KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
     WindowsSecretStore, system_secret_store,
