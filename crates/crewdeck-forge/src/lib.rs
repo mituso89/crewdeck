@@ -1001,6 +1001,7 @@ impl Forge {
                     return TaskWork {
                         head: expected,
                         blocked: Some(error.to_string()),
+                        untested: None,
                         checks: RequiredChecks::default(),
                     };
                 }
@@ -1012,6 +1013,7 @@ impl Forge {
             Err(error) => Some(error.to_string()),
         };
         TaskWork {
+            untested: self.untested(state, &head).await,
             head,
             blocked,
             checks: RequiredChecks::default(),

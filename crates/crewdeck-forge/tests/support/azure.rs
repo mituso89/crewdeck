@@ -425,7 +425,14 @@ async fn answer(
                 json!({ "name": name, "objectId": head }),
             ])
         }
-        (Method::GET, path) if path.starts_with("/commits/") => list(&azure.commit_statuses),
+        (Method::GET, path) if path.starts_with("/commits/") => {
+            let mut requests = azure.earlier.iter().chain(&azure.request);
+            let is_head = |request: &Value| {
+                path.contains(&azure.commit_at(request["sourceRefName"].as_str().unwrap()))
+            };
+            assert!(requests.any(is_head), "{path}");
+            list(&azure.commit_statuses)
+        }
         (method, _) => panic!("unexpected call {method} {uri}"),
     }
 }

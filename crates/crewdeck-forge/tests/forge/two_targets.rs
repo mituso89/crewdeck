@@ -1,6 +1,6 @@
 use crewdeck_forge::FirstPullRequest;
 use crewdeck_git::{SecondCommit, SecondCommitMade};
-use crewdeck_types::TaskPullRequestState;
+use crewdeck_types::{DecisionOption, SecondTarget, TESTER_CONFIRMED_OPTION, TaskPullRequestState};
 
 use super::*;
 
@@ -286,4 +286,62 @@ async fn the_second_card_refuses_a_press_after_its_pull_request_moved() {
         "{outcome:?}"
     );
     assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn the_first_one_waits_until_the_tester_confirmed_the_work() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    let writer = fixture.store.writer();
+    writer
+        .set_second_target(SecondTarget {
+            project_id: task.project_id,
+            branch: SECOND.to_owned(),
+            first_draft: true,
+            first_label: None,
+            first_assignee: None,
+        })
+        .await
+        .unwrap();
+    fixture.forge.mark_first_pr_ready(task.id).await.unwrap();
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
+        .await
+        .unwrap();
+    let problem = async || match fixture.forge.merge_card(task.id, None).await.unwrap() {
+        MergeCardOutcome::Waiting { problem, .. } => problem,
+        other => panic!("expected a card: {other:?}"),
+    };
+    let not_confirmed = "the tester has not confirmed this work in test/integration yet";
+    assert!(problem().await.unwrap().contains(not_confirmed));
+
+    let second = writer.clone().on_second_target();
+    second
+        .record_pull_request_merged(task.id, SECOND_URL, head.as_str())
+        .await
+        .unwrap();
+    let card = writer
+        .emit_tester_card(
+            task.id,
+            SECOND_URL.to_owned(),
+            "With the tester".to_owned(),
+            "body".to_owned(),
+            CardShape::Decision {
+                options: [TESTER_CONFIRMED_OPTION, "tester-problem"]
+                    .map(|id| DecisionOption {
+                        id: id.to_owned(),
+                        label: id.to_owned(),
+                        recommended: false,
+                    })
+                    .to_vec(),
+                answer: None,
+                expired_at_ms: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(problem().await.unwrap().contains(not_confirmed));
+    fixture.answer(card.id, TESTER_CONFIRMED_OPTION).await;
+    assert_eq!(problem().await, None);
 }

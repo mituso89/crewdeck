@@ -1,10 +1,10 @@
 use crewdeck_git::{Git, SecondCommit, SecondCommitMade};
 use crewdeck_store::OpenedPullRequest;
-use crewdeck_types::TaskId;
+use crewdeck_types::{TESTER_CONFIRMED_OPTION, TaskId, TaskPullRequestState};
 
 use crate::{
-    Error, Forge, PullRequest, PullRequestState, READ_ATTEMPTS, Result, ensure_task_is_here,
-    host::NewPullRequest, host::TemplatePlace, lock_departure, text,
+    Error, Forge, PullRequest, PullRequestState, READ_ATTEMPTS, Result, TaskState, card,
+    ensure_task_is_here, host::NewPullRequest, host::TemplatePlace, lock_departure, text,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -127,6 +127,75 @@ impl Forge {
                 .await?;
         }
         Ok(status)
+    }
+
+    pub(crate) async fn untested(&self, state: &TaskState, head: &str) -> Option<String> {
+        if self.on_second_target {
+            return None;
+        }
+        match self.waits_for_tester(state, head).await {
+            Ok(None) => None,
+            Ok(Some(target)) => Some(format!(
+                "the tester has not confirmed this work in {target} yet"
+            )),
+            Err(error) => Some(format!(
+                "crewdeck could not read whether the tester confirmed this work: {error}"
+            )),
+        }
+    }
+
+    async fn waits_for_tester(&self, state: &TaskState, head: &str) -> Result<Option<String>> {
+        let (task_id, project_id) = (state.task.id, state.project.id);
+        let (wanted, requests) = self
+            .read_store(move |reader| {
+                Ok((
+                    reader.second_target(project_id)?,
+                    reader.task_pull_requests(task_id)?,
+                ))
+            })
+            .await?;
+        let Some(target) = wanted.map(|wanted| wanted.branch) else {
+            return Ok(None);
+        };
+        let Some(latest) = requests
+            .iter()
+            .rev()
+            .find(|request| request.target == target)
+        else {
+            return Ok(None);
+        };
+        let confirmed = latest.state == TaskPullRequestState::Merged
+            && state.cards.iter().any(|card| {
+                Some(card.id) == latest.tester_card_id
+                    && card::decision_answer(card) == Some(TESTER_CONFIRMED_OPTION)
+            });
+        if !confirmed {
+            return Ok(Some(target));
+        }
+        if latest.task_head == head {
+            return Ok(None);
+        }
+        let Some(first) = requests
+            .iter()
+            .rev()
+            .find(|request| request.target != target)
+        else {
+            return Ok(Some(target));
+        };
+        let has_new_work = self
+            .git(&state.project)
+            .has_new_work_for_second(&crewdeck_git::SecondTarget {
+                task_id,
+                first: &first.target,
+                second: &target,
+                head,
+                delivered: Some(&latest.task_head),
+                on_own_branch: true,
+                message: &state.task.title,
+            })
+            .await
+            .map_err(|error| Error::from_origin_on(error, state.words))?;
+        Ok(has_new_work.then_some(target))
     }
 
     pub(crate) async fn template(

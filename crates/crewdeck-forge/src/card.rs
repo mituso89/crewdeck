@@ -299,7 +299,7 @@ fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) 
             need,
         });
     }
-    let text = match (&work.blocked, held_back) {
+    let text = match (&work.blocked, held_back.as_ref().or(work.untested.as_ref())) {
         (Some(blocked), _) => format!("The work on this computer is not ready: {blocked}."),
         (None, Some(reason)) => format!("crewdeck does not merge this yet: {reason}."),
         (None, None) => return None,
@@ -371,7 +371,7 @@ fn body(
     } else {
         "<p>Checks: none reported</p>".to_owned()
     };
-    let local = if details.task_head == record.task_head {
+    let local = if details.head == record.commit_for(&details.task_head) {
         String::new()
     } else {
         format!(
