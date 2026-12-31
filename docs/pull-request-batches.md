@@ -98,7 +98,6 @@ The end of the checks is news, so there a new combined review can follow without
   On GitHub and GitLab, crewdeck then looks for a pull request that is behind the target branch and may still merge.
   Without that proof, it offers no shared card and says why.
 - **The project is on Azure DevOps.**
-  crewdeck cannot yet tell whether Azure DevOps accepts a branch that is behind its target, and a ready pull request is no proof there.
-  So for now each pull request keeps its own card, and crewdeck says why once for each target branch.
+  For now each pull request keeps its own card there, and crewdeck says why once for each target branch; the reason is in [Code hosts](code-hosts.md#what-merge-does-1).
 - **Fewer than two tasks fit together.**
 - **Your Git is older than 2.41.**
