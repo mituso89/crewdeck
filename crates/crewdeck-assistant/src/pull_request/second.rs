@@ -94,6 +94,13 @@ impl Second {
             .map(|asked| asked.card)
     }
 
+    fn card_shows(&self, commit: &str) -> bool {
+        latest_second(&self.state.events, &self.requests).is_some_and(|request| {
+            request.state == TaskPullRequestState::Open && request.head == commit
+        }) && open_merge_card(&second_target_events(&self.state.events), &self.state.cards)
+            .is_some()
+    }
+
     fn choice_without_test(&self) -> Option<&str> {
         self.untested_card().and_then(decision_answer)
     }
@@ -421,6 +428,7 @@ where
                 state,
                 git: second.git.clone(),
                 inspection: second.inspection.clone(),
+                has_request_card: second.card_shows(&change.head),
                 change,
             })
             .await
@@ -806,11 +814,23 @@ where
         if !local.has_required_checks(&state).await? {
             return Ok(false);
         }
+        let git = local.git(&state.project);
+        let worktree = match git.open_worktree(task_id).await {
+            Ok(worktree) => worktree,
+            Err(crewdeck_git::Error::NotFound(_)) => return Ok(false),
+            Err(error) => return Err(map_git_error(&error)),
+        };
+        let inspection = git
+            .inspect(&worktree)
+            .await
+            .map_err(|error| map_git_error(&error))?;
+        if inspection.head != open.task_head {
+            return Ok(false);
+        }
         let change = CommitIntoTarget {
             project_id: state.project.id,
             base: open.target.clone(),
-            base_head: local
-                .git(&state.project)
+            base_head: git
                 .target_on_origin(&open.target)
                 .await
                 .map_err(|error| map_git_error(&error))?,
@@ -862,7 +882,7 @@ where
         else {
             return Ok(None);
         };
-        let on_card = open_merge_card(&second_target_events(&state.events), &state.cards).is_some();
+        let on_card = second.card_shows(head);
         let news = match local.required_checks(&change).await?.standing() {
             CheckStanding::Passed if on_card => ChecksNews::Handled,
             CheckStanding::Passed => ChecksNews::Passed,

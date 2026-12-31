@@ -122,6 +122,7 @@ struct TaskState {
     review_html: Option<String>,
     record: Option<PullRequestRecord>,
     is_on_second_target: bool,
+    first_head: Option<String>,
     words: HostWords,
 }
 
@@ -1114,7 +1115,7 @@ impl Forge {
 
     async fn state(&self, task_id: TaskId) -> Result<TaskState> {
         let on_second_target = self.on_second_target;
-        let (task, project, events, cards, requests) = self
+        let (task, project, events, cards, requests, first_head) = self
             .read_store(move |reader| {
                 let task =
                     reader
@@ -1131,11 +1132,20 @@ impl Forge {
                 })?;
                 let mut events = reader.events(task_id)?;
                 let mut requests = Vec::new();
+                let mut first_head = None;
                 if on_second_target {
+                    first_head = card::latest_pull_request(&events).map(|first| first.head);
                     events = second_target_events(&events);
                     requests = reader.task_pull_requests(task_id)?;
                 }
-                Ok((task, project, events, reader.cards(task_id)?, requests))
+                Ok((
+                    task,
+                    project,
+                    events,
+                    reader.cards(task_id)?,
+                    requests,
+                    first_head,
+                ))
             })
             .await?;
         let record = card::latest_pull_request(&events).map(|record| {
@@ -1159,6 +1169,7 @@ impl Forge {
             cards,
             record,
             is_on_second_target: on_second_target,
+            first_head,
         };
         if let Some(record) = &state.record {
             let is_own_change = record.task_head != record.head

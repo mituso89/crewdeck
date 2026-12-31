@@ -874,6 +874,129 @@ async fn the_clock_moves_the_second_pull_request_when_its_target_moved_into_a_co
 }
 
 #[tokio::test]
+async fn newer_work_reaches_an_open_second_pull_request_when_its_checks_passed() {
+    let (fixture, gh) = fixture_with(6, &[], &[]).await;
+    add_check(&fixture, "git --version").await;
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    let newer = commit_in(&running.worktree(), "hello again\n");
+
+    running.fixture.post_user("offer the newer work").await;
+    let offered = || {
+        running
+            .requests()
+            .iter()
+            .any(|request| request.target == SECOND && request.head == newer)
+    };
+    wait_until(offered, "the newer work in the second pull request").await;
+
+    let card = running.card(INTO_SECOND).await;
+    assert!(card.body_html.contains(SECOND_URL), "{}", card.body_html);
+    assert_eq!(running.open().len(), 1, "{:?}", running.open());
+    answer(&running.fixture, &card, "merge").await;
+    running.card(WITH_TESTER).await;
+    assert_eq!(running.pr(1)["headRefOid"], newer.as_str());
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn newer_work_that_fails_beside_an_open_second_pull_request_gets_its_own_card() {
+    let (fixture, gh) = fixture_with(8, &[], &[]).await;
+    let other = other_computer(&fixture);
+    let repo = fixture.dir.path().join("repo");
+    commit_on(&other, SECOND, "notes.txt", "integration\n");
+    let main = commit_on(&other, "main", "notes.txt", "main\n");
+    run_git(&repo, &["pull", "-q", "--ff-only", "origin", "main"]);
+    run_git(&repo, &["tag", "needed", "main~1"]);
+    add_check(&fixture, "git merge-base --is-ancestor needed HEAD").await;
+    let running = Running::start((fixture, gh)).await;
+    let older = running.card(INTO_SECOND).await;
+    let before = running.requests();
+
+    run_git(&repo, &["tag", "-f", "needed", &main]);
+    let newer = commit_in(&running.worktree(), "hello again\n");
+    running.fixture.post_user("offer the newer work").await;
+    let failed = running.card(FAILED).await;
+    assert!(failed.body_html.contains(SECOND), "{}", failed.body_html);
+    assert_eq!(option_ids(&failed), [CHECK_AGAIN_OPTION, "discard"]);
+    assert!(
+        running
+            .open()
+            .iter()
+            .any(|card| card.body_html.contains(SECOND_URL)),
+        "{:?}",
+        running.open()
+    );
+    assert_eq!(running.requests().last(), before.last());
+    assert!(older.body_html.contains(SECOND_URL), "{}", older.body_html);
+
+    run_git(&repo, &["tag", "-f", "needed", "main~1"]);
+    answer(&running.fixture, &failed, CHECK_AGAIN_OPTION).await;
+    let offered = || {
+        running
+            .requests()
+            .iter()
+            .any(|request| request.target == SECOND && request.task_head == newer)
+    };
+    wait_until(offered, "the newer work in the second pull request").await;
+    running.card(INTO_SECOND).await;
+    wait_until(|| running.open().len() == 1, "one card").await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn the_clock_checks_no_older_commit_while_the_task_has_newer_work() {
+    let (mut fixture, gh) = fixture_with(6, &[], &[]).await;
+    fixture.pull_request_poll = Duration::from_millis(50);
+    let other = other_computer(&fixture);
+    add_check(&fixture, "git --version").await;
+    let running = Running::start((fixture, gh)).await;
+    running.card(INTO_SECOND).await;
+    let checked_against = |target: &str| {
+        events(&running.fixture, running.task.id)
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                TaskEventKind::ChecksStarted {
+                    base_head, head, ..
+                } if base_head == target => Some(head),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let older = git_output(&running.worktree(), &["rev-parse", "HEAD"]);
+    let target = commit_on(&other, SECOND, "notes.txt", "one\n");
+    wait_until(
+        || checked_against(&target) == [older.as_str()],
+        "the open pull request to be checked against its new target",
+    )
+    .await;
+
+    let newer = commit_in(&running.worktree(), "hello again\n");
+    let target = commit_on(&other, SECOND, "notes.txt", "two\n");
+    let looks = running.gh.commands("view");
+    wait_until(
+        || running.gh.commands("view") >= looks + 6,
+        "the clock to look again",
+    )
+    .await;
+    assert!(checked_against(&target).is_empty());
+
+    running.fixture.post_user("offer the newer work").await;
+    wait_until(
+        || {
+            running
+                .requests()
+                .iter()
+                .any(|request| request.target == SECOND && request.head == newer)
+        },
+        "the newer work in the second pull request",
+    )
+    .await;
+    assert_eq!(checked_against(&target), [newer.as_str()]);
+    running.stop().await;
+}
+
+#[tokio::test]
 async fn work_that_is_not_settled_stays_off_the_second_target() {
     let later = [immediate_turn(), settle_turn()];
     let (mut fixture, gh) = fixture_with(1, &later, &[]).await;

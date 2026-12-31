@@ -84,6 +84,9 @@ Only work that passed the checks and review for the first pull request, and is i
 While a crewmate has newer commits that are not finished, crewdeck leaves the second pull request as it is.
 `Check again` on its card then shows a note that says so.
 
+When both pull requests come from the task branch, newer work is in both as soon as crewdeck pushes it.
+The second card then says that this work is not ready for the tester's branch yet, and offers no `Merge` until the checks for that branch have passed.
+
 ## When there is nothing to add for the tester
 
 Sometimes crewdeck has nothing to put into the tester's branch, although no tester confirmed this work:
@@ -109,7 +112,8 @@ If a crewmate's solution left the change out, tell the assistant; the crewmate c
 ## When a required check fails for the second target
 
 If the second pull request is not open yet, a card shows the results, with `Check again` and `Discard`.
-If it is open, its own card shows them.
+If it is open with that commit, its own card shows them.
+When newer work of the task fails while the second pull request still offers the earlier work, the newer results get a card of their own.
 The assistant gets the output and has the crewmate fix the cause.
 
 ## Limits

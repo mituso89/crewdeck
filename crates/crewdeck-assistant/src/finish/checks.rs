@@ -4,7 +4,7 @@ use crewdeck_mcp::AssistantToolError;
 use crewdeck_store::{AssistantAction, LocalMergeCardDetails};
 use crewdeck_types::{
     CHECK_AGAIN_OPTION, Card, CardShape, CheckStanding, CommitIntoTarget, DecisionOption,
-    RequiredChecks, TaskEvent, TaskEventKind, TaskId, second_target_events,
+    RequiredChecks, TaskEvent, TaskEventKind, TaskId,
 };
 
 use super::{
@@ -70,6 +70,7 @@ pub(crate) struct SecondChange {
     pub(crate) git: Git,
     pub(crate) inspection: Inspection,
     pub(crate) change: CommitIntoTarget,
+    pub(crate) has_request_card: bool,
 }
 
 impl<C> LocalFinish<C>
@@ -196,6 +197,7 @@ where
             git,
             inspection,
             change,
+            has_request_card,
         } = second;
         let checked = Checked {
             on_card: CommitIntoTarget {
@@ -204,8 +206,7 @@ where
             },
             is_second: true,
             other_target: Some(inspection.base.clone()),
-            has_request_card: open_merge_card(&second_target_events(&state.events), &state.cards)
-                .is_some(),
+            has_request_card,
             needs_rebase: false,
             state,
             git,

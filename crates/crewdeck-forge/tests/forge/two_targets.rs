@@ -1,7 +1,7 @@
 use crewdeck_forge::FirstPullRequest;
 use crewdeck_git::{SecondCommit, SecondCommitMade};
 use crewdeck_types::{
-    DecisionOption, OPEN_FOR_TESTER_OPTION, SecondTarget, TESTER_CONFIRMED_OPTION,
+    DecisionOption, OPEN_FOR_TESTER_OPTION, PullRequestNeed, SecondTarget, TESTER_CONFIRMED_OPTION,
     TaskPullRequestState, WITHOUT_TESTER_OPTION,
 };
 
@@ -321,6 +321,99 @@ async fn the_second_card_refuses_a_press_after_its_pull_request_moved() {
         refused(&outcome).contains("moved from commit"),
         "{outcome:?}"
     );
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn newer_work_that_crewdeck_pushed_is_not_blamed_on_someone_else() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
+        .await
+        .unwrap();
+    let second = fixture.forge.on_second_target();
+    let shown = async || {
+        let outcome = second.merge_card(task.id, None).await.unwrap();
+        let MergeCardOutcome::Waiting { card, problem, .. } = outcome else {
+            panic!("expected a card for the second target, got {outcome:?}");
+        };
+        let need = fixture
+            .events(task.id)
+            .into_iter()
+            .rev()
+            .find_map(|event| match event {
+                TaskEventKind::OnSecondTarget { step } => match *step {
+                    TaskEventKind::PullRequestMergeCardPosted { need, .. } => Some(need),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap();
+        (card, problem.unwrap_or_default(), need)
+    };
+    let (offered, ..) = shown().await;
+    assert_eq!(option_ids(&offered)[0], MERGE_OPTION_ID);
+
+    let worktree = fixture.worktrees.join(task.id.to_string());
+    write_file(&worktree, "feature.txt", "better feature\n");
+    git(&worktree, &argv!["commit", "-qam", "better"]);
+    let newer = git(&worktree, &argv!["rev-parse", "HEAD"]);
+    let writer = fixture.store.writer();
+    let command = "git --version".parse().unwrap();
+    writer
+        .add_project_check(task.project_id, command, 30)
+        .await
+        .unwrap();
+    fixture
+        .forge
+        .open_first_pr(task.id, &newer, &first_as_asked())
+        .await
+        .unwrap();
+    let task_branch = Git::branch_name(task.id);
+    assert_eq!(fixture.pr(1)["headRefName"], task_branch.as_str());
+    assert_eq!(fixture.remote_branch_head(&task_branch), newer);
+
+    fixture.answer(offered.id, MERGE_OPTION_ID).await;
+    let outcome = second.merge_answered(offered.id).await.unwrap();
+    assert!(
+        refused(&outcome).contains("moved from commit"),
+        "{outcome:?}"
+    );
+    let (card, problem, need) = shown().await;
+    assert!(!problem.contains("Someone else"), "{problem}");
+    assert!(problem.contains("newer work"), "{problem}");
+    assert!(problem.contains(&newer[..12]), "{problem}");
+    assert!(problem.contains("has not run"), "{problem}");
+    assert_eq!(need, None);
+    assert_eq!(option_ids(&card)[0], CHECK_AGAIN_OPTION_ID);
+
+    let change = CommitIntoTarget {
+        project_id: task.project_id,
+        base: SECOND.to_owned(),
+        base_head: fixture.remote_branch_head(SECOND),
+        head: newer,
+    };
+    writer.start_checks(task.id, change, false).await.unwrap();
+    let waiting = fixture.store.reader().unwrap().next_waiting_check();
+    let run = waiting.unwrap().unwrap().id;
+    writer.begin_check_run(run).await.unwrap();
+    writer
+        .end_check_run(run, CheckResult::Failed, String::new())
+        .await
+        .unwrap();
+    let (_, problem, need) = shown().await;
+    assert!(problem.contains("did not pass"), "{problem}");
+    assert_eq!(need, Some(PullRequestNeed::FailedCheck));
+
+    let mut state = fixture.state();
+    state["prs"][1]["pinnedHead"] = Value::from(true);
+    state["prs"][1]["headRefOid"] = Value::from("d".repeat(40));
+    fixture.write_state(&state);
+    let (_, problem, need) = shown().await;
+    assert!(problem.contains("Someone else"), "{problem}");
+    assert_eq!(need, Some(PullRequestNeed::Attention));
     assert_eq!(fixture.merges_sent(), 0);
 }
 

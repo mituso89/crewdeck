@@ -237,6 +237,9 @@ pub(crate) fn merge_problem(
     now_ms: i64,
 ) -> Option<Problem> {
     if status.head != record.head {
+        if state.first_head.as_ref() == Some(&status.head) {
+            return Some(newer_work_problem(status, work));
+        }
         return Some(Problem::needs(
             PullRequestNeed::Attention,
             format!(
@@ -279,6 +282,26 @@ pub(crate) fn merge_problem(
                 )
             })
         })
+}
+
+fn newer_work_problem(status: &PullRequest, work: &TaskWork) -> Problem {
+    let text = format!(
+        "The task's newer work, commit {}, is in the {} now, but it is not ready for {} yet",
+        short_head(&status.head),
+        status.words.request,
+        status.base
+    );
+    if work.head != status.head {
+        return Problem::waiting(format!("{text}."));
+    }
+    Problem {
+        text: match work.checks.hold_back_reason(&status.head) {
+            Some(reason) => format!("{text}: {reason}."),
+            None => format!("{text}."),
+        },
+        need: (work.checks.standing() == CheckStanding::Failed)
+            .then_some(PullRequestNeed::FailedCheck),
+    }
 }
 
 fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
