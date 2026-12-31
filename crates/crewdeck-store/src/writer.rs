@@ -1,6 +1,7 @@
 mod batches;
 mod checks;
 mod moving;
+mod requests;
 mod second_targets;
 
 pub use batches::{ClosingNote, LANDED_TOGETHER_REASON};
@@ -22,6 +23,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use moving::NewMovedTask;
+pub use requests::RequestStart;
 pub use second_targets::OpenedPullRequest;
 
 use crate::queries::CardOrigin;
@@ -195,11 +197,25 @@ impl Writer {
         self.write_with_hook(op, |_| {}).await
     }
 
+    async fn write_with_hook<T, F, H>(&self, op: F, hook: H) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
+        H: FnOnce(&T) + Send + 'static,
+    {
+        let changes_version = self.changes_version.clone();
+        self.run(op, move |value| {
+            hook(value);
+            changes_version.send_modify(|version| *version += 1);
+        })
+        .await
+    }
+
     #[expect(
         clippy::map_err_ignore,
         reason = "a closed queue or reply channel carries no cause beyond Error::Closed"
     )]
-    async fn write_with_hook<T, F, H>(&self, op: F, hook: H) -> Result<T>
+    async fn run<T, F, H>(&self, op: F, done: H) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
@@ -207,12 +223,10 @@ impl Writer {
     {
         let (reply, response) = oneshot::channel();
         let clock = Arc::clone(&self.clock);
-        let changes_version = self.changes_version.clone();
         let job: Job = Box::new(move |conn| {
             let result = in_transaction(conn, op, clock.as_ref());
             if let Ok(value) = &result {
-                hook(value);
-                changes_version.send_modify(|version| *version += 1);
+                done(value);
             }
             let _ = reply.send(result);
         });
@@ -547,6 +561,17 @@ impl Writer {
     pub async fn set_stay_awake(&self, on: bool) -> Result<()> {
         self.write(move |tx, _now| {
             tx.execute("UPDATE app_settings SET stay_awake = ?1 WHERE id = 1", [on])?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_let_computers_in(&self, on: bool) -> Result<()> {
+        self.write(move |tx, _now| {
+            tx.execute(
+                "UPDATE app_settings SET let_computers_in = ?1 WHERE id = 1",
+                [on],
+            )?;
             Ok(())
         })
         .await

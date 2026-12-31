@@ -87,7 +87,7 @@ impl Computer {
     }
 
     fn tasks(&self) -> Vec<Task> {
-        self.store.reader().unwrap().snapshot().unwrap().tasks
+        self.store.reader().unwrap().all_tasks().unwrap()
     }
 }
 

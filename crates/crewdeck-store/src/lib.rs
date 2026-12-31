@@ -41,7 +41,7 @@ pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};
 pub use writer::{
     ClosingNote, LANDED_TOGETHER_REASON, LocalMergeCardDetails, LocalMergeDetails, NewAgentSession,
-    NewMovedTask, OpenedPullRequest, PullRequestCardDetails, Writer,
+    NewMovedTask, OpenedPullRequest, PullRequestCardDetails, RequestStart, Writer,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,6 +54,7 @@ pub struct StoredSettings {
     pub reviewer_agent: Option<AgentKind>,
     pub notify_cards: bool,
     pub stay_awake: bool,
+    pub let_computers_in: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
