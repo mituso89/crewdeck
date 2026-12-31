@@ -291,12 +291,61 @@ fn a_comment_without_a_card_goes_only_to_the_own_ticket_of_its_task() {
 
     for change in [
         "UPDATE ticket_writes SET ticket = 4313 WHERE id = 'a'",
+        "UPDATE ticket_writes SET task_id = 'other' WHERE id = 'a'",
+        "UPDATE ticket_writes SET organization = 'dev.azure.com/other' WHERE id = 'a'",
+        "UPDATE ticket_writes SET azure_project = 'Other' WHERE id = 'a'",
         "UPDATE ticket_writes SET card_id = NULL WHERE id = 'b'",
-        "UPDATE task_tickets SET ticket = 4313",
-        "DELETE FROM task_tickets",
     ] {
         assert!(upgraded.raw.execute(change, []).is_err(), "{change}");
     }
+    let changed = upgraded
+        .raw
+        .execute(
+            "UPDATE ticket_writes SET ticket = 4312, card_id = NULL WHERE id = 'b'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn a_wrong_own_ticket_can_be_corrected_after_a_comment_went_to_it() {
+    let upgraded = upgraded();
+    let comment = |id: &str, ticket: i64| {
+        format!(
+            "'{id}', 'task', 'dev.azure.com/example', 'Harbor', 'comment', {ticket}, 'done', NULL, 2, NULL, 1, NULL"
+        )
+    };
+    let run = |change: &str| {
+        let changed = upgraded
+            .raw
+            .execute(change, [])
+            .unwrap_or_else(|error| panic!("{change}: {error}"));
+        assert_eq!(changed, 1, "{change}");
+    };
+    upgraded.takes(TASK_TICKET, OWN_TICKET);
+    upgraded.takes(TICKET_WRITE, &comment("old", 4312));
+    upgraded.takes(TICKET_WRITE, &comment("older", 4312));
+
+    run("UPDATE task_tickets SET ticket = 4313");
+    run("UPDATE ticket_writes SET result = 'sent', ended_at_ms = 3 WHERE id = 'old'");
+    let old = upgraded
+        .raw
+        .query_row(
+            "SELECT ticket, result FROM ticket_writes WHERE id = 'old'",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(old, (4312, "sent".to_owned()));
+    upgraded.refuses(TICKET_WRITE, &comment("next", 4312));
+    upgraded.takes(TICKET_WRITE, &comment("next", 4313));
+
+    run("DELETE FROM task_tickets");
+    run(
+        "UPDATE ticket_writes SET ticket = 4312, result = 'failed', ended_at_ms = 4 WHERE id = 'older'",
+    );
+    upgraded.refuses(TICKET_WRITE, &comment("last", 4313));
 }
 
 #[test]

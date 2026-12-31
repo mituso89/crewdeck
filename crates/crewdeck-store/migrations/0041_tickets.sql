@@ -11,8 +11,7 @@ CREATE TABLE task_tickets (
     azure_project TEXT NOT NULL CHECK (azure_project <> ''),
     ticket INTEGER NOT NULL CHECK (ticket > 0),
     source TEXT NOT NULL CHECK (source <> ''),
-    created_at_ms INTEGER NOT NULL,
-    UNIQUE (task_id, organization, azure_project, ticket)
+    created_at_ms INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE ticket_writes (
@@ -29,9 +28,6 @@ CREATE TABLE ticket_writes (
     detail TEXT,
     created_at_ms INTEGER NOT NULL,
     ended_at_ms INTEGER,
-    ticket_without_card INTEGER GENERATED ALWAYS AS (CASE WHEN card_id IS NULL THEN ticket END) STORED,
-    FOREIGN KEY (task_id, organization, azure_project, ticket_without_card)
-        REFERENCES task_tickets (task_id, organization, azure_project, ticket),
     CHECK (kind = 'comment' OR card_id IS NOT NULL),
     CHECK (ticket IS NOT NULL OR (kind = 'create' AND result IS NOT 'sent')),
     CHECK ((result IS NULL) = (ended_at_ms IS NULL)),
@@ -39,3 +35,26 @@ CREATE TABLE ticket_writes (
 ) STRICT;
 
 CREATE INDEX ticket_writes_by_task ON ticket_writes (task_id, created_at_ms);
+
+CREATE TRIGGER ticket_writes_own_ticket_on_save BEFORE INSERT ON ticket_writes
+WHEN NEW.card_id IS NULL AND NOT EXISTS (
+    SELECT 1 FROM task_tickets
+    WHERE task_id = NEW.task_id AND organization = NEW.organization
+        AND azure_project = NEW.azure_project AND ticket = NEW.ticket
+)
+BEGIN
+    SELECT RAISE(ABORT, 'a comment without a card goes only to the task''s own ticket');
+END;
+
+CREATE TRIGGER ticket_writes_own_ticket_on_change BEFORE UPDATE ON ticket_writes
+WHEN NEW.card_id IS NULL
+    AND (NEW.task_id, NEW.organization, NEW.azure_project, NEW.ticket, NEW.card_id)
+        IS NOT (OLD.task_id, OLD.organization, OLD.azure_project, OLD.ticket, OLD.card_id)
+    AND NOT EXISTS (
+        SELECT 1 FROM task_tickets
+        WHERE task_id = NEW.task_id AND organization = NEW.organization
+            AND azure_project = NEW.azure_project AND ticket = NEW.ticket
+    )
+BEGIN
+    SELECT RAISE(ABORT, 'a comment without a card goes only to the task''s own ticket');
+END;
