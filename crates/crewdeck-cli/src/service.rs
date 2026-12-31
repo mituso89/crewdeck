@@ -7,12 +7,12 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crewdeck_core::{DataDirLock, LOCK_WAIT};
+use crewdeck_core::{CONTROL_FILE, Control, DataDirLock, LOCK_WAIT};
 use crewdeck_types::clean_program_env;
 use launchd::Launchd;
 use systemd::Systemd;
 
-use crate::{CONTROL_FILE, Control, client, control_answers};
+use crate::{client, control_answers};
 
 macro_rules! print_line {
     ($($line:tt)*) => {{
@@ -271,8 +271,12 @@ fn write_definition(file: &Path, definition: &str) -> Result<(), String> {
 }
 
 fn remove_definition(file: &Path) -> Result<(), String> {
-    crate::remove_if_exists(file)
-        .map_err(|error| format!("{} could not be removed: {error}", file.display()))
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{} could not be removed: {error}", file.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn wait_until_ready<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<(), String> {

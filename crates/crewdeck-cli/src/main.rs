@@ -6,10 +6,9 @@ mod second_targets;
 mod service;
 mod service_keys;
 
-use std::fmt::Write as _;
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
-use std::net::Ipv4Addr;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -18,30 +17,29 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::http::StatusCode;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
+use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
-    AgentProfiles, AssistantEvent, AssistantSeat, AwakeKeeper, CodeHosts, DataDirLock, Hooks,
-    KEYS_IN_MEMORY_NOTICE, ServiceKeys, SystemAwake, TaskMover, inside_wsl, system_secret_store,
-    watch_work,
+    AgentProfiles, AssistantEvent, AssistantSeat, AwakeKeeper, CONTROL_FILE, Control, Core,
+    CoreParts, DOOR_PING_PATH, DOOR_REQUEST_PATH, DataDirLock, Door, Host, KEYS_IN_MEMORY_NOTICE,
+    SystemAwake, inside_wsl, remove_old_control_files, system_secret_store, watch_work,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
-    AGENT_SESSION_VAR, AgentKind, AnswerCard, CHECK_MINUTES, Card, CardId, CardShape, CareLevel,
-    CommandError, CreateSchedule, FinishMode, HookEvent, HookKind, InboxMessage, Keys, Project,
-    Schedule, ScheduleId, ScheduleRule, SetSchedulePaused, Snapshot, SubmitText, TaskEventKind,
-    TaskId, WorkerLocation, keys_stay_in_memory, latest_review, latest_review_request,
+    AGENT_SESSION_VAR, AddProject, AgentKind, AnswerCard, AppSwitch, CHECK_MINUTES, CardId,
+    CardShape, CareLevel, CommandError, CoreAnswer, CoreCommand, CoreReply, CoreRequest,
+    CreateSchedule, FinishMode, HookEvent, HookKind, Keys, NotificationProblem, Project, ProjectId,
+    RequestId, Schedule, ScheduleId, ScheduleRule, SetAppSwitch, SetAssistantAgent, SetFinishMode,
+    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
+    SetReviewerAgent, SetSchedulePaused, SetWorkerLocation, SettingsView, Snapshot, SubmitText,
+    TaskEventKind, TaskId, WorkerLocation, keys_stay_in_memory, latest_review,
+    latest_review_request,
 };
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 use second_targets::SecondTargetCommand;
 
@@ -58,12 +56,11 @@ macro_rules! print_error_line {
 }
 
 const AUTOMATIC: &str = "auto";
-const CONTROL_FILE: &str = "cli-control.json";
 const CONTROL_POLL: Duration = Duration::from_millis(25);
 const CONTROL_WAIT: Duration = Duration::from_secs(5);
 const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const CONTROL_ANSWER_WAIT: Duration = Duration::from_secs(30);
-const CONTROL_STOP_WAIT: Duration = Duration::from_secs(5);
+const OTHER_ANSWER: &str = "the crewdeck core answered something else than it was asked; use the crewdeck-cli of the same version as the running core";
 
 #[derive(Parser)]
 #[command(
@@ -147,6 +144,9 @@ enum Command {
     OpenMoved {
         moved_id: String,
     },
+    LetComputersIn {
+        state: Option<OnOff>,
+    },
     Schedule {
         #[command(subcommand)]
         command: ScheduleCommand,
@@ -167,6 +167,12 @@ enum Command {
         #[command(subcommand)]
         command: CodeHostCommand,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -320,108 +326,17 @@ enum HookCommand {
     },
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Control {
-    url: String,
-    token: String,
+struct CliHost {
+    follow: mpsc::UnboundedSender<bool>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SayRequest {
-    project_path: String,
-    text: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProjectSettingRequest {
-    project_path: String,
-    value: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AnswerRequest {
-    card_id: CardId,
-    choice: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreateScheduleRequest {
-    project_path: String,
-    name: String,
-    text: String,
-    rule: ScheduleRule,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreateScheduleResponse {
-    schedule: Schedule,
-    project: Project,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ScheduleRequest {
-    schedule_id: ScheduleId,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SayResponse {
-    message: InboxMessage,
-    project: Project,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppSettingRequest {
-    value: String,
-}
-
-type Crew = crewdeck_crew::CrewSupervisor<crewdeck_acp::AcpRuntime>;
-
-#[derive(Clone)]
-struct ControlState {
-    assistant_changed: Arc<Notify>,
-    crew: watch::Receiver<Option<Crew>>,
-    data_dir: Arc<Path>,
-    mover: TaskMover,
-    code_hosts: Arc<CodeHosts>,
-    service_keys: Arc<ServiceKeys>,
-    hooks: Arc<Hooks>,
-    store: Arc<Store>,
-    token: Arc<str>,
-}
-
-struct ApiError(StatusCode, CommandError);
-
-struct ControlFile {
-    path: PathBuf,
-}
-
-impl ControlFile {
-    fn write(data_dir: &Path, control: &Control) -> std::io::Result<Self> {
-        write_control_file(data_dir, control)?;
-        Ok(Self {
-            path: data_dir.join(CONTROL_FILE),
-        })
+impl Host for CliHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
     }
-}
 
-impl Drop for ControlFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        (self.0, Json(self.1)).into_response()
+    fn follow_assistant_setting(&self, retry_if_down: bool) {
+        let _ = self.follow.send(retry_if_down);
     }
 }
 
@@ -469,6 +384,7 @@ impl Command {
             | Self::ServiceKey { .. }
             | Self::Hook { .. }
             | Self::CodeHost { .. }
+            | Self::LetComputersIn { state: Some(_) }
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
@@ -485,6 +401,7 @@ impl Command {
             | Self::Task { .. }
             | Self::Cards { .. }
             | Self::BuilderModel { model: None }
+            | Self::LetComputersIn { state: None }
             | Self::CrewAgent { agent: None }
             | Self::AssistantAgent { agent: None }
             | Self::ReviewerAgent { agent: None } => false,
@@ -526,6 +443,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::CrewAgent { agent } => crew_agent(&data_dir, cli.project, agent.as_deref()).await,
         Command::AssistantAgent { agent } => assistant_agent(&data_dir, agent.as_deref()).await,
         Command::ReviewerAgent { agent } => reviewer_agent(&data_dir, agent.as_deref()).await,
+        Command::LetComputersIn { state } => let_computers_in(&data_dir, state).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
         Command::Move { task_id, confirm } => moving::move_task(&data_dir, &task_id, confirm).await,
@@ -591,8 +509,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
-    remove_if_exists(&data_dir.join(CONTROL_FILE)).map_err(|error| error.to_string())?;
-    remove_if_exists(&control_temp_path(data_dir)).map_err(|error| error.to_string())?;
+    remove_old_control_files(data_dir).map_err(|error| error.to_string())?;
+    let device_id = lock.device_id().map_err(|error| error.to_string())?;
     let store = Arc::new(
         Store::open(data_dir.join(crewdeck_core::DB_FILE)).map_err(|error| error.to_string())?,
     );
@@ -615,103 +533,38 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             .await
             .map_err(|error| error.message)?;
     }
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|error| error.to_string())?;
-    let address = listener.local_addr().map_err(|error| error.to_string())?;
-    let token = random_token()?;
-    let control = Control {
-        url: format!("http://{address}"),
-        token,
-    };
-    let assistant_changed = Arc::new(Notify::new());
-    let (crew, crew_of_seat) = watch::channel(None);
     if keys_stay_in_memory() {
         print_error_line!("crewdeck-cli: {KEYS_IN_MEMORY_NOTICE}");
     }
-    let service_keys = Arc::new(ServiceKeys::new(
-        Arc::clone(&store),
-        system_secret_store(inside_wsl()),
-    ));
-    let hooks = Arc::new(Hooks::new(
-        Arc::clone(&store),
-        Arc::clone(&service_keys),
-        data_dir,
-    ));
-    let app = Router::new()
-        .route("/ping", get(ping_handler))
-        .route("/say", post(say_handler))
-        .route("/answer", post(answer_handler))
-        .route("/move/preview", post(moving::preview_handler))
-        .route("/move", post(moving::move_handler))
-        .route("/moved", post(moving::moved_handler))
-        .route("/moved/open", post(moving::open_handler))
-        .route("/care", post(care_handler))
-        .route("/worker-location", post(worker_location_handler))
-        .route("/finish-mode", post(finish_mode_handler))
-        .route("/second-target/set", post(second_targets::set_handler))
-        .route(
-            "/second-target/remove",
-            post(second_targets::remove_handler),
-        )
-        .route("/reviewer-model", post(reviewer_model_handler))
-        .route("/builder-model", post(builder_model_handler))
-        .route("/schedules/create", post(create_schedule_handler))
-        .route("/schedules/pause", post(pause_schedule_handler))
-        .route("/schedules/resume", post(resume_schedule_handler))
-        .route("/schedules/delete", post(delete_schedule_handler))
-        .route("/checks/add", post(checks::add_handler))
-        .route("/checks/time", post(checks::time_handler))
-        .route("/checks/delete", post(checks::delete_handler))
-        .route("/checks/clean", post(checks::clean_handler))
-        .route("/code-hosts", post(code_hosts::list_handler))
-        .route("/code-hosts/add", post(code_hosts::add_handler))
-        .route("/code-hosts/delete", post(code_hosts::delete_handler))
-        .route("/service-keys", post(service_keys::list_handler))
-        .route("/service-keys/add", post(service_keys::add_handler))
-        .route("/service-keys/delete", post(service_keys::delete_handler))
-        .route("/hooks", post(hooks::list_handler))
-        .route("/hooks/add", post(hooks::add_handler))
-        .route("/hooks/enable", post(hooks::enable_handler))
-        .route("/hooks/delete", post(hooks::delete_handler))
-        .route("/crew-agent", post(crew_agent_handler))
-        .route("/assistant-agent", post(assistant_agent_handler))
-        .route("/reviewer-agent", post(reviewer_agent_handler))
-        .with_state(ControlState {
-            assistant_changed: Arc::clone(&assistant_changed),
-            crew: crew_of_seat,
-            data_dir: Arc::from(data_dir),
-            mover: TaskMover::new(Arc::clone(&store), data_dir),
-            hooks: Arc::clone(&hooks),
-            code_hosts: Arc::new(CodeHosts::new(
-                Arc::clone(&store),
-                Arc::clone(&service_keys),
-            )),
-            service_keys: Arc::clone(&service_keys),
-            store: Arc::clone(&store),
-            token: Arc::from(control.token.as_str()),
-        });
-    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(async move {
-        let result = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = stop_rx.await;
-            })
-            .await;
-        if let Err(error) = result {
-            print_error_line!("crewdeck-cli: the control server stopped with an error: {error}");
-        }
-    });
-    let control_file = ControlFile::write(data_dir, &control).map_err(|error| error.to_string())?;
+    let (follow, assistant_changed) = mpsc::unbounded_channel();
+    let inside_wsl = inside_wsl();
+    let core = Arc::new(Core::new(CoreParts {
+        store: Arc::clone(&store),
+        data_dir: data_dir.to_path_buf(),
+        check_root: data_dir.to_path_buf(),
+        secrets: system_secret_store(false),
+        service_secrets: system_secret_store(inside_wsl),
+        profiles,
+        check_profiles: AgentKind::ALL
+            .into_iter()
+            .map(|agent| (agent, AgentProfile::for_agent(agent)))
+            .collect(),
+        inside_wsl,
+        host: Arc::new(CliHost { follow }),
+    }));
+    let door = Door::open(Arc::clone(&core), device_id)
+        .await
+        .map_err(|error| error.to_string())?;
     let timers = crewdeck_core::start_timers(Arc::clone(&store));
-    let hook_driver = hooks.start();
+    let hook_driver = core.hooks.start();
     let keeper = keep_awake(&store);
+    let service_keys = Arc::clone(&core.service_keys);
     let mut interrupted = None;
     let seat = crewdeck_core::start_assistant_unless_quit(
         Arc::clone(&store),
         data_dir,
-        profiles.assistant_runtime(agent),
-        profiles.crew_runtimes(),
+        core.profiles.assistant_runtime(agent),
+        core.profiles.crew_runtimes(),
         Keys::new(service_keys),
         async { interrupted = Some((&mut stop).await) },
     )
@@ -722,10 +575,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         report_startup(&seat);
         follower = Some(tokio::spawn(follow_assistant_setting(
             seat,
-            Arc::clone(&store),
-            profiles,
+            Arc::clone(&core),
             assistant_changed,
-            crew,
             quit_requested,
         )));
         print_line!(
@@ -740,12 +591,11 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     interrupted
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-    drop(control_file);
     if let Some(keeper) = keeper {
         keeper.stop();
     }
-    let _ = stop_tx.send(());
-    let _ = tokio::time::timeout(CONTROL_STOP_WAIT, server).await;
+    door.close().await;
+    core.checks.stop().await;
     if let Err(error) = timers.shutdown().await {
         print_error_line!("crewdeck-cli: the timer driver stopped with an error: {error}");
     }
@@ -849,41 +699,68 @@ fn print_first_session(seat: &AssistantSeat) {
 
 async fn follow_assistant_setting(
     mut seat: AssistantSeat,
-    store: Arc<Store>,
-    profiles: AgentProfiles,
-    changed: Arc<Notify>,
-    crew: watch::Sender<Option<Crew>>,
+    core: Arc<Core>,
+    mut changed: mpsc::UnboundedReceiver<bool>,
     mut quit: watch::Receiver<bool>,
 ) {
     let mut printer = seat
         .subscribe()
         .map(|events| tokio::spawn(print_events(events)));
     loop {
-        crew.send_replace(seat.crew());
-        tokio::select! {
+        core.set_crew(seat.crew());
+        let mut retry_if_down = tokio::select! {
             biased;
             _ = quit.wait_for(|quit| *quit) => break,
-            () = changed.notified() => {}
+            Some(retry_if_down) = changed.recv() => retry_if_down,
+        };
+        while let Ok(retry) = changed.try_recv() {
+            retry_if_down |= retry;
         }
-        match seat.follow_setting(&store, &profiles, quit.clone()).await {
-            Ok(true) => {
-                print_line!("the assistant now runs on {}", seat.agent());
-                if let Some(reason) = seat.down_reason() {
-                    print_error_line!("crewdeck-cli: the assistant is down: {reason}");
-                }
-                print_first_session(&seat);
-                printer = seat
-                    .subscribe()
-                    .map(|events| tokio::spawn(print_events(events)));
+        let mut restarted = match seat
+            .follow_setting(&core.store, &core.profiles, quit.clone())
+            .await
+        {
+            Ok(restarted) => restarted,
+            Err(error) => {
+                print_error_line!(
+                    "crewdeck-cli: the assistant setting could not be read: {}",
+                    error.message
+                );
+                continue;
             }
-            Ok(false) => {}
-            Err(error) => print_error_line!(
-                "crewdeck-cli: the assistant setting could not be read: {}",
-                error.message
-            ),
+        };
+        if retry_if_down && !restarted && seat.is_down() && !*quit.borrow() {
+            let runtime = core.profiles.assistant_runtime(seat.agent());
+            let mut quitting = quit.clone();
+            let retried = seat
+                .retry_if_down_unless_quit(
+                    Arc::clone(&core.store),
+                    runtime,
+                    core.profiles.crew_runtimes(),
+                    async move {
+                        let _ = quitting.wait_for(|quit| *quit).await.is_ok();
+                    },
+                )
+                .await;
+            let Some(retried) = retried else {
+                core.set_crew(None);
+                return;
+            };
+            seat = retried;
+            restarted = true;
+        }
+        if restarted {
+            print_line!("the assistant now runs on {}", seat.agent());
+            if let Some(reason) = seat.down_reason() {
+                print_error_line!("crewdeck-cli: the assistant is down: {reason}");
+            }
+            print_first_session(&seat);
+            printer = seat
+                .subscribe()
+                .map(|events| tokio::spawn(print_events(events)));
         }
     }
-    crew.send_replace(None);
+    core.set_crew(None);
     seat.shutdown().await;
     if let Some(printer) = printer {
         printer.abort();
@@ -929,436 +806,137 @@ async fn print_events(mut events: broadcast::Receiver<AssistantEvent>) {
     }
 }
 
-fn random_token() -> Result<String, String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|error| error.to_string())?;
-    let mut token = String::with_capacity(64);
-    for byte in bytes {
-        write!(&mut token, "{byte:02x}").map_err(|error| error.to_string())?;
-    }
-    Ok(token)
-}
-
-fn control_temp_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(format!("{CONTROL_FILE}.tmp"))
-}
-
-fn remove_if_exists(path: &Path) -> std::io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-fn write_control_file(data_dir: &Path, control: &Control) -> std::io::Result<()> {
-    let temporary = control_temp_path(data_dir);
-    let bytes = serde_json::to_vec(control)?;
-    {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&temporary, data_dir.join(CONTROL_FILE))?;
-    Ok(())
-}
-
-fn authorized(headers: &HeaderMap, expected: &str) -> bool {
-    let Some(value) = headers.get(header::AUTHORIZATION) else {
-        return false;
-    };
-    let Ok(value) = value.to_str() else {
-        return false;
-    };
-    let Some(token) = value.strip_prefix("Bearer ") else {
-        return false;
-    };
-    constant_time_eq(token.as_bytes(), expected.as_bytes())
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |different, (left, right)| different | (left ^ right))
-        == 0
-}
-
-fn control_auth(headers: &HeaderMap, token: &str) -> Result<(), ApiError> {
-    if authorized(headers, token) {
-        Ok(())
-    } else {
-        Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            CommandError {
-                message: "unauthorized".to_owned(),
-            },
-        ))
-    }
-}
-
-async fn ping_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-) -> Result<StatusCode, ApiError> {
-    control_auth(&headers, &state.token)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn say_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<SayRequest>,
-) -> Result<Json<SayResponse>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let project = crewdeck_core::ensure_project(&state.store, Path::new(&input.project_path))
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    let (message, _) = crewdeck_core::submit_text(
-        &state.store,
-        SubmitText {
-            project_id: project.id,
-            text: input.text,
-            attachments: Vec::new(),
-        },
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(SayResponse { message, project }))
-}
-
-async fn care_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectSettingRequest>,
-) -> Result<Json<Project>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let care = input.value.parse::<CareLevel>().map_err(|error| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            CommandError {
-                message: error.to_string(),
-            },
-        )
-    })?;
-    let project =
-        crewdeck_core::set_project_care(&state.store, Path::new(&input.project_path), care)
-            .await
-            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(project))
-}
-
-async fn worker_location_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectSettingRequest>,
-) -> Result<Json<Project>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let location = input.value.parse::<WorkerLocation>().map_err(|error| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            CommandError {
-                message: error.to_string(),
-            },
-        )
-    })?;
-    let project = crewdeck_core::set_project_worker_location(
-        &state.store,
-        Path::new(&input.project_path),
-        location,
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(project))
-}
-
-async fn finish_mode_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectSettingRequest>,
-) -> Result<Json<Project>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let mode = input.value.parse::<FinishMode>().map_err(|error| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            CommandError {
-                message: error.to_string(),
-            },
-        )
-    })?;
-    let project =
-        crewdeck_core::set_project_finish_mode(&state.store, Path::new(&input.project_path), mode)
-            .await
-            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(project))
-}
-
-async fn reviewer_model_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectSettingRequest>,
-) -> Result<Json<Project>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let model = if input.value == "auto" {
-        None
-    } else {
-        Some(input.value)
-    };
-    let project = crewdeck_core::set_project_reviewer_model(
-        &state.store,
-        Path::new(&input.project_path),
-        model,
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(project))
-}
-
-async fn builder_model_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectSettingRequest>,
-) -> Result<Json<Project>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let project = crewdeck_core::set_project_builder_model(
-        &state.store,
-        Path::new(&input.project_path),
-        Some(input.value).filter(|model| model != AUTOMATIC),
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(project))
-}
-
-async fn crew_agent_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectSettingRequest>,
-) -> Result<Json<Project>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let agent = input.value.parse::<AgentKind>().map_err(|error| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            CommandError {
-                message: error.to_string(),
-            },
-        )
-    })?;
-    let project =
-        crewdeck_core::set_project_crew_agent(&state.store, Path::new(&input.project_path), agent)
-            .await
-            .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(project))
-}
-
-fn parse_agent(value: &str) -> Result<AgentKind, ApiError> {
-    value.parse::<AgentKind>().map_err(|error| {
-        ApiError(
-            StatusCode::BAD_REQUEST,
-            CommandError {
-                message: error.to_string(),
-            },
-        )
-    })
-}
-
-async fn assistant_agent_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<AppSettingRequest>,
-) -> Result<StatusCode, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let agent = parse_agent(&input.value)?;
-    crewdeck_core::set_assistant_agent(&state.store, agent)
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    state.assistant_changed.notify_one();
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn reviewer_agent_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<AppSettingRequest>,
-) -> Result<StatusCode, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let agent = match input.value.as_str() {
-        AUTOMATIC => None,
-        value => Some(parse_agent(value)?),
-    };
-    crewdeck_core::set_reviewer_agent(&state.store, agent)
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn answer_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<AnswerRequest>,
-) -> Result<Json<Card>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let card_id = input.card_id;
-    let card = crewdeck_core::read(&state.store, move |reader| reader.card(card_id))
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                CommandError {
-                    message: format!("card {card_id} not found"),
-                },
-            )
-        })?;
-    let option_id = match card.shape {
-        CardShape::Note if input.choice == "ack" => None,
-        _ => Some(input.choice),
-    };
-    let (card, _) = crewdeck_core::answer_card(
-        &state.store,
-        AnswerCard {
-            card_id,
-            option_id,
-            note: None,
-        },
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(card))
-}
-
-async fn create_schedule_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<CreateScheduleRequest>,
-) -> Result<Json<CreateScheduleResponse>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let project = crewdeck_core::ensure_project(&state.store, Path::new(&input.project_path))
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    let schedule = crewdeck_core::create_schedule(
-        &state.store,
-        CreateSchedule {
-            project_id: project.id,
-            name: input.name,
-            text: input.text,
-            rule: input.rule,
-        },
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(CreateScheduleResponse { schedule, project }))
-}
-
-async fn set_schedule_paused(
-    state: &ControlState,
-    headers: &HeaderMap,
-    schedule_id: ScheduleId,
-    paused: bool,
-) -> Result<Json<Schedule>, ApiError> {
-    control_auth(headers, &state.token)?;
-    let schedule = crewdeck_core::set_schedule_paused(
-        &state.store,
-        SetSchedulePaused {
-            schedule_id,
-            paused,
-        },
-    )
-    .await
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(Json(schedule))
-}
-
-async fn pause_schedule_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ScheduleRequest>,
-) -> Result<Json<Schedule>, ApiError> {
-    set_schedule_paused(&state, &headers, input.schedule_id, true).await
-}
-
-async fn resume_schedule_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ScheduleRequest>,
-) -> Result<Json<Schedule>, ApiError> {
-    set_schedule_paused(&state, &headers, input.schedule_id, false).await
-}
-
-async fn delete_schedule_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<ScheduleRequest>,
-) -> Result<StatusCode, ApiError> {
-    control_auth(&headers, &state.token)?;
-    crewdeck_core::delete_schedule(&state.store, input.schedule_id)
-        .await
-        .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error))?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn unless_client_leaves<T: Send + 'static>(
-    work: impl Future<Output = Result<T, CommandError>> + Send + 'static,
-) -> Result<Json<T>, ApiError> {
-    let failed = |status, message: String| ApiError(status, CommandError { message });
-    match tokio::spawn(work).await {
-        Ok(Ok(done)) => Ok(Json(done)),
-        Ok(Err(error)) => Err(ApiError(StatusCode::BAD_REQUEST, error)),
-        Err(error) => Err(failed(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
-    }
-}
-
-pub(crate) async fn ask<T: DeserializeOwned>(
+pub(crate) async fn ask(
     data_dir: &Path,
-    path: &str,
-    input: &impl Serialize,
+    command: CoreCommand,
     wait: Duration,
-) -> Result<T, String> {
+) -> Result<CoreAnswer, String> {
     let control = require_running_core(data_dir).await?;
+    send(&control, command, wait).await
+}
+
+pub(crate) async fn send(
+    control: &Control,
+    command: CoreCommand,
+    wait: Duration,
+) -> Result<CoreAnswer, String> {
     let late = |error: reqwest::Error| late_request_error(&error, wait);
+    let request = CoreRequest {
+        id: RequestId::new(),
+        device_id: control.device_id,
+        command,
+    };
     let response = client()?
-        .post(format!("{}{path}", control.url))
+        .post(format!("{}{DOOR_REQUEST_PATH}", control.url))
         .timeout(wait)
         .bearer_auth(&control.token)
-        .json(input)
+        .json(&request)
         .send()
         .await
         .map_err(late)?;
-    checked_response(response).await?.json().await.map_err(late)
+    match checked_response(response).await?.json().await.map_err(late)? {
+        CoreReply::Done { answer } => Ok(answer),
+        CoreReply::AlreadyDone { .. } | CoreReply::Unfinished { .. } => {
+            Err("the crewdeck core already had a request with this number; check before you repeat the command".to_owned())
+        }
+    }
+}
+
+pub(crate) async fn change_settings(
+    control: &Control,
+    command: CoreCommand,
+    wait: Duration,
+) -> Result<SettingsView, String> {
+    match send(control, command, wait).await? {
+        CoreAnswer::Settings(settings) => Ok(settings),
+        _ => Err(OTHER_ANSWER.to_owned()),
+    }
+}
+
+async fn project_root(project: Option<PathBuf>) -> Result<String, String> {
+    let path = match project {
+        Some(path) => path,
+        None => std::env::current_dir().map_err(|error| error.to_string())?,
+    };
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let root = crewdeck_git::repo_root(&path)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(root.to_string_lossy().into_owned())
+}
+
+pub(crate) async fn read_database<T, F>(data_dir: &Path, query: F) -> Result<Option<T>, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Reader) -> Result<T, crewdeck_store::Error> + Send + 'static,
+{
+    let database = data_dir.join(crewdeck_core::DB_FILE);
+    if !database.exists() {
+        return Ok(None);
+    }
+    tokio::task::spawn_blocking(move || query(&Reader::open(&database)?))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+async fn project_at(data_dir: &Path, root: &str) -> Result<Option<Project>, String> {
+    let projects = read_database(data_dir, Reader::projects).await?;
+    Ok(projects
+        .into_iter()
+        .flatten()
+        .find(|project| project.repo_path == root))
+}
+
+pub(crate) async fn registered_project(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+) -> Result<Project, String> {
+    let root = project_root(project).await?;
+    project_at(data_dir, &root)
+        .await?
+        .ok_or_else(|| format!("no project is registered for {root}"))
+}
+
+pub(crate) async fn ensure_project(
+    data_dir: &Path,
+    control: &Control,
+    project: Option<PathBuf>,
+) -> Result<Project, String> {
+    let root = project_root(project).await?;
+    if let Some(project) = project_at(data_dir, &root).await? {
+        return Ok(project);
+    }
+    let add = CoreCommand::AddProject(AddProject { path: root.clone() });
+    let added = change_settings(control, add, CONTROL_ANSWER_WAIT).await;
+    if let Some(project) = project_at(data_dir, &root).await? {
+        return Ok(project);
+    }
+    added?;
+    Err(format!("no project is registered for {root}"))
 }
 
 async fn say(data_dir: &Path, project: Option<PathBuf>, text: &str) -> Result<(), String> {
     let control = require_running_core(data_dir).await?;
-    let project_path = absolute_project_path(project)?;
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Request<'a> {
-        project_path: String,
-        text: &'a str,
-    }
-    let response = client()?
-        .post(format!("{}/say", control.url))
-        .bearer_auth(&control.token)
-        .json(&Request { project_path, text })
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
-    let response = checked_response(response).await?;
-    let body: SayResponse = response
-        .json()
-        .await
-        .map_err(|error| request_error(&error))?;
+    let project = ensure_project(data_dir, &control, project).await?;
+    let input = SubmitText {
+        project_id: project.id,
+        text: text.to_owned(),
+        attachments: Vec::new(),
+    };
+    let sent = send(
+        &control,
+        CoreCommand::SubmitText(input),
+        CONTROL_ANSWER_WAIT,
+    )
+    .await?;
+    let CoreAnswer::Message(message) = sent else {
+        return Err(OTHER_ANSWER.to_owned());
+    };
     println!(
         "sent message {} to the assistant for project {}",
-        body.message.id, body.project.name
+        message.id, project.name
     );
     Ok(())
 }
@@ -1368,30 +946,61 @@ async fn answer(data_dir: &Path, card_id: &str, choice: &str) -> Result<(), Stri
     let card_id: CardId = card_id
         .parse()
         .map_err(|error| format!("card id {card_id} is not a valid id: {error}"))?;
-    let response = client()?
-        .post(format!("{}/answer", control.url))
-        .bearer_auth(&control.token)
-        .json(&AnswerRequest {
-            card_id,
-            choice: choice.to_owned(),
-        })
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
-    let response = checked_response(response).await?;
-    let card: Card = response
-        .json()
-        .await
-        .map_err(|error| request_error(&error))?;
+    let card = read_database(data_dir, move |reader| reader.card(card_id))
+        .await?
+        .flatten();
+    let is_note = card.is_some_and(|card| card.shape == CardShape::Note);
+    let input = AnswerCard {
+        card_id,
+        option_id: (!(is_note && choice == "ack")).then(|| choice.to_owned()),
+        note: None,
+    };
+    let answered = send(
+        &control,
+        CoreCommand::AnswerCard(input),
+        CONTROL_ANSWER_WAIT,
+    )
+    .await?;
+    let CoreAnswer::Card(card) = answered else {
+        return Err(OTHER_ANSWER.to_owned());
+    };
     println!("answered card {} with {choice}", card.id);
     Ok(())
 }
 
+async fn let_computers_in(data_dir: &Path, state: Option<OnOff>) -> Result<(), String> {
+    let on = match state {
+        Some(state) => {
+            let input = SetAppSwitch {
+                switch: AppSwitch::LetComputersIn,
+                on: matches!(state, OnOff::On),
+            };
+            let control = require_running_core(data_dir).await?;
+            let change = CoreCommand::SetAppSwitch(input);
+            change_settings(&control, change, CONTROL_ANSWER_WAIT)
+                .await?
+                .let_computers_in
+        }
+        None => read_settings(data_dir)
+            .await?
+            .is_some_and(|settings| settings.let_computers_in),
+    };
+    if on {
+        println!("other computers that can sign in here over SSH as you are let in");
+    } else {
+        println!("other computers are not let in");
+    }
+    Ok(())
+}
+
 async fn care(data_dir: &Path, project: Option<PathBuf>, level: &str) -> Result<(), String> {
-    level
+    let care = level
         .parse::<CareLevel>()
         .map_err(|error| format!("care must be quick or default: {error}"))?;
-    let project = set_project_setting(data_dir, project, "care", level).await?;
+    let project = change_project(data_dir, project, |project_id| {
+        CoreCommand::SetProjectCare(SetProjectCare { project_id, care })
+    })
+    .await?;
     println!("project {} care is now {}", project.name, project.care);
     Ok(())
 }
@@ -1401,10 +1010,16 @@ async fn worker_location(
     project: Option<PathBuf>,
     location: &str,
 ) -> Result<(), String> {
-    location
+    let worker_location = location
         .parse::<WorkerLocation>()
         .map_err(|error| format!("worker-location must be local or cloud: {error}"))?;
-    let project = set_project_setting(data_dir, project, "worker-location", location).await?;
+    let project = change_project(data_dir, project, |project_id| {
+        CoreCommand::SetProjectWorkerLocation(SetWorkerLocation {
+            project_id,
+            worker_location,
+        })
+    })
+    .await?;
     println!(
         "project {} worker location is now {}",
         project.name, project.worker_location
@@ -1417,7 +1032,13 @@ async fn finish_mode(
     project: Option<PathBuf>,
     mode: FinishMode,
 ) -> Result<(), String> {
-    let project = set_project_setting(data_dir, project, "finish-mode", mode.as_str()).await?;
+    let project = change_project(data_dir, project, |project_id| {
+        CoreCommand::SetProjectFinishMode(SetFinishMode {
+            project_id,
+            finish_mode: mode,
+        })
+    })
+    .await?;
     let how = match project.finish_mode {
         FinishMode::Land => "land; finished work merges on this computer and nothing is pushed",
         FinishMode::PullRequest => {
@@ -1433,7 +1054,11 @@ async fn reviewer_model(
     project: Option<PathBuf>,
     model: &str,
 ) -> Result<(), String> {
-    let project = set_project_setting(data_dir, project, "reviewer-model", model).await?;
+    let model = chosen_model(model);
+    let project = change_project(data_dir, project, |project_id| {
+        CoreCommand::SetProjectReviewerModel(SetProjectReviewerModel { project_id, model })
+    })
+    .await?;
     let model = project.reviewer_model.as_deref().unwrap_or("automatic");
     println!("project {} reviewer model is now {model}", project.name);
     Ok(())
@@ -1446,10 +1071,16 @@ async fn builder_model(
 ) -> Result<(), String> {
     let (project, verb) = match model {
         Some(model) => (
-            set_project_setting(data_dir, project, "builder-model", model).await?,
+            change_project(data_dir, project, |project_id| {
+                CoreCommand::SetProjectBuilderModel(SetProjectBuilderModel {
+                    project_id,
+                    model: chosen_model(model),
+                })
+            })
+            .await?,
             "is now",
         ),
-        None => (shown_project(data_dir, project).await?, "is"),
+        None => (registered_project(data_dir, project).await?, "is"),
     };
     let model = project
         .claude_builder_model
@@ -1476,17 +1107,21 @@ async fn crew_agent(
     agent: Option<&str>,
 ) -> Result<(), String> {
     if let Some(agent) = agent {
-        agent
+        let agent = agent
             .parse::<AgentKind>()
             .map_err(|error| format!("crew agent must be devin, claude, or codex: {error}"))?;
-        let project = set_project_setting(data_dir, project, "crew-agent", agent).await?;
+        let control = require_running_core(data_dir).await?;
+        let project_id = registered_project(data_dir, project).await?.id;
+        let change = CoreCommand::SetProjectAgent(SetProjectAgent { project_id, agent });
+        let settings = change_settings(&control, change, CONTROL_ANSWER_WAIT).await?;
+        let project = project_of(settings, project_id)?;
         println!(
             "project {} crew agent is now {}",
             project.name, project.crew_agent
         );
         return Ok(());
     }
-    let project = shown_project(data_dir, project).await?;
+    let project = registered_project(data_dir, project).await?;
     println!(
         "project {} crew agent is {}",
         project.name, project.crew_agent
@@ -1494,27 +1129,40 @@ async fn crew_agent(
     Ok(())
 }
 
-async fn shown_project(data_dir: &Path, project: Option<PathBuf>) -> Result<Project, String> {
-    let path = match project {
-        Some(path) => path,
-        None => std::env::current_dir().map_err(|error| error.to_string())?,
-    };
-    let root = crewdeck_git::repo_root(&path)
-        .await
-        .map_err(|error| error.to_string())?;
-    let root = root.to_string_lossy().into_owned();
-    read_snapshot(data_dir)
-        .await?
+fn chosen_model(model: &str) -> Option<String> {
+    (model != AUTOMATIC).then(|| model.to_owned())
+}
+
+fn project_of(settings: SettingsView, project_id: ProjectId) -> Result<Project, String> {
+    settings
         .projects
         .into_iter()
-        .find(|project| project.repo_path == root)
-        .ok_or_else(|| format!("no project is registered for {root}"))
+        .find(|project| project.id == project_id)
+        .ok_or_else(|| OTHER_ANSWER.to_owned())
+}
+
+async fn change_project(
+    data_dir: &Path,
+    project: Option<PathBuf>,
+    change: impl FnOnce(ProjectId) -> CoreCommand,
+) -> Result<Project, String> {
+    let control = require_running_core(data_dir).await?;
+    let project_id = ensure_project(data_dir, &control, project).await?.id;
+    let settings = change_settings(&control, change(project_id), CONTROL_ANSWER_WAIT).await?;
+    project_of(settings, project_id)
 }
 
 async fn assistant_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), String> {
     if let Some(agent) = agent {
-        limited_agent("assistant agent must be devin or claude", agent)?;
-        set_app_setting(data_dir, "assistant-agent", agent).await?;
+        let input = SetAssistantAgent {
+            agent: limited_agent("assistant agent must be devin or claude", agent)?,
+        };
+        ask(
+            data_dir,
+            CoreCommand::SetAssistantAgent(input),
+            CONTROL_ANSWER_WAIT,
+        )
+        .await?;
         println!("the assistant agent is now {agent}");
         return Ok(());
     }
@@ -1530,10 +1178,16 @@ async fn assistant_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), Str
 
 async fn reviewer_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), String> {
     if let Some(agent) = agent {
-        if agent != AUTOMATIC {
-            limited_agent("reviewer agent must be auto, devin or claude", agent)?;
-        }
-        set_app_setting(data_dir, "reviewer-agent", agent).await?;
+        let chosen = (agent != AUTOMATIC)
+            .then(|| limited_agent("reviewer agent must be auto, devin or claude", agent))
+            .transpose()?;
+        let input = SetReviewerAgent { agent: chosen };
+        ask(
+            data_dir,
+            CoreCommand::SetReviewerAgent(input),
+            CONTROL_ANSWER_WAIT,
+        )
+        .await?;
         println!("the reviewer agent is now {agent}");
         return Ok(());
     }
@@ -1550,59 +1204,15 @@ async fn reviewer_agent(data_dir: &Path, agent: Option<&str>) -> Result<(), Stri
     Ok(())
 }
 
-fn limited_agent(rule: &str, agent: &str) -> Result<(), String> {
+fn limited_agent(rule: &str, agent: &str) -> Result<AgentKind, String> {
     match agent.parse::<AgentKind>() {
-        Ok(agent) if crewdeck_types::can_run_limited(agent) => Ok(()),
+        Ok(agent) if crewdeck_types::can_run_limited(agent) => Ok(agent),
         _ => Err(format!("{rule}: {agent}")),
     }
 }
 
-async fn set_app_setting(data_dir: &Path, endpoint: &str, value: &str) -> Result<(), String> {
-    let control = require_running_core(data_dir).await?;
-    let response = client()?
-        .post(format!("{}/{endpoint}", control.url))
-        .bearer_auth(&control.token)
-        .json(&AppSettingRequest {
-            value: value.to_owned(),
-        })
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
-    checked_response(response).await.map(|_| ())
-}
-
 async fn read_settings(data_dir: &Path) -> Result<Option<StoredSettings>, String> {
-    let database = data_dir.join(crewdeck_core::DB_FILE);
-    if !database.exists() {
-        return Ok(None);
-    }
-    tokio::task::spawn_blocking(move || Reader::open(&database)?.settings())
-        .await
-        .map_err(|error| error.to_string())?
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
-async fn set_project_setting(
-    data_dir: &Path,
-    project: Option<PathBuf>,
-    endpoint: &str,
-    value: &str,
-) -> Result<Project, String> {
-    let control = require_running_core(data_dir).await?;
-    let project_path = absolute_project_path(project)?;
-    let response = client()?
-        .post(format!("{}/{endpoint}", control.url))
-        .bearer_auth(&control.token)
-        .json(&ProjectSettingRequest {
-            project_path,
-            value: value.to_owned(),
-        })
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
-    let response = checked_response(response).await?;
-    response.json().await.map_err(|error| request_error(&error))
+    read_database(data_dir, Reader::settings).await
 }
 
 async fn schedule(
@@ -1624,36 +1234,30 @@ async fn schedule(
             };
             let rule = ScheduleRule::parse(&days, &at, &timezone).map_err(|error| error.0)?;
             let control = require_running_core(data_dir).await?;
-            let project_path = absolute_project_path(project)?;
-            let response = client()?
-                .post(format!("{}/schedules/create", control.url))
-                .bearer_auth(&control.token)
-                .json(&CreateScheduleRequest {
-                    project_path,
-                    name,
-                    text,
-                    rule,
-                })
-                .send()
-                .await
-                .map_err(|error| request_error(&error))?;
-            let response = checked_response(response).await?;
-            let body: CreateScheduleResponse = response
-                .json()
-                .await
-                .map_err(|error| request_error(&error))?;
+            let project = ensure_project(data_dir, &control, project).await?;
+            let input = CreateSchedule {
+                project_id: project.id,
+                name,
+                text,
+                rule,
+            };
+            let create = CoreCommand::CreateSchedule(input);
+            let created = send(&control, create, CONTROL_ANSWER_WAIT).await?;
+            let CoreAnswer::Schedule(schedule) = created else {
+                return Err(OTHER_ANSWER.to_owned());
+            };
             println!(
                 "created schedule {} for project {}: {}; next run {}",
-                body.schedule.id,
-                clean_line(&body.project.name),
-                body.schedule.rule.describe(),
-                next_run_text(&body.schedule)
+                schedule.id,
+                clean_line(&project.name),
+                schedule.rule.describe(),
+                next_run_text(&schedule)
             );
             Ok(())
         }
         ScheduleCommand::List { json } => list_schedules(data_dir, project, json).await,
         ScheduleCommand::Pause { schedule_id } => {
-            let schedule = change_schedule(data_dir, "pause", &schedule_id).await?;
+            let schedule = pause_schedule(data_dir, &schedule_id, true).await?;
             println!(
                 "paused schedule {} ({})",
                 schedule.id,
@@ -1662,7 +1266,7 @@ async fn schedule(
             Ok(())
         }
         ScheduleCommand::Resume { schedule_id } => {
-            let schedule = change_schedule(data_dir, "resume", &schedule_id).await?;
+            let schedule = pause_schedule(data_dir, &schedule_id, false).await?;
             println!(
                 "resumed schedule {} ({}); next run {}",
                 schedule.id,
@@ -1673,15 +1277,8 @@ async fn schedule(
         }
         ScheduleCommand::Delete { schedule_id } => {
             let schedule_id = parse_schedule_id(&schedule_id)?;
-            let control = require_running_core(data_dir).await?;
-            let response = client()?
-                .post(format!("{}/schedules/delete", control.url))
-                .bearer_auth(&control.token)
-                .json(&ScheduleRequest { schedule_id })
-                .send()
-                .await
-                .map_err(|error| request_error(&error))?;
-            checked_response(response).await?;
+            let delete = CoreCommand::DeleteSchedule { schedule_id };
+            ask(data_dir, delete, CONTROL_ANSWER_WAIT).await?;
             println!("deleted schedule {schedule_id}");
             Ok(())
         }
@@ -1702,22 +1299,20 @@ fn parse_schedule_id(text: &str) -> Result<ScheduleId, String> {
         .map_err(|error| format!("schedule id {text} is not a valid id: {error}"))
 }
 
-async fn change_schedule(
+async fn pause_schedule(
     data_dir: &Path,
-    endpoint: &str,
     schedule_id: &str,
+    paused: bool,
 ) -> Result<Schedule, String> {
-    let schedule_id = parse_schedule_id(schedule_id)?;
-    let control = require_running_core(data_dir).await?;
-    let response = client()?
-        .post(format!("{}/schedules/{endpoint}", control.url))
-        .bearer_auth(&control.token)
-        .json(&ScheduleRequest { schedule_id })
-        .send()
-        .await
-        .map_err(|error| request_error(&error))?;
-    let response = checked_response(response).await?;
-    response.json().await.map_err(|error| request_error(&error))
+    let input = SetSchedulePaused {
+        schedule_id: parse_schedule_id(schedule_id)?,
+        paused,
+    };
+    let change = CoreCommand::SetSchedulePaused(input);
+    match ask(data_dir, change, CONTROL_ANSWER_WAIT).await? {
+        CoreAnswer::Schedule(schedule) => Ok(schedule),
+        _ => Err(OTHER_ANSWER.to_owned()),
+    }
 }
 
 fn next_run_text(schedule: &Schedule) -> String {
@@ -1735,18 +1330,11 @@ async fn list_schedules(
     project: Option<PathBuf>,
     json: bool,
 ) -> Result<(), String> {
-    let database = data_dir.join(crewdeck_core::DB_FILE);
-    let (mut schedules, projects) = if database.exists() {
-        tokio::task::spawn_blocking(move || -> Result<_, crewdeck_store::Error> {
-            let reader = Reader::open(&database)?;
-            Ok((reader.schedules()?, reader.projects()?))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    let (mut schedules, projects) = read_database(data_dir, |reader| {
+        Ok((reader.schedules()?, reader.projects()?))
+    })
+    .await?
+    .unwrap_or_default();
     if let Some(project) = project {
         let root = crewdeck_git::repo_root(&project)
             .await
@@ -1795,9 +1383,14 @@ async fn tasks(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<
     let snapshot = read_snapshot(data_dir).await?;
     let snapshot = filter_snapshot(snapshot, project).await?;
     if json {
+        let shown: HashSet<TaskId> = snapshot.tasks.iter().map(|task| task.id).collect();
+        let mut tasks = read_database(data_dir, Reader::all_tasks)
+            .await?
+            .unwrap_or_default();
+        tasks.retain(|task| shown.contains(&task.id));
         println!(
             "{}",
-            serde_json::to_string_pretty(&snapshot.tasks).map_err(|error| error.to_string())?
+            serde_json::to_string_pretty(&tasks).map_err(|error| error.to_string())?
         );
         return Ok(());
     }
@@ -2002,14 +1595,8 @@ async fn cards(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<
 }
 
 async fn read_snapshot(data_dir: &Path) -> Result<Snapshot, String> {
-    let database = data_dir.join(crewdeck_core::DB_FILE);
-    if !database.exists() {
-        return Ok(empty_snapshot());
-    }
-    tokio::task::spawn_blocking(move || Reader::open(&database)?.snapshot())
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+    let snapshot = read_database(data_dir, Reader::snapshot).await?;
+    Ok(snapshot.unwrap_or_else(empty_snapshot))
 }
 
 async fn filter_snapshot(
@@ -2036,7 +1623,7 @@ async fn filter_snapshot(
         .tasks
         .iter()
         .map(|task| task.id)
-        .collect::<std::collections::HashSet<_>>();
+        .collect::<HashSet<_>>();
     snapshot
         .open_cards
         .retain(|card| task_ids.contains(&card.task_id));
@@ -2086,7 +1673,7 @@ async fn read_control(data_dir: &Path) -> Result<Control, String> {
         }
         if Instant::now() >= deadline {
             return Err(format!(
-                "crewdeck is already running on this data folder ({}) without a CLI control server; use the desktop app, or close it and start crewdeck-cli run",
+                "crewdeck is already running on this data folder ({}) without a CLI control server; in the desktop app, turn on Let my other computers in under Settings > Computers, or close the app and start crewdeck-cli run",
                 data_dir.display()
             ));
         }
@@ -2096,7 +1683,7 @@ async fn read_control(data_dir: &Path) -> Result<Control, String> {
 
 async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
     client
-        .get(format!("{}/ping", control.url))
+        .get(format!("{}{DOOR_PING_PATH}", control.url))
         .bearer_auth(&control.token)
         .timeout(CONTROL_PROBE_TIMEOUT)
         .send()
@@ -2107,13 +1694,10 @@ async fn control_answers(client: &reqwest::Client, control: &Control) -> bool {
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(CONTROL_ANSWER_WAIT)
         .build()
         .map_err(|error| error.to_string())
-}
-
-fn request_error(error: &reqwest::Error) -> String {
-    late_request_error(error, CONTROL_ANSWER_WAIT)
 }
 
 fn late_request_error(error: &reqwest::Error, wait: Duration) -> String {
@@ -2145,15 +1729,6 @@ async fn checked_response(response: reqwest::Response) -> Result<reqwest::Respon
         Ok(error) => Err(error.message),
         Err(_) => Err(format!("the control server returned {status}")),
     }
-}
-
-fn absolute_project_path(project: Option<PathBuf>) -> Result<String, String> {
-    let path = match project {
-        Some(path) => path,
-        None => std::env::current_dir().map_err(|error| error.to_string())?,
-    };
-    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-    Ok(path.to_string_lossy().into_owned())
 }
 
 fn empty_snapshot() -> Snapshot {
@@ -2202,13 +1777,16 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use clap::CommandFactory;
 
     use super::*;
 
     const READ_COMMANDS: [&str; 3] = ["tasks", "task", "cards"];
-    const READ_WITHOUT_VALUE_COMMANDS: [&str; 4] = [
+    const READ_WITHOUT_VALUE_COMMANDS: [&str; 5] = [
         "builder-model",
+        "let-computers-in",
         "crew-agent",
         "assistant-agent",
         "reviewer-agent",
@@ -2279,7 +1857,7 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        let text = request_error(&error);
+        let text = late_request_error(&error, CONTROL_ANSWER_WAIT);
         assert!(text.contains("did not answer within 30 seconds"), "{text}");
 
         drop(silent);
@@ -2289,11 +1867,37 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        let text = request_error(&error);
+        let text = late_request_error(&error, CONTROL_ANSWER_WAIT);
         assert!(
             text.starts_with("the connection to the crewdeck core failed: "),
             "{text}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_core_cannot_send_the_client_to_another_address() {
+        let elsewhere = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let there = elsewhere.local_addr().unwrap();
+        let routes = axum::Router::new().fallback(move || async move {
+            axum::response::Redirect::temporary(&format!("http://{there}/request"))
+        });
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let control = Control {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            token: "secret".to_owned(),
+            device_id: crewdeck_types::DeviceId::new(),
+        };
+        let core = tokio::spawn(async move { axum::serve(listener, routes).await });
+        let sent = send(&control, CoreCommand::Settings, CONTROL_ANSWER_WAIT).await;
+        assert!(sent.is_err());
+        assert_eq!(
+            elsewhere.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        core.abort();
     }
 
     async fn read_error(answer: &'static str) -> String {
@@ -2314,9 +1918,9 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let error = response.json::<SayResponse>().await.err().unwrap();
+        let error = response.json::<CoreReply>().await.err().unwrap();
         core.join().unwrap();
-        request_error(&error)
+        late_request_error(&error, CONTROL_ANSWER_WAIT)
     }
 
     #[tokio::test]

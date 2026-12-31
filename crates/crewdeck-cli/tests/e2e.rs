@@ -848,7 +848,7 @@ async fn a_queued_crew_message_is_not_delivered_while_the_assistant_is_stopping(
     assert_eq!(seat.down_reason(), None);
     let card = waiting_card(&crewmate.store);
     let prompts = crewmate.prompts();
-    let (queued, _) = crewdeck_core::steer_task(
+    let queued = crewdeck_core::steer_task(
         &crewmate.store,
         SteerTask {
             task_id: crewmate.session.task_id,
@@ -1001,7 +1001,7 @@ async fn quitting_while_a_down_assistant_is_started_again_does_not_wait_for_it()
     assert!(seat.is_down());
     waiting_card(&crewmate.store);
     let prompts = crewmate.prompts();
-    let (queued, _) = crewdeck_core::steer_task(
+    let queued = crewdeck_core::steer_task(
         &crewmate.store,
         SteerTask {
             task_id: crewmate.session.task_id,

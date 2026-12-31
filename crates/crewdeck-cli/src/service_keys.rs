@@ -2,67 +2,41 @@ use std::io::{IsTerminal, Read};
 use std::path::Path;
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::HeaderMap;
-use crewdeck_types::{AddServiceKey, SecretText, ServiceKey, ServiceKeyId};
+use crewdeck_types::{
+    AddServiceKey, CoreAnswer, CoreCommand, SecretText, ServiceKey, ServiceKeyId,
+};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use serde::{Deserialize, Serialize};
 
-use crate::{ApiError, ControlState, ask, clean_line, control_auth, unless_client_leaves};
+use crate::{OTHER_ANSWER, ask, clean_line};
 
 const KEY_ANSWER_WAIT: Duration = Duration::from_secs(60);
 const INPUT_MAX_BYTES: u64 = 64 * 1024;
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct KeyRequest {
-    id: ServiceKeyId,
-}
-
-pub(crate) async fn list_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<ServiceKey>>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { Ok(state.service_keys.list().await?) }).await
-}
-
-pub(crate) async fn add_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<AddServiceKey>,
-) -> Result<Json<ServiceKey>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { Ok(state.service_keys.add(input).await?) }).await
-}
-
-pub(crate) async fn delete_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<KeyRequest>,
-) -> Result<Json<()>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { Ok(state.service_keys.delete(input.id).await?) }).await
+async fn ask_keys(data_dir: &Path, command: CoreCommand) -> Result<Vec<ServiceKey>, String> {
+    match ask(data_dir, command, KEY_ANSWER_WAIT).await? {
+        CoreAnswer::ServiceKeys(keys) => Ok(keys),
+        _ => Err(OTHER_ANSWER.to_owned()),
+    }
 }
 
 pub(crate) async fn add(data_dir: &Path, service: &str, name: &str) -> Result<(), String> {
     let value = tokio::task::spawn_blocking(|| secret_from_input("key"))
         .await
         .map_err(|error| error.to_string())??;
-    let input = serde_json::json!({
-        "service": service,
-        "name": name,
-        "value": value.reveal(),
-    });
-    let key: ServiceKey = ask(data_dir, "/service-keys/add", &input, KEY_ANSWER_WAIT).await?;
-    println!("added {}", key_text(&key));
+    let input = AddServiceKey {
+        service: service.to_owned(),
+        name: name.to_owned(),
+        value,
+    };
+    let keys = ask_keys(data_dir, CoreCommand::AddServiceKey(input)).await?;
+    let key = keys.iter().max_by_key(|key| key.id).ok_or(OTHER_ANSWER)?;
+    println!("added {}", key_text(key));
     Ok(())
 }
 
 pub(crate) async fn list(data_dir: &Path, json: bool) -> Result<(), String> {
-    let keys: Vec<ServiceKey> = ask(data_dir, "/service-keys", &(), KEY_ANSWER_WAIT).await?;
+    let keys = ask_keys(data_dir, CoreCommand::ServiceKeys).await?;
     if json {
         println!(
             "{}",
@@ -83,8 +57,11 @@ pub(crate) async fn delete(data_dir: &Path, key_id: &str) -> Result<(), String> 
     let id: ServiceKeyId = key_id
         .parse()
         .map_err(|error| format!("service key id {key_id} is not a valid id: {error}"))?;
-    let request = KeyRequest { id };
-    let (): () = ask(data_dir, "/service-keys/delete", &request, KEY_ANSWER_WAIT).await?;
+    ask_keys(
+        data_dir,
+        CoreCommand::DeleteServiceKey { service_key_id: id },
+    )
+    .await?;
     println!("deleted service key {id}");
     Ok(())
 }
