@@ -352,15 +352,18 @@ fn held_on_card(events: &[TaskEvent], id: CardId) -> Option<String> {
             )
         })
     };
-    events.iter().rev().find_map(|event| match &event.kind {
-        TaskEventKind::LocalMergeCardPosted { card_id, head, .. } if *card_id == id => {
-            Some(head.clone())
-        }
-        TaskEventKind::PullRequestMergeCardPosted {
-            card_id, task_head, ..
-        } if *card_id == id => task_head.clone().filter(|head| did_not_pass(head)),
-        _ => None,
-    })
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event.kind.on_any_target() {
+            TaskEventKind::LocalMergeCardPosted { card_id, head, .. } if *card_id == id => {
+                Some(head.clone())
+            }
+            TaskEventKind::PullRequestMergeCardPosted {
+                card_id, task_head, ..
+            } if *card_id == id => task_head.clone().filter(|head| did_not_pass(head)),
+            _ => None,
+        })
 }
 
 fn tell_assistant(tx: &Transaction<'_>, task_id: TaskId, head: String, now: i64) -> Result<()> {

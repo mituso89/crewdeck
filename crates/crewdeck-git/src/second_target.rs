@@ -167,6 +167,18 @@ impl Git {
         Ok(())
     }
 
+    pub async fn is_own_change_for_second(&self, task_id: TaskId, commit: &str) -> Result<bool> {
+        for reference in self
+            .refs_under(&format!("{PREPARED_PREFIX}{task_id}/for/"))
+            .await?
+        {
+            if self.commit_of(&reference).await?.as_deref() == Some(commit) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub async fn forget_second_target(&self, task_id: TaskId) -> Result<()> {
         let mut unused = self
             .refs_under(&format!("{PREPARED_PREFIX}{task_id}/"))

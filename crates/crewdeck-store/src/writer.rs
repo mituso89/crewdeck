@@ -1,6 +1,7 @@
 mod batches;
 mod checks;
 mod moving;
+mod second_targets;
 
 pub use batches::{ClosingNote, LANDED_TOGETHER_REASON};
 
@@ -14,12 +15,14 @@ use crewdeck_types::{
     InboxMessageBody, InboxMessageId, InboxRecipient, KeyBinding, LocalMergeAction, Project,
     ProjectId, PullRequestEnd, PullRequestNeed, Review, ReviewFinding, ReviewRequest,
     ReviewVerdict, SavedStart, Schedule, ScheduleId, ScheduleRule, SessionRole, SessionState, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId, check_rememberable,
+    TaskEvent, TaskEventKind, TaskId, TaskPullRequestState, TaskState, Timer, TimerId,
+    check_rememberable, second_target_events,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use moving::NewMovedTask;
+pub use second_targets::OpenedPullRequest;
 
 use crate::queries::CardOrigin;
 use crate::{
@@ -40,7 +43,10 @@ enum Message {
 }
 
 enum MergeCardRecord {
-    PullRequest(PullRequestCardDetails),
+    PullRequest {
+        details: PullRequestCardDetails,
+        on_second_target: bool,
+    },
     Local {
         branch: String,
         base: String,
@@ -114,6 +120,7 @@ pub struct NewAgentSession {
 #[derive(Debug, Clone)]
 pub struct Writer {
     queue: mpsc::Sender<Message>,
+    on_second_target: bool,
     clock: Arc<dyn Clock>,
     timers_version: watch::Sender<u64>,
     inbox_version: watch::Sender<u64>,
@@ -148,12 +155,29 @@ impl Writer {
             })?;
         Ok(Self {
             queue,
+            on_second_target: false,
             clock,
             timers_version,
             inbox_version,
             cards_version,
             changes_version,
         })
+    }
+
+    #[must_use]
+    pub fn on_second_target(mut self) -> Self {
+        self.on_second_target = true;
+        self
+    }
+
+    fn on_its_target(&self, step: TaskEventKind) -> TaskEventKind {
+        if self.on_second_target {
+            TaskEventKind::OnSecondTarget {
+                step: Box::new(step),
+            }
+        } else {
+            step
+        }
     }
 
     pub(crate) async fn stop(&self) {
@@ -314,6 +338,7 @@ impl Writer {
                 [project_id.to_string()],
             )?;
             checks::forget_project(tx, project_id)?;
+            second_targets::forget_project(tx, project_id)?;
             hooks::delete_of_project(tx, project_id)?;
             Ok(())
         })
@@ -812,7 +837,7 @@ impl Writer {
         merge: PullRequestCardDetails,
         assistant_action: Option<AssistantAction>,
     ) -> Result<Card> {
-        let record = pull_request_card_record(merge)?;
+        let record = pull_request_card_record(merge, self.on_second_target)?;
         self.insert_task_card(
             task_id,
             CardContent {
@@ -838,7 +863,7 @@ impl Writer {
         reason: impl Into<String>,
     ) -> Result<Option<Card>> {
         let title = required("card title", title.into())?;
-        let record = pull_request_card_record(merge)?;
+        let record = pull_request_card_record(merge, self.on_second_target)?;
         self.replace_open_merge_card(
             card_id,
             Some(title),
@@ -1022,12 +1047,12 @@ impl Writer {
         }
         self.record_event(
             task_id,
-            TaskEventKind::PullRequestOpened {
+            self.on_its_target(TaskEventKind::PullRequestOpened {
                 url,
                 head,
                 number,
                 branch,
-            },
+            }),
         )
         .await
     }
@@ -1040,8 +1065,16 @@ impl Writer {
     ) -> Result<TaskEvent> {
         let url = required("pull request URL", url.into())?;
         let head = required("pull request head", head.into())?;
-        self.record_event(task_id, TaskEventKind::PullRequestMerged { url, head })
-            .await
+        let kind = self.on_its_target(TaskEventKind::PullRequestMerged {
+            url: url.clone(),
+            head,
+        });
+        self.write(move |tx, now| {
+            queries::require_task(tx, task_id)?;
+            second_targets::end_pull_request(tx, task_id, &url, TaskPullRequestState::Merged, now)?;
+            queries::append_event(tx, task_id, now, kind)
+        })
+        .await
     }
 
     pub async fn record_pull_request_merge_accepted(
@@ -1055,7 +1088,7 @@ impl Writer {
         let head = required("pull request head", head.into())?;
         self.record_event(
             task_id,
-            TaskEventKind::PullRequestMergeAccepted { card_id, url, head },
+            self.on_its_target(TaskEventKind::PullRequestMergeAccepted { card_id, url, head }),
         )
         .await
     }
@@ -1069,9 +1102,18 @@ impl Writer {
     ) -> Result<TaskEvent> {
         let url = required("pull request URL", url.into())?;
         let head = required("pull request head", head.into())?;
+        let on_second_target = self.on_second_target;
+        let kind = self.on_its_target(TaskEventKind::PullRequestMergeSent {
+            card_id,
+            url: url.clone(),
+            head: head.clone(),
+        });
         self.write(move |tx, now| {
             queries::require_task(tx, task_id)?;
-            let events = queries::events(tx, task_id)?;
+            let mut events = queries::events(tx, task_id)?;
+            if on_second_target {
+                events = second_target_events(&events);
+            }
             let pressed_before = events.iter().any(|event| {
                 matches!(&event.kind, TaskEventKind::PullRequestMergeSent { card_id: sent, .. } if *sent == card_id)
             });
@@ -1085,12 +1127,7 @@ impl Writer {
                     "a merge of {url} at {head} was already sent and its outcome is not known"
                 )));
             }
-            queries::append_event(
-                tx,
-                task_id,
-                now,
-                TaskEventKind::PullRequestMergeSent { card_id, url, head },
-            )
+            queries::append_event(tx, task_id, now, kind)
         })
         .await
     }
@@ -1112,13 +1149,13 @@ impl Writer {
         let reason = required("merge refusal reason", reason.into())?;
         self.record_event(
             task_id,
-            TaskEventKind::PullRequestMergeRefused {
+            self.on_its_target(TaskEventKind::PullRequestMergeRefused {
                 card_id,
                 url,
                 expected_head,
                 actual_head,
                 reason,
-            },
+            }),
         )
         .await
     }
@@ -3350,12 +3387,18 @@ struct CardDraft {
     resume_on_resolve: bool,
 }
 
-fn pull_request_card_record(merge: PullRequestCardDetails) -> Result<MergeCardRecord> {
+fn pull_request_card_record(
+    merge: PullRequestCardDetails,
+    on_second_target: bool,
+) -> Result<MergeCardRecord> {
     check_required("pull request URL", &merge.url)?;
     check_required("pull request head", &merge.head)?;
     check_required("pull request target", &merge.base)?;
     check_required("task head", &merge.task_head)?;
-    Ok(MergeCardRecord::PullRequest(merge))
+    Ok(MergeCardRecord::PullRequest {
+        details: merge,
+        on_second_target,
+    })
 }
 
 fn local_merge_card_record(merge: LocalMergeCardDetails) -> Result<MergeCardRecord> {
@@ -3374,11 +3417,15 @@ fn insert_task_card_in_tx(
     now: i64,
 ) -> Result<Card> {
     let card = insert_card(tx, draft, now)?;
-    if let Some(MergeCardRecord::PullRequest(merge)) = &merge_record {
+    if let Some(MergeCardRecord::PullRequest {
+        details,
+        on_second_target,
+    }) = &merge_record
+    {
         let noticed = noticed_at(
-            merge.need,
-            &merge.head,
-            last_needing_card(tx, card.task_id)?,
+            details.need,
+            &details.head,
+            last_needing_card(tx, card.task_id, *on_second_target)?,
             now,
         );
         tx.execute(
@@ -3388,17 +3435,29 @@ fn insert_task_card_in_tx(
     }
     if let Some(record) = merge_record {
         let kind = match record {
-            MergeCardRecord::PullRequest(merge) => TaskEventKind::PullRequestMergeCardPosted {
-                card_id: card.id,
-                url: merge.url,
-                head: merge.head,
-                base: Some(merge.base),
-                base_head: merge.base_head,
-                checks: Some(merge.checks),
-                task_head: Some(merge.task_head),
-                ended: merge.ended,
-                need: merge.need,
-            },
+            MergeCardRecord::PullRequest {
+                details,
+                on_second_target,
+            } => {
+                let posted = TaskEventKind::PullRequestMergeCardPosted {
+                    card_id: card.id,
+                    url: details.url,
+                    head: details.head,
+                    base: Some(details.base),
+                    base_head: details.base_head,
+                    checks: Some(details.checks),
+                    task_head: Some(details.task_head),
+                    ended: details.ended,
+                    need: details.need,
+                };
+                if on_second_target {
+                    TaskEventKind::OnSecondTarget {
+                        step: Box::new(posted),
+                    }
+                } else {
+                    posted
+                }
+            }
             MergeCardRecord::Local {
                 branch,
                 base,
@@ -3436,19 +3495,24 @@ fn noticed_at(
         .and_then(|last| last.noticed_at_ms)
 }
 
-fn last_needing_card(tx: &Transaction<'_>, task_id: TaskId) -> Result<Option<NeedingCard>> {
-    let last = queries::events(tx, task_id)?
-        .into_iter()
-        .rev()
-        .find_map(|event| match event.kind {
-            TaskEventKind::PullRequestMergeCardPosted {
-                card_id,
-                head,
-                need: Some(need),
-                ..
-            } => Some((card_id, head, need)),
-            _ => None,
-        });
+fn last_needing_card(
+    tx: &Transaction<'_>,
+    task_id: TaskId,
+    on_second_target: bool,
+) -> Result<Option<NeedingCard>> {
+    let mut events = queries::events(tx, task_id)?;
+    if on_second_target {
+        events = second_target_events(&events);
+    }
+    let last = events.into_iter().rev().find_map(|event| match event.kind {
+        TaskEventKind::PullRequestMergeCardPosted {
+            card_id,
+            head,
+            need: Some(need),
+            ..
+        } => Some((card_id, head, need)),
+        _ => None,
+    });
     let Some((card_id, head, need)) = last else {
         return Ok(None);
     };

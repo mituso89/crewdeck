@@ -19,6 +19,7 @@ mod remembered;
 mod request;
 mod review;
 mod schedule;
+mod second_target;
 mod secret_names;
 mod service_key;
 mod session;
@@ -87,6 +88,10 @@ pub use review::{
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,
     parse_time,
+};
+pub use second_target::{
+    SecondTarget, TESTER_CONFIRMED_OPTION, TESTER_PROBLEM_OPTION, TaskPullRequest,
+    TaskPullRequestState, second_target_events,
 };
 pub use secret_names::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use service_key::{

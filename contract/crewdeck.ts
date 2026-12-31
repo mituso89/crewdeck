@@ -211,6 +211,8 @@ export type CoreCommand =
   | { kind: "setProjectAgent"; input: SetProjectAgent }
   | { kind: "setProjectWorkerLocation"; input: SetWorkerLocation }
   | { kind: "setProjectFinishMode"; input: SetFinishMode }
+  | { kind: "setSecondTarget"; input: SecondTarget }
+  | { kind: "removeSecondTarget"; input: { projectId: ProjectId } }
   | { kind: "setShareCards"; input: SetShareCards }
   | { kind: "rememberCommand"; input: ProjectCommand }
   | { kind: "forgetCommand"; input: ProjectCommand }
@@ -687,6 +689,14 @@ export interface ScheduleRule {
   timezone: string;
 }
 
+export interface SecondTarget {
+  projectId: ProjectId;
+  branch: string;
+  firstDraft: boolean;
+  firstLabel?: string | null;
+  firstAssignee?: string | null;
+}
+
 export interface ServiceKey {
   id: ServiceKeyId;
   service: string;
@@ -775,6 +785,7 @@ export interface SettingsView {
   projects: Project[];
   rememberedCommands: RememberedCommand[];
   projectChecks: ProjectCheck[];
+  secondTargets: SecondTarget[];
   sharedCards: SharedCard[];
   creatingLink?: CardId | null;
   crewModels: AgentModel[];
@@ -871,6 +882,7 @@ export type TaskEventKind =
   | { type: "pullRequestMergeAccepted"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeDropped"; cardId: CardId; url: string; head: string }
   | { type: "pullRequestMergeRefused"; cardId: CardId; url: string; expectedHead: string; actualHead?: string | null; reason: string }
+  | { type: "onSecondTarget"; step: TaskEventKind }
   | { type: "localMergeCardPosted"; cardId: CardId; branch: string; base: string; baseHead?: string | null; head: string }
   | { type: "localMerged"; cardId: CardId; branch: string; base: string; head: string }
   | { type: "localMergeRefused"; cardId: CardId; branch: string; base: string; expectedHead: string; actualHead?: string | null; reason: string; action: LocalMergeAction }

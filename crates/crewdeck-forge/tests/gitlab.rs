@@ -775,7 +775,7 @@ async fn one_task_opens_a_draft_and_a_ready_merge_request_on_gitlab() {
     };
     let second = fixture
         .forge
-        .open_second_pr(task, "test/integration", &ready)
+        .open_second_pr(task, "test/integration", &head, &ready)
         .await
         .unwrap();
 
@@ -813,7 +813,7 @@ async fn one_task_opens_a_draft_and_a_ready_merge_request_on_gitlab() {
     };
     let moved = fixture
         .forge
-        .open_second_pr(task, "test/integration", &on_own_branch)
+        .open_second_pr(task, "test/integration", &head, &on_own_branch)
         .await
         .unwrap();
     assert_eq!((moved.number, moved.head), (9, own));

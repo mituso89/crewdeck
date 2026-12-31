@@ -9,6 +9,7 @@ mod migrations;
 mod picture;
 mod queries;
 mod reader;
+mod second_targets;
 mod service_keys;
 mod shares;
 mod writer;
@@ -40,7 +41,7 @@ pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};
 pub use writer::{
     ClosingNote, LANDED_TOGETHER_REASON, LocalMergeCardDetails, LocalMergeDetails, NewAgentSession,
-    NewMovedTask, PullRequestCardDetails, Writer,
+    NewMovedTask, OpenedPullRequest, PullRequestCardDetails, Writer,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

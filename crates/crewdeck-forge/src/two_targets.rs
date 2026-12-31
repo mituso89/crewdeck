@@ -1,8 +1,9 @@
 use crewdeck_git::{Git, SecondCommit, SecondCommitMade};
+use crewdeck_store::OpenedPullRequest;
 use crewdeck_types::TaskId;
 
 use crate::{
-    Error, Forge, PullRequest, PullRequestState, READ_ATTEMPTS, Result, card, ensure_task_is_here,
+    Error, Forge, PullRequest, PullRequestState, READ_ATTEMPTS, Result, ensure_task_is_here,
     host::NewPullRequest, host::TemplatePlace, lock_departure, text,
 };
 
@@ -14,17 +15,25 @@ pub struct FirstPullRequest {
 }
 
 impl Forge {
+    #[must_use]
+    pub fn on_second_target(&self) -> Self {
+        Self {
+            on_second_target: true,
+            ..self.clone()
+        }
+    }
+
     pub async fn open_second_pr(
         &self,
         task_id: TaskId,
         target: &str,
+        task_head: &str,
         commit: &SecondCommit,
     ) -> Result<PullRequest> {
         let _departing = lock_departure(task_id).await;
         let state = self.state(task_id).await?;
         ensure_task_is_here(&state)?;
-        let first =
-            card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
+        let first = state.record()?;
         let git = self.git(&state.project);
         let (host, repo) = self.host_of_origin(&git).await?;
         let dir = git.repo();
@@ -74,29 +83,48 @@ impl Forge {
         {
             host.close(dir, &replaced).await?;
         }
+        self.on_second_target()
+            .writer()
+            .record_task_pull_request_opened(
+                task_id,
+                OpenedPullRequest {
+                    target: target.to_owned(),
+                    branch,
+                    head: commit.head.clone(),
+                    task_head: task_head.to_owned(),
+                    draft: false,
+                    url: status.url.clone(),
+                    number: status.number,
+                },
+            )
+            .await?;
         Ok(status)
     }
 
     pub async fn mark_first_pr_ready(&self, task_id: TaskId) -> Result<PullRequest> {
         let state = self.state(task_id).await?;
         ensure_task_is_here(&state)?;
-        let first =
-            card::latest_pull_request(&state.events).ok_or(Error::NoPullRequest(task_id))?;
+        let first = state.record()?;
         let git = self.git(&state.project);
         let (host, dir) = (self.host_of(&first.url), git.repo());
         let mut status = host.read(dir, &first.url).await?;
-        if status.state != PullRequestState::Open || !status.readiness.draft {
-            return Ok(status);
+        if status.state == PullRequestState::Open && status.readiness.draft {
+            host.mark_ready(dir, &first.url).await?;
+            for attempt in 0..READ_ATTEMPTS {
+                if attempt > 0 {
+                    tokio::time::sleep(self.read_delay).await;
+                }
+                status = host.read(dir, &first.url).await?;
+                if !status.readiness.draft {
+                    break;
+                }
+            }
         }
-        host.mark_ready(dir, &first.url).await?;
-        for attempt in 0..READ_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(self.read_delay).await;
-            }
-            status = host.read(dir, &first.url).await?;
-            if !status.readiness.draft {
-                break;
-            }
+        if !status.readiness.draft {
+            self.store
+                .writer()
+                .record_pull_request_ready(task_id, first.url)
+                .await?;
         }
         Ok(status)
     }

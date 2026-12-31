@@ -1,5 +1,6 @@
 use crewdeck_forge::FirstPullRequest;
 use crewdeck_git::{SecondCommit, SecondCommitMade};
+use crewdeck_types::TaskPullRequestState;
 
 use super::*;
 
@@ -53,7 +54,7 @@ async fn the_first_is_a_draft_with_the_template_and_the_second_is_ready_with_a_s
     let (task, head, first) = fixture.opened_first().await;
     let second = fixture
         .forge
-        .open_second_pr(task.id, SECOND, &from_task_branch(&head))
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
         .await
         .unwrap();
 
@@ -94,7 +95,7 @@ async fn opening_twice_or_after_a_lost_answer_keeps_one_pull_request_for_each_ta
     for _ in 0..2 {
         let second = fixture
             .forge
-            .open_second_pr(task.id, SECOND, &from_task_branch(&head))
+            .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
             .await
             .unwrap();
         assert_eq!(second.url, SECOND_URL);
@@ -114,7 +115,7 @@ async fn a_conflict_moves_the_second_pull_request_to_its_own_branch() {
     let (task, head, _) = fixture.opened_first().await;
     fixture
         .forge
-        .open_second_pr(task.id, SECOND, &from_task_branch(&head))
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
         .await
         .unwrap();
     let tree = format!("{head}^{{tree}}");
@@ -130,7 +131,7 @@ async fn a_conflict_moves_the_second_pull_request_to_its_own_branch() {
 
     let second = fixture
         .forge
-        .open_second_pr(task.id, SECOND, &commit)
+        .open_second_pr(task.id, SECOND, &head, &commit)
         .await
         .unwrap();
 
@@ -154,7 +155,7 @@ async fn the_second_pull_request_needs_the_first_one_at_the_same_commit_and_anot
     let commit = from_task_branch(&head);
     let error = fixture
         .forge
-        .open_second_pr(task.id, SECOND, &commit)
+        .open_second_pr(task.id, SECOND, &head, &commit)
         .await
         .unwrap_err();
     assert!(matches!(error, Error::NoPullRequest(_)), "{error}");
@@ -166,13 +167,13 @@ async fn the_second_pull_request_needs_the_first_one_at_the_same_commit_and_anot
         .unwrap();
     let error = fixture
         .forge
-        .open_second_pr(task.id, "main", &commit)
+        .open_second_pr(task.id, "main", &head, &commit)
         .await
         .unwrap_err();
     assert!(matches!(error, Error::SameTarget { .. }), "{error}");
     let error = fixture
         .forge
-        .open_second_pr(task.id, SECOND, &from_task_branch(&"b".repeat(40)))
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&"b".repeat(40)))
         .await
         .unwrap_err();
     assert!(
@@ -194,5 +195,95 @@ async fn marking_the_first_ready_never_merges_and_is_sent_once() {
         assert!(!first.readiness.draft);
     }
     assert_eq!(fixture.gh_commands_named("ready").len(), 1);
+    assert_eq!(fixture.merges_sent(), 0);
+}
+
+#[tokio::test]
+async fn the_second_merge_uses_its_own_card_and_leaves_the_first_open() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
+        .await
+        .unwrap();
+    let second = fixture.forge.on_second_target();
+    let MergeCardOutcome::Waiting { card, problem, .. } =
+        second.merge_card(task.id, None).await.unwrap()
+    else {
+        panic!("expected a card for the second target");
+    };
+    assert_eq!(problem, None);
+    assert_eq!(card.title, "Merge \"Fix the bug\" into test/integration?");
+    assert!(card.body_html.contains(SECOND_URL), "{}", card.body_html);
+    assert!(!fixture.forge.is_merge_card(card.id).await.unwrap());
+    assert!(second.is_merge_card(card.id).await.unwrap());
+    assert_eq!(fixture.merges_sent(), 0);
+
+    fixture.answer(card.id, MERGE_OPTION_ID).await;
+    let outcome = second.merge_answered(card.id).await.unwrap();
+
+    assert_eq!(
+        outcome,
+        MergeOutcome::Merged {
+            url: SECOND_URL.to_owned(),
+            head: head.clone()
+        }
+    );
+    assert_eq!(fixture.merges_sent(), 1);
+    let states = [0, 1].map(|index| fixture.pr(index)["state"].clone());
+    assert_eq!(states, ["OPEN", "MERGED"]);
+    let requests = fixture.store.reader().unwrap();
+    let requests = requests.task_pull_requests(task.id).unwrap();
+    let rows = requests
+        .iter()
+        .map(|request| (request.target.as_str(), request.draft, request.state))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            ("main", true, TaskPullRequestState::Open),
+            (SECOND, false, TaskPullRequestState::Merged)
+        ]
+    );
+    assert_eq!(
+        fixture.count(task.id, |kind| matches!(
+            kind,
+            TaskEventKind::PullRequestMerged { .. }
+        )),
+        0,
+        "the first pull request is not merged"
+    );
+    let again = second.merge_answered(card.id).await.unwrap();
+    assert!(matches!(again, MergeOutcome::Merged { .. }));
+    assert_eq!(fixture.merges_sent(), 1);
+}
+
+#[tokio::test]
+async fn the_second_card_refuses_a_press_after_its_pull_request_moved() {
+    let fixture = Fixture::new();
+    let (task, head, _) = fixture.opened_first().await;
+    fixture
+        .forge
+        .open_second_pr(task.id, SECOND, &head, &from_task_branch(&head))
+        .await
+        .unwrap();
+    let second = fixture.forge.on_second_target();
+    let MergeCardOutcome::Waiting { card, .. } = second.merge_card(task.id, None).await.unwrap()
+    else {
+        panic!("expected a card for the second target");
+    };
+    let mut state = fixture.state();
+    state["prs"][1]["pinnedHead"] = Value::from(true);
+    state["prs"][1]["headRefOid"] = Value::from("d".repeat(40));
+    fixture.write_state(&state);
+
+    fixture.answer(card.id, MERGE_OPTION_ID).await;
+    let outcome = second.merge_answered(card.id).await.unwrap();
+
+    assert!(
+        refused(&outcome).contains("moved from commit"),
+        "{outcome:?}"
+    );
     assert_eq!(fixture.merges_sent(), 0);
 }

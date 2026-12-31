@@ -23,8 +23,19 @@ const IGNORED_FILES_NOTICE: &str =
 pub(crate) struct PullRequestRecord {
     pub(crate) url: String,
     pub(crate) head: String,
+    pub(crate) task_head: String,
     pub(crate) number: u64,
     pub(crate) pushed_at_ms: i64,
+}
+
+impl PullRequestRecord {
+    pub(crate) fn commit_for<'a>(&'a self, task_head: &'a str) -> &'a str {
+        if task_head == self.task_head {
+            &self.head
+        } else {
+            task_head
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,7 +95,13 @@ impl CardDraft {
         };
         let problem = problem.map(|problem| problem.text);
         let title = match &problem {
+            None if state.is_on_second_target => {
+                format!("Merge \"{}\" into {base}?", state.task.title)
+            }
             None => format!("Merge \"{}\"?", state.task.title),
+            Some(_) if state.is_on_second_target => {
+                format!("Not ready to merge into {base}: {}", state.task.title)
+            }
             Some(_) => format!("Not ready to merge: {}", state.task.title),
         };
         let review = state
@@ -106,7 +123,7 @@ impl CardDraft {
             title,
             body: body(
                 state,
-                record.number,
+                record,
                 &details,
                 review,
                 &work.checks.html(),
@@ -265,10 +282,10 @@ pub(crate) fn merge_problem(
 }
 
 fn local_problem(words: HostWords, record: &PullRequestRecord, work: &TaskWork) -> Option<Problem> {
-    let held_back = work.checks.hold_back_reason(&work.head);
+    let held_back = work.checks.hold_back_reason(record.commit_for(&work.head));
     let need =
         (work.checks.standing() == CheckStanding::Failed).then_some(PullRequestNeed::FailedCheck);
-    if work.head != record.head {
+    if work.head != record.task_head {
         let text = format!(
             "The task on this computer is now at commit {}, which is not in the {}.",
             short_head(&work.head),
@@ -326,7 +343,7 @@ fn shape(options: &[(&str, &str)]) -> CardShape {
 
 fn body(
     state: &TaskState,
-    number: u64,
+    record: &PullRequestRecord,
     details: &PullRequestCardDetails,
     review: &str,
     own_checks: &str,
@@ -354,7 +371,7 @@ fn body(
     } else {
         "<p>Checks: none reported</p>".to_owned()
     };
-    let local = if details.task_head == details.head {
+    let local = if details.task_head == record.task_head {
         String::new()
     } else {
         format!(
@@ -364,15 +381,27 @@ fn body(
         )
     };
     let base = escape_html(&details.base);
-    let choice = if problem.is_none() {
-        format!(
+    let choice = match (problem, state.is_on_second_target) {
+        (None, false) => format!(
             "Merge squashes exactly this commit into <code>{base}</code> on {host}. Your own checkout is not changed; pull to get the merged work. After the merge, the task's worktree and branch on this computer are removed too. "
+        ),
+        (None, true) => format!(
+            "Merge squashes exactly this commit into <code>{base}</code> on {host}. The task then goes to the tester and stays open; its first {request} is offered after the tester confirms. "
+        ),
+        (Some(_), _) => String::new(),
+    };
+    let left = if state.is_on_second_target {
+        format!(
+            "Both {request}s and their branches stay on {host}; close or delete them there if you do not want them."
         )
     } else {
-        String::new()
+        format!(
+            "The {request} and its branch stay on {host}; close or delete them there if you do not want them."
+        )
     };
     format!(
-        "{lead}{review}<p>{request_title} {number_mark}{number} into <code>{base}</code></p>{address}{checks}{own_checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. The {request} and its branch stay on {host}; close or delete them there if you do not want them.</p><p>{IGNORED_FILES_NOTICE}</p>",
+        "{lead}{review}<p>{request_title} {number_mark}{} into <code>{base}</code></p>{address}{checks}{own_checks}<p class=\"faint\">commit <code>{}</code></p>{local}<p>{choice}Discard removes the task's worktree and branch on this computer only. {left}</p><p>{IGNORED_FILES_NOTICE}</p>",
+        record.number,
         escape_html(&details.head),
         address = state.words.address_html(&details.url),
     )
@@ -417,6 +446,7 @@ pub(crate) fn latest_pull_request(events: &[TaskEvent]) -> Option<PullRequestRec
         } => Some(PullRequestRecord {
             url: url.clone(),
             head: head.clone(),
+            task_head: head.clone(),
             number: *number,
             pushed_at_ms: event.at_ms,
         }),
