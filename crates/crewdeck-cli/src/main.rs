@@ -1,5 +1,6 @@
 mod checks;
 mod code_hosts;
+mod connect;
 mod hooks;
 mod moving;
 mod second_targets;
@@ -167,6 +168,7 @@ enum Command {
         #[command(subcommand)]
         command: CodeHostCommand,
     },
+    Connect,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -391,6 +393,7 @@ struct ControlState {
     crew: watch::Receiver<Option<Crew>>,
     data_dir: Arc<Path>,
     mover: TaskMover,
+    profiles: Arc<AgentProfiles>,
     code_hosts: Arc<CodeHosts>,
     service_keys: Arc<ServiceKeys>,
     hooks: Arc<Hooks>,
@@ -469,6 +472,7 @@ impl Command {
             | Self::ServiceKey { .. }
             | Self::Hook { .. }
             | Self::CodeHost { .. }
+            | Self::Connect
             | Self::CrewAgent { agent: Some(_) }
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
@@ -577,6 +581,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
             HookCommand::Off { hook_id } => hooks::set_enabled(&data_dir, &hook_id, false).await,
             HookCommand::Delete { hook_id } => hooks::delete(&data_dir, &hook_id).await,
         },
+        Command::Connect => connect::connect(&data_dir).await,
     }
 }
 
@@ -674,6 +679,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         .route("/hooks/add", post(hooks::add_handler))
         .route("/hooks/enable", post(hooks::enable_handler))
         .route("/hooks/delete", post(hooks::delete_handler))
+        .route("/link", post(connect::link_handler))
         .route("/crew-agent", post(crew_agent_handler))
         .route("/assistant-agent", post(assistant_agent_handler))
         .route("/reviewer-agent", post(reviewer_agent_handler))
@@ -682,6 +688,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             crew: crew_of_seat,
             data_dir: Arc::from(data_dir),
             mover: TaskMover::new(Arc::clone(&store), data_dir),
+            profiles: Arc::new(profiles.clone()),
             hooks: Arc::clone(&hooks),
             code_hosts: Arc::new(CodeHosts::new(
                 Arc::clone(&store),
@@ -1323,6 +1330,15 @@ pub(crate) async fn ask<T: DeserializeOwned>(
     wait: Duration,
 ) -> Result<T, String> {
     let control = require_running_core(data_dir).await?;
+    ask_core(&control, path, input, wait).await
+}
+
+pub(crate) async fn ask_core<T: DeserializeOwned>(
+    control: &Control,
+    path: &str,
+    input: &impl Serialize,
+    wait: Duration,
+) -> Result<T, String> {
     let late = |error: reqwest::Error| late_request_error(&error, wait);
     let response = client()?
         .post(format!("{}{path}", control.url))
@@ -2043,29 +2059,43 @@ async fn filter_snapshot(
     Ok(snapshot)
 }
 
+pub(crate) enum NoCore {
+    NotRunning(String),
+    WithoutControl(String),
+    Failed(String),
+}
+
 async fn require_running_core(data_dir: &Path) -> Result<Control, String> {
-    if !data_dir.exists() {
-        return Err(format!(
+    running_core(data_dir).await.map_err(|error| match error {
+        NoCore::NotRunning(message) | NoCore::WithoutControl(message) | NoCore::Failed(message) => {
+            message
+        }
+    })
+}
+
+pub(crate) async fn running_core(data_dir: &Path) -> Result<Control, NoCore> {
+    let not_running = || {
+        NoCore::NotRunning(format!(
             "no crewdeck core is running with data folder {}; start one with crewdeck-cli run",
             data_dir.display()
-        ));
+        ))
+    };
+    if !data_dir.exists() {
+        return Err(not_running());
     }
     match DataDirLock::acquire(data_dir) {
         Ok(lock) => {
             drop(lock);
-            Err(format!(
-                "no crewdeck core is running with data folder {}; start one with crewdeck-cli run",
-                data_dir.display()
-            ))
+            Err(not_running())
         }
         Err(crewdeck_core::Error::Busy(_)) => read_control(data_dir).await,
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(NoCore::Failed(error.to_string())),
     }
 }
 
-async fn read_control(data_dir: &Path) -> Result<Control, String> {
+async fn read_control(data_dir: &Path) -> Result<Control, NoCore> {
     let path = data_dir.join(CONTROL_FILE);
-    let client = client()?;
+    let client = client().map_err(NoCore::Failed)?;
     let deadline = Instant::now() + CONTROL_WAIT;
     loop {
         match fs::read_to_string(&path) {
@@ -2078,17 +2108,17 @@ async fn read_control(data_dir: &Path) -> Result<Control, String> {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
+                return Err(NoCore::Failed(format!(
                     "the control file for data folder {} is unavailable: {error}",
                     data_dir.display()
-                ));
+                )));
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!(
+            return Err(NoCore::WithoutControl(format!(
                 "crewdeck is already running on this data folder ({}) without a CLI control server; use the desktop app, or close it and start crewdeck-cli run",
                 data_dir.display()
-            ));
+            )));
         }
         tokio::time::sleep(CONTROL_POLL).await;
     }
