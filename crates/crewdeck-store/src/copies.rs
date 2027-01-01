@@ -3,11 +3,12 @@ use std::time::Duration;
 
 use crewdeck_types::{
     ComputerId, DeviceId, InboxMessageBody, InboxRecipient, Missed, MissedKind, Project, ProjectId,
-    SessionRole, SessionState, Task, TaskEventKind, TaskState,
+    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState, WorkerLocation,
 };
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::leaving::let_tasks_go_on_in_tx;
 use crate::queries::{self, collect, parse};
 use crate::{Error, Reader, Result, Store, Writer, open_read_only};
 
@@ -35,6 +36,7 @@ pub struct KeptCopy {
 pub struct UnfinishedWork {
     pub project: Project,
     pub tasks: Vec<Task>,
+    pub built_here: Vec<TaskId>,
 }
 
 pub fn schema_version_of(path: &Path) -> Result<i64> {
@@ -130,12 +132,25 @@ impl Reader {
         self.projects()?
             .into_iter()
             .map(|project| {
-                let tasks = self
+                let tasks: Vec<_> = self
                     .tasks(project.id)?
                     .into_iter()
                     .filter(|task| is_open(task.state))
                     .collect();
-                Ok(UnfinishedWork { project, tasks })
+                let mut built_here = Vec::new();
+                for task in &tasks {
+                    if self.sessions(task.id)?.iter().any(|session| {
+                        session.role == SessionRole::Builder
+                            && session.worker_location == WorkerLocation::Local
+                    }) {
+                        built_here.push(task.id);
+                    }
+                }
+                Ok(UnfinishedWork {
+                    project,
+                    tasks,
+                    built_here,
+                })
             })
             .collect()
     }
@@ -385,7 +400,9 @@ impl Writer {
                 "UPDATE projects SET repo_path = ?1 || '/' || id",
                 [no_folder_yet],
             )?;
-            end_sessions_in_tx(tx, now)
+            end_sessions_in_tx(tx, now)?;
+            let_tasks_go_on_in_tx(tx, now)?;
+            Ok(())
         })
         .await
     }

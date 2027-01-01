@@ -1,5 +1,7 @@
 import type { AgentSession, Card, MovedHere, TaskSummary, TaskRecord, TaskState } from "@contract";
 
+import { eventWords } from "./events";
+
 export type RecordTab = "info" | "timeline" | "cards" | "activity" | "worker";
 
 export type StatusTone = "hot" | "accent" | "idle" | "done" | "danger";
@@ -194,6 +196,12 @@ export function workerLine(record: TaskRecord): string {
   }
   if (state === "cancelled") {
     return "Cancelled";
+  }
+  const newest = record.events
+    .filter((event) => event.kind.type === "stateChanged" || event.kind.type === "sessionStateChanged")
+    .at(-1);
+  if (state === "waiting" && newest?.kind.type === "stateChanged") {
+    return eventWords(newest);
   }
   if (!session) {
     return "No worker has started on this task";

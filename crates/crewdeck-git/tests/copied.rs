@@ -112,6 +112,31 @@ async fn the_commits_of_a_task_arrive_without_what_was_not_committed() {
 }
 
 #[tokio::test]
+async fn a_task_on_its_old_branch_name_has_the_same_mark_as_after_the_rename() {
+    let both = TwoComputers::new().await;
+    let repo = both.there.repo();
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
+    let head = commit(&worktree.path, "work.txt", "work\n");
+    let marks = both.there.work_marks().await.unwrap();
+    assert_eq!(marks.len(), 1);
+    let before = format!("crewdeck/task/{task_id}");
+    let now = format!("crewdeck/work/{task_id}/task");
+    git(repo, &["branch", "-m", &now, &before]);
+    let marker = format!("refs/crewdeck/tasks/{task_id}");
+    let target = format!("refs/heads/{before}");
+    git(repo, &["symbolic-ref", &marker, &target]);
+
+    assert_eq!(both.there.work_marks().await.unwrap(), marks);
+    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    let CopiedCommits::Bundle { head: copied, .. } = copied.unwrap() else {
+        unreachable!("the work has commits");
+    };
+    assert_eq!(copied, head);
+    assert_eq!(both.there.work_marks().await.unwrap(), marks);
+}
+
+#[tokio::test]
 async fn work_that_holds_a_secret_file_is_not_copied() {
     let both = TwoComputers::new().await;
     let task_id = TaskId::new();

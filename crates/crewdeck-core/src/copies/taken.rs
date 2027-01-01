@@ -9,7 +9,7 @@ use crewdeck_inbox::TimerDriver;
 use crewdeck_store::{SCHEMA_VERSION, Store, UnfinishedWork, schema_version_of};
 use crewdeck_types::{
     AgentKind, CommandError, ComputerCopy, DeviceId, InboxRecipient, Keys, NotificationProblem,
-    ProjectId, SessionRole, TakenOverProject, Task, TaskId, WorkerLocation,
+    ProjectId, TakenOverProject,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -86,6 +86,8 @@ fn copy_folder(
     being_made.save_told(&told).map_err(failed)?;
     Store::open(database).map_err(|error| command_error(&error))
 }
+
+const BASE_TASK_NOT_HERE: &str = "it starts from the work of another task, and the commits of that task could not be brought here";
 
 struct TakenHost(mpsc::UnboundedSender<bool>);
 
@@ -240,7 +242,7 @@ impl Taken {
         let tried = locked(&self.tried);
         let projects = unfinished
             .into_iter()
-            .map(|UnfinishedWork { project, tasks }| {
+            .map(|UnfinishedWork { project, tasks, .. }| {
                 let there = self
                     .list
                     .projects
@@ -368,7 +370,7 @@ impl Taken {
         for task in &work.tasks {
             let key = work.project.task_key(task.number);
             let Some(kept) = self.list.works.iter().find(|kept| kept.task_id == task.id) else {
-                if self.had_commits(task).await? {
+                if work.built_here.contains(&task.id) {
                     problems.push(format!("{key}: its commits are not in the copy"));
                 }
                 continue;
@@ -379,16 +381,29 @@ impl Taken {
                 ));
                 continue;
             }
-            let mut misfit = self.misfit(git, kept).await?;
+            let comes_along = work
+                .tasks
+                .iter()
+                .any(|other| Git::branch_name(other.id) == kept.base);
+            let mut misfit = self.misfit(git, kept, comes_along).await?;
             if misfit.is_some() && !fetched {
                 fetched = true;
                 git.fetch_for_copied_work().await;
-                misfit = self.misfit(git, kept).await?;
+                misfit = self.misfit(git, kept, comes_along).await?;
             }
             match misfit {
                 None => fitting.push((key, kept)),
                 Some(why) => problems.push(format!("{key}: {why}")),
             }
+        }
+        while let Some(at) = fitting.iter().position(|(_, kept)| {
+            work.tasks
+                .iter()
+                .any(|other| Git::branch_name(other.id) == kept.base)
+                && !fitting.iter().any(|(_, other)| starts_from(kept, other))
+        }) {
+            let (key, _) = fitting.remove(at);
+            problems.push(format!("{key}: {BASE_TASK_NOT_HERE}"));
         }
         if !problems.is_empty() && !leave_out {
             return Ok((problems, Vec::new()));
@@ -402,6 +417,7 @@ impl Taken {
         &self,
         git: &Git,
         kept: &KeptWork,
+        comes_along: bool,
     ) -> Result<Option<crewdeck_git::Error>, CommandError> {
         let bundle = self.bundle_of(kept);
         let fits = git
@@ -411,8 +427,7 @@ impl Taken {
         if !fits {
             return Ok(Some(crewdeck_git::Error::CopiedWorkDoesNotFit));
         }
-        let comes_along = |other: &KeptWork| Git::branch_name(other.task_id) == kept.base;
-        if self.list.works.iter().any(comes_along) {
+        if comes_along {
             return Ok(None);
         }
         Ok(git.copied_base_fits(&kept.base).await.err())
@@ -423,42 +438,38 @@ impl Taken {
         git: &Git,
         mut waiting: Vec<(String, &KeptWork)>,
     ) -> (Vec<String>, Vec<RestoredWork>) {
-        let mut all_restored = Vec::new();
-        loop {
-            let before = waiting.len();
-            let mut left = Vec::new();
-            let mut problems = Vec::new();
-            for (key, kept) in waiting {
-                let bundle = self.bundle_of(kept);
-                let restored = git
-                    .restore_work(kept.task_id, &kept.base, &kept.head, bundle.as_deref())
-                    .await;
-                match restored {
-                    Ok(restored) => all_restored.push(restored),
-                    Err(error) => {
-                        problems.push(format!("{key}: {error}"));
-                        left.push((key, kept));
-                    }
+        let mut problems = Vec::new();
+        let mut restored = Vec::new();
+        let mut lost: Vec<&KeptWork> = Vec::new();
+        while !waiting.is_empty() {
+            let first = waiting
+                .iter()
+                .position(|(_, kept)| !waiting.iter().any(|(_, other)| starts_from(kept, other)))
+                .unwrap_or_default();
+            let (key, kept) = waiting.remove(first);
+            if lost.iter().any(|other| starts_from(kept, other)) {
+                problems.push(format!("{key}: {BASE_TASK_NOT_HERE}"));
+                lost.push(kept);
+                continue;
+            }
+            let bundle = self.bundle_of(kept);
+            match git
+                .restore_work(kept.task_id, &kept.base, &kept.head, bundle.as_deref())
+                .await
+            {
+                Ok(work) => restored.push(work),
+                Err(error) => {
+                    problems.push(format!("{key}: {error}"));
+                    lost.push(kept);
                 }
             }
-            if left.is_empty() || left.len() == before {
-                return (problems, all_restored);
-            }
-            waiting = left;
         }
+        (problems, restored)
     }
 
     fn bundle_of(&self, kept: &KeptWork) -> Option<PathBuf> {
         (kept.commits == KeptCommits::Bundle)
             .then(|| self.folder.copy().bundle(kept.task_id, &kept.mark))
-    }
-
-    async fn had_commits(&self, task: &Task) -> Result<bool, CommandError> {
-        let task_id: TaskId = task.id;
-        let sessions = read(&self.core.store, move |reader| reader.sessions(task_id)).await?;
-        Ok(sessions.iter().any(|session| {
-            session.role == SessionRole::Builder && session.worker_location == WorkerLocation::Local
-        }))
     }
 
     async fn start_when_ready(&self) -> Result<(), CommandError> {
@@ -516,6 +527,10 @@ impl Taken {
     pub fn remove_folder(&self) -> std::io::Result<()> {
         self.folder.remove()
     }
+}
+
+fn starts_from(kept: &KeptWork, other: &KeptWork) -> bool {
+    Git::branch_name(other.task_id) == kept.base
 }
 
 async fn take_back(git: &Git, restored: &[RestoredWork]) -> Vec<String> {

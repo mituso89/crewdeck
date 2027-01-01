@@ -302,8 +302,11 @@ impl TwoComputers {
     }
 
     fn taken_hello(&self, base: &str) -> String {
-        let worktree = self.taken_worktrees().join(self.task_with_base(base));
-        fs::read_to_string(worktree.join("hello.txt")).unwrap()
+        self.taken_hello_of(&self.task_with_base(base))
+    }
+
+    fn taken_hello_of(&self, task: &str) -> String {
+        fs::read_to_string(self.taken_worktrees().join(task).join("hello.txt")).unwrap()
     }
 
     fn taken_worktrees(&self) -> PathBuf {
@@ -472,6 +475,82 @@ async fn a_task_that_cannot_be_read_keeps_its_older_commits_and_holds_nothing_el
         .collect();
     assert!(newer.contains(&Some("HA-1")), "{missed:?}");
     assert!(!newer.contains(&Some("HA-2")), "{missed:?}");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_task_is_named_and_a_task_on_its_old_branch_name_is_copied() {
+    let mut two = TwoComputers::with_a_copy_of(2, start_two_crewmates).await;
+    two.here.stop().await;
+    let harbor = two.side.path("harbor");
+    let (damaged, old) = (two.task_with_base("main"), two.task_with_base("dev"));
+    let branch = format!("crewdeck/work/{damaged}/task");
+    fs::write(harbor.join(".git/refs/heads").join(branch), "damaged\n").unwrap();
+    let before = format!("crewdeck/task/{old}");
+    let now = format!("crewdeck/work/{old}/task");
+    run_git(&harbor, &["branch", "-m", &now, &before]);
+    let marker = format!("refs/crewdeck/tasks/{old}");
+    let target = format!("refs/heads/{before}");
+    run_git(&harbor, &["symbolic-ref", &marker, &target]);
+    let worktree = two.side.data_dir().join("worktrees").join(&old);
+    commit_all(&worktree, &["-m", "More"]);
+    two.start_here_again().await;
+    let left_out = two.what_is_left_out().await;
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(
+        left_out[0].starts_with("The copy has only older commits of HA-1: "),
+        "{left_out:?}"
+    );
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    assert_eq!(two.taken_hello_of(&damaged), "hello\n");
+    assert_eq!(two.taken_hello_of(&old), EDIT);
+
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let unread: Vec<_> = missed
+        .iter()
+        .filter(|missed| missed.text.starts_with("Commits that could not be read"))
+        .map(|missed| missed.task_key.as_deref())
+        .collect();
+    assert_eq!(unread, [Some("HA-1")], "{missed:?}");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_starts_from_a_later_task_comes_back_with_it() {
+    let mut two = TwoComputers::with_a_copy_of(2, start_two_crewmates).await;
+    two.here.stop().await;
+    let harbor = two.side.path("harbor");
+    let (upper, lower) = (two.task_with_base("main"), two.task_with_base("dev"));
+    let worktrees = two.side.data_dir().join("worktrees");
+    let pushed = format!("refs/heads/crewdeck/work/{lower}/task:refs/heads/crewdeck/task/{lower}");
+    run_git(&harbor, &["push", "-q", "origin", &pushed]);
+    commit_all(&worktrees.join(&lower), &["-m", "Not pushed"]);
+    let head = git_output(&worktrees.join(&lower), &["rev-parse", "HEAD"]);
+    let base = format!("branch.crewdeck/work/{upper}/task.crewdeck-base");
+    run_git(
+        &harbor,
+        &["config", &base, &format!("crewdeck/task/{lower}")],
+    );
+    run_git(&worktrees.join(&upper), &["reset", "-q", "--hard", &head]);
+    fs::write(worktrees.join(&upper).join("hello.txt"), "on top\n").unwrap();
+    commit_all(&worktrees.join(&upper), &["-m", "On top"]);
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    assert_eq!(two.taken_hello_of(&upper), "on top\n");
+    assert_eq!(two.taken_hello_of(&lower), EDIT);
+    let log = ["log", "--format=%s", "-3"];
+    assert_eq!(
+        git_output(&two.taken_worktrees().join(&upper), &log),
+        "On top\nNot pushed\nAdd hello.txt"
+    );
     two.here.stop().await;
 }
 

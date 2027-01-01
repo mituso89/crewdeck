@@ -123,11 +123,15 @@ When you remove it earlier, the old computer never hears of it and can go on wit
 After each start, a crewdeck that has a copy on another computer does not know whether its work was taken over.
 Until it has heard from that computer once, it works but nothing leaves it:
 
-- The assistant, the crewmates and local merges go on.
+- The assistant, the crewmates on that computer and local merges go on.
 - No push, pull request, merge, shared card, moved task or hook goes out.
   A merge card that you answer comes back with the reason.
+- No crewmate in Devin's cloud is started, resumed or sent a message, because its work goes to `origin`.
+  Its task waits, and the task says why.
+  You can still interrupt or close such a crewmate.
+  A session that was already at work in the cloud keeps working there, also while crewdeck is closed, and can still push.
 
-When it hears from the other computer, this ends by itself, and the assistant is told to try again.
+When it hears from the other computer, this ends by itself: the tasks go on, and the assistant is told to try again.
 So open crewdeck on this computer once after the other one was restarted.
 
 If the computer with the copy is gone for good, press `Forget this copy` in Settings > Computers on the computer that waits, or run `crewdeck-cli copies forget <id>` there.
@@ -145,5 +149,6 @@ You also need it when you switched the copy off, or removed the computer, while 
 - A command that you allow for a crewmate yourself is not held back; see [Permission cards](guide.md#permission-cards).
 - You cannot take over a computer that is connected.
 - A task whose crewmate runs in Devin's cloud comes along, but not the session in the cloud.
+- Holding back a crewmate in the cloud was tested with a scripted agent, not with Devin's cloud itself.
 - A taken over crewdeck does not keep this computer awake.
 - Each new copy writes the whole database file on this computer again, also when little was sent.

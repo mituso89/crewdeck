@@ -21,7 +21,7 @@ use crewdeck_acp::{
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
-use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, Store};
+use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, StaysHere, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
     FinishMode, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
@@ -311,6 +311,7 @@ where
             return Err(Error::PicturesRefused(reason));
         }
         let cloud_repo = if cloud {
+            self.before_the_cloud(task_id).await?;
             match git.remote_repo_id().await {
                 Ok(repo) => Some(repo),
                 Err(source) => return Err(Error::Cloud { task_id, source }),
@@ -969,11 +970,33 @@ where
                 return Err(Error::PicturesRefused(reason));
             }
         }
+        if session.worker_location == WorkerLocation::Cloud {
+            self.before_the_cloud(session.task_id).await?;
+        }
         Ok(self
             .inner
             .inbox
             .steer_crew_session_with_action(session_id, content, assistant_action)
             .await?)
+    }
+
+    async fn before_the_cloud(&self, task_id: TaskId) -> Result<()> {
+        match self.inner.store.before_leaving().await {
+            Ok(()) => Ok(()),
+            Err(stays) => Err(self.hold_back(task_id, stays).await),
+        }
+    }
+
+    async fn hold_back(&self, task_id: TaskId, stays: StaysHere) -> Error {
+        let store = &self.inner.store;
+        let mut held = store.writer().hold_back_task(task_id, &stays).await;
+        if store.may_leave().await.is_ok() {
+            held = store.writer().let_tasks_go_on().await;
+        }
+        if let Err(error) = held {
+            tracing::warn!(%error, %task_id, "the waiting task could not be marked");
+        }
+        Error::StaysHere(stays)
     }
 
     pub async fn interrupt(&self, session_id: AgentSessionId) -> Result<()> {
@@ -1182,6 +1205,17 @@ where
             )
             .await?;
             return Err(crewdeck_store::Error::TaskMoving(task.id).into());
+        }
+        if row.worker_location == WorkerLocation::Cloud
+            && let Err(stays) = self.inner.store.before_leaving().await
+        {
+            self.mark_dead(
+                session_id,
+                death_reason(restart, stays.to_string()),
+                permission_reason,
+            )
+            .await;
+            return Err(self.hold_back(task.id, stays).await);
         }
         let git = Git::new(
             PathBuf::from(&project.repo_path),

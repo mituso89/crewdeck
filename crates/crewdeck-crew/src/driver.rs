@@ -811,7 +811,9 @@ where
             }
         }
     }
-    if deliverable.is_empty() {
+    if deliverable.is_empty()
+        || (context.cloud_sync.is_some() && context.store.may_leave().await.is_err())
+    {
         return false;
     }
     if in_flight.is_empty() {

@@ -30,6 +30,7 @@ const REACHED_WITHIN: Duration = Duration::from_secs(60);
 const MISSED_MOST: usize = 200;
 const NAME_MAX_CHARS: usize = 60;
 const SOME_COMPUTER: &str = "another computer";
+const NO_MARK: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug)]
 struct Heard {
@@ -126,6 +127,10 @@ impl CopySource {
         {
             eprintln!("crewdeck: an old copy of the database could not be removed: {error}");
         }
+        let something_waits = store
+            .reader()
+            .and_then(|reader| reader.held_back_tasks())
+            .is_ok_and(|held| !held.is_empty());
         let source = Arc::new(Self {
             data_dir: data_dir.to_path_buf(),
             device_id,
@@ -133,7 +138,7 @@ impl CopySource {
             snapshots: tokio::sync::Mutex::default(),
             wanted: watch::Sender::new(0),
             kept: watch::Sender::new(0),
-            something_waits: AtomicBool::new(false),
+            something_waits: AtomicBool::new(something_waits),
             stopped: watch::Sender::new(false),
             store,
         });
@@ -268,12 +273,16 @@ impl CopySource {
         if !self.something_waits.swap(false, Ordering::AcqRel) {
             return Ok(());
         }
-        self.store
-            .writer()
+        let writer = self.store.writer();
+        writer
+            .let_tasks_go_on()
+            .await
+            .map_err(|error| command_error(&error))?;
+        writer
             .schedule_timer(
                 InboxRecipient::Assistant,
                 self.store.clock().now_ms(),
-                "Work can leave this computer again. If crewdeck refused a push, a pull request or a shared card because it had not heard from the computer that keeps a copy, try that again now.",
+                "Work can leave this computer again. If crewdeck refused a push, a pull request, a shared card or a crewmate in the cloud because it had not heard from the computer that keeps a copy, try that again now. Use recover_crewmate for a crewmate in the cloud that stopped for this reason, and then send it what was refused.",
             )
             .await
             .map_err(|error| command_error(&error))?;
@@ -305,22 +314,22 @@ impl CopySource {
         match ask {
             CopyAsk::Hello { name, keeps } => {
                 if keeps {
+                    self.note_heard(from).await?;
                     writer
                         .welcome_copy_holder(from, shown_name(&name))
                         .await
                         .map_err(|error| command_error(&error))?;
-                    self.note_heard(from).await?;
                 } else {
                     self.forget_holder(from).await?;
                 }
                 Ok(CopyAnswer::Noted)
             }
             CopyAsk::Start { name, have } => {
+                self.note_heard(from).await?;
                 writer
                     .welcome_copy_holder(from, shown_name(&name))
                     .await
                     .map_err(|error| command_error(&error))?;
-                self.note_heard(from).await?;
                 self.start_copy(from, have).await
             }
             CopyAsk::Compare { copy, pages } => {
@@ -458,15 +467,20 @@ impl CopySource {
                 }
                 (None, Vec::new())
             });
+            let is_unread = unread.contains(&project.id);
             for task in &work.tasks {
-                if let Some(found) = marks.iter().find(|found| found.task_id == task.id) {
-                    works.push(CopiedWork {
-                        task_id: task.id,
-                        project_id: project.id,
-                        key: project.task_key(task.number),
-                        mark: found.mark.clone(),
-                    });
-                }
+                let found = marks.iter().find(|found| found.task_id == task.id);
+                let mark = match found {
+                    Some(found) => found.mark.clone(),
+                    None if !is_unread && work.built_here.contains(&task.id) => NO_MARK.to_owned(),
+                    None => continue,
+                };
+                works.push(CopiedWork {
+                    task_id: task.id,
+                    project_id: project.id,
+                    key: project.task_key(task.number),
+                    mark,
+                });
             }
             projects.push(CopiedProject {
                 id: project.id,
@@ -629,12 +643,15 @@ impl CopySource {
             let git = self.git(&work.project.repo_path);
             let marks = git.work_marks().await.unwrap_or_default();
             for task in work.tasks {
-                let Some(now) = marks.iter().find(|mark| mark.task_id == task.id) else {
+                let now = marks.iter().find(|mark| mark.task_id == task.id);
+                if now.is_none() && !work.built_here.contains(&task.id) {
                     continue;
-                };
-                let arrived = works
-                    .iter()
-                    .any(|there| there.task_id == task.id && there.mark == now.mark);
+                }
+                let arrived = now.is_some_and(|now| {
+                    works
+                        .iter()
+                        .any(|there| there.task_id == task.id && there.mark == now.mark)
+                });
                 let edited = match git.open_worktree(task.id).await {
                     Ok(worktree) => git
                         .inspect(&worktree)
@@ -643,6 +660,7 @@ impl CopySource {
                     Err(_) => false,
                 };
                 let what = match (arrived, edited) {
+                    _ if now.is_none() => "Commits that could not be read",
                     (true, false) => continue,
                     (true, true) => "Edits that were not committed",
                     (false, false) => "Newer commits",

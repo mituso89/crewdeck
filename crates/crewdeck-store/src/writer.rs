@@ -1879,7 +1879,10 @@ impl Writer {
                     },
                 )?;
             }
-            if new.role == SessionRole::Builder && task.state == TaskState::Queued {
+            let starts_or_goes_on = task.state == TaskState::Queued
+                || (task.state == TaskState::Waiting
+                    && !holds_waiting(tx, &task, TaskState::Running)?);
+            if new.role == SessionRole::Builder && starts_or_goes_on {
                 transition_task_in_tx(
                     tx,
                     new.task_id,
@@ -3019,7 +3022,7 @@ fn insert_task_in_tx(
     Ok(task)
 }
 
-fn transition_task_in_tx(
+pub(crate) fn transition_task_in_tx(
     tx: &Transaction<'_>,
     task_id: TaskId,
     to: TaskState,
@@ -3865,7 +3868,7 @@ fn card_resumes_on_resolve(conn: &Connection, card_id: CardId) -> Result<bool> {
     )?)
 }
 
-fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
+pub(crate) fn resume_when_clear(tx: &Transaction<'_>, task_id: TaskId, now: i64) -> Result<()> {
     let task = queries::require_task(tx, task_id)?;
     if task.state != TaskState::Waiting || !queries::open_decisions(tx, task_id)?.is_empty() {
         return Ok(());

@@ -17,6 +17,8 @@ export function formatAge(ageMs: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
+const CARD_IS_OPEN = "a decision card is open";
+
 export function eventWords(event: TaskEvent): string {
   const kind = event.kind;
   switch (kind.type) {
@@ -29,7 +31,7 @@ export function eventWords(event: TaskEvent): string {
         case "queued":
           return "Queued";
         case "waiting":
-          return "Waiting on you";
+          return kind.reason && kind.reason !== CARD_IS_OPEN ? `Waiting: ${kind.reason}` : "Waiting on you";
         case "done":
           return "Done";
         case "failed":

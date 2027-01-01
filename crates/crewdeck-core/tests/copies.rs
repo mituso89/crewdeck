@@ -18,7 +18,7 @@ use crewdeck_core::{
 use crewdeck_store::Store;
 use crewdeck_types::{
     CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody, InboxRecipient,
-    NotificationProblem, TakenOver,
+    NotificationProblem, TakenOver, TaskState,
 };
 use requests::{direction, numbered};
 
@@ -142,6 +142,44 @@ async fn after_a_restart_nothing_leaves_until_the_laptop_was_heard_and_then_the_
         .await
         .unwrap();
     assert!(messages_to_the_assistant(&core.store)[0].contains("can leave this computer again"));
+    timers.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_held_back_goes_on_when_the_laptop_is_heard_also_after_another_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (laptop, device_id) = (DeviceId::new(), DeviceId::new());
+    let core = open_core(dir.path(), device_id);
+    let (copy, _, _) = pages_to_send(&core, laptop, None).await;
+    keep(&core, laptop, &copy).await;
+    core.store.close().await;
+    drop(core);
+
+    let core = open_core(dir.path(), device_id);
+    let writer = core.store.writer();
+    let project = writer.create_project("harbor", "/harbor").await.unwrap();
+    let task = writer.create_task(project.id, "Lamp", "").await.unwrap();
+    let stays = core.store.before_leaving().await.unwrap_err();
+    writer.hold_back_task(task.id, &stays).await.unwrap();
+    let state = |core: &Core| core.store.reader().unwrap().task(task.id).unwrap();
+    assert_eq!(state(&core).unwrap().state, TaskState::Waiting);
+    core.store.close().await;
+    drop(core);
+
+    let core = open_core(dir.path(), device_id);
+    let timers = crewdeck_core::start_timers(Arc::clone(&core.store));
+    assert_eq!(state(&core).unwrap().state, TaskState::Waiting);
+    core.copies.answer(laptop, hello(true)).await.unwrap();
+    assert_eq!(state(&core).unwrap().state, TaskState::Queued);
+    let told = async {
+        while messages_to_the_assistant(&core.store).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), told)
+        .await
+        .unwrap();
+    assert!(messages_to_the_assistant(&core.store)[0].contains("crewmate in the cloud"));
     timers.shutdown().await.unwrap();
 }
 

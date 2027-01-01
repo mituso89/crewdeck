@@ -103,6 +103,10 @@ pub enum Error {
     Join(#[from] tokio::task::JoinError),
     #[error("{0}")]
     PicturesRefused(String),
+    #[error(
+        "nothing was sent to the crewmate in the cloud, because its work goes to origin: {0}. crewdeck tells you when to try again"
+    )]
+    StaysHere(crewdeck_store::StaysHere),
     #[error("cloud worker setup for task {task_id} failed")]
     Cloud {
         task_id: TaskId,

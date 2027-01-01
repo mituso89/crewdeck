@@ -248,6 +248,23 @@ describe("worker helpers", () => {
     expect(workerLine(record({ task: task("done"), sessions: [session("a")] }))).toBe("Finished");
   });
 
+  it("says why a task waits, also when its worker was stopped or never started", () => {
+    const reason = "its crewmate works in the cloud, and laptop was not heard";
+    const held = event(2, { type: "stateChanged", from: "running", to: "waiting", reason });
+    const stopped = session("a", { state: "dead" });
+    const line = `Waiting: ${reason}`;
+    expect(workerLine(record({ task: task("waiting"), events: [held] }))).toBe(line);
+    expect(workerLine(record({ task: task("waiting"), events: [held], sessions: [stopped] }))).toBe(line);
+    const card = event(2, { type: "stateChanged", from: "running", to: "waiting", reason: "a decision card is open" });
+    expect(workerLine(record({ task: task("waiting"), events: [card], sessions: [session("a")] }))).toBe(
+      "Waiting on you",
+    );
+    const died = event(3, { type: "sessionStateChanged", sessionId: "a", from: "active", to: "dead" });
+    expect(workerLine(record({ task: task("waiting"), events: [held, died], sessions: [stopped] }))).toBe(
+      "The worker stopped; it can be recovered",
+    );
+  });
+
   it("finds the latest status report", () => {
     expect(latestReport(record({}))).toBeNull();
     const report = latestReport(

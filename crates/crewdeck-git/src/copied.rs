@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::process::{self, Place, argv};
 use crate::second_target::PREPARED_PREFIX;
-use crate::task_branch::{LOCAL_PREFIX, branch_ref};
+use crate::task_branch::{LOCAL_PREFIX, SHARED_PREFIX, branch_ref};
 use crate::{
     Error, Git, REMOTE_HEADS_PREFIX, Result, TaskArtifacts, TaskWorktree, is_secret_file_name,
     stdout_line,
@@ -49,6 +49,7 @@ struct ChangedRef {
 fn task_of(reference: &str) -> Option<TaskId> {
     reference
         .strip_prefix(&branch_ref(LOCAL_PREFIX))
+        .or_else(|| reference.strip_prefix(&branch_ref(SHARED_PREFIX)))
         .or_else(|| reference.strip_prefix(PREPARED_PREFIX))?
         .split('/')
         .next()?
@@ -93,16 +94,26 @@ impl Git {
                     "for-each-ref",
                     "--format=%(refname) %(objectname)",
                     branch_ref(LOCAL_PREFIX),
+                    branch_ref(SHARED_PREFIX),
                     PREPARED_PREFIX,
                 ],
             )
             .await?;
         let mut works: BTreeMap<TaskId, Sha256> = BTreeMap::new();
         for line in String::from_utf8_lossy(&listed.stdout).lines() {
-            if let Some(task_id) = line.split(' ').next().and_then(task_of) {
-                let work = works.entry(task_id).or_default();
-                work.update(line.as_bytes());
-                work.update(b"\n");
+            let Some((name, commit)) = line.split_once(' ') else {
+                continue;
+            };
+            if let Some(task_id) = task_of(name) {
+                let name = if name == branch_ref(&Self::branch_name(task_id)) {
+                    branch_ref(&Self::local_branch_name(task_id))
+                } else {
+                    name.to_owned()
+                };
+                works
+                    .entry(task_id)
+                    .or_default()
+                    .update(format!("{name} {commit}\n"));
             }
         }
         Ok(works
@@ -126,7 +137,7 @@ impl Git {
             .await?
             .ok_or_else(|| Error::NotOwned {
                 task_id,
-                reason: "the task branch is missing".to_owned(),
+                reason: "the task branch is missing or damaged".to_owned(),
             })?;
         let base = self.configured_base(&branch, task_id).await?;
         let mut known = argv![
