@@ -473,7 +473,7 @@ impl ReadScope {
     }
 }
 
-const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
+pub(crate) const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
 
 #[cfg(not(windows))]
 fn shell_scan_words(words: &[String], _: &str) -> Vec<String> {
@@ -709,7 +709,7 @@ fn shell_directory_option(word: &str) -> bool {
     !options.is_empty() && options.chars().all(|ch| matches!(ch, 'P' | 'L'))
 }
 
-fn shell_command_words(words: &[String]) -> Vec<&str> {
+pub(crate) fn shell_command_words(words: &[String]) -> Vec<&str> {
     let mut command = Vec::new();
     let mut index = 0;
     while index < words.len() {
@@ -738,7 +738,7 @@ fn shell_redirection_needs_target(word: &str) -> bool {
     matches!(operator, ">" | ">>" | "<" | "<<" | "<>")
 }
 
-fn shell_assignment(word: &str) -> bool {
+pub(crate) fn shell_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };
@@ -749,12 +749,12 @@ fn shell_assignment(word: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
 }
 
-enum NestedShellCommand {
+pub(crate) enum NestedShellCommand {
     Subprocess(String),
     SameShell(String),
 }
 
-fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
+pub(crate) fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     let invocation = shell_invocation(words)?;
     let command = *invocation.first()?;
     let arguments = &invocation[1..];
@@ -765,7 +765,10 @@ fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     if !shell_executable(command) {
         return None;
     }
-    shell_script_argument(arguments).map(|script| NestedShellCommand::Subprocess(script.to_owned()))
+    match shell_script(arguments) {
+        ShellScript::Argument(script) => Some(NestedShellCommand::Subprocess(script.to_owned())),
+        ShellScript::Input | ShellScript::Elsewhere => None,
+    }
 }
 
 fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
@@ -780,28 +783,31 @@ fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
     (command_at < words.len()).then(|| words[command_at..].to_vec())
 }
 
-fn shell_executable(command: &str) -> bool {
+pub(crate) fn shell_executable(command: &str) -> bool {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let name = name.strip_suffix(".exe").unwrap_or(name);
     matches!(name, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
 }
 
-fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+pub(crate) enum ShellScript<'a> {
+    Argument(&'a str),
+    Input,
+    Elsewhere,
+}
+
+pub(crate) fn shell_script<T: AsRef<str>>(arguments: &[T]) -> ShellScript<'_> {
     let mut index = 0;
-    while index < arguments.len() {
-        let argument = arguments[index];
-        if argument == "--" {
-            return None;
-        }
-        if argument == "-c" {
-            return arguments.get(index + 1).copied();
-        }
-        let options = argument.strip_prefix('-')?;
-        if options.is_empty() {
-            return None;
+    let mut reads_input = false;
+    while let Some(options) = arguments
+        .get(index)
+        .and_then(|argument| argument.as_ref().strip_prefix('-'))
+    {
+        if matches!(options, "" | "-") {
+            index += 1;
+            break;
         }
         if options.starts_with('-') {
-            index += if matches!(argument, "--init-file" | "--rcfile") {
+            index += if matches!(options, "-init-file" | "-rcfile") {
                 2
             } else {
                 1
@@ -809,15 +815,24 @@ fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
             continue;
         }
         if options.contains('c') {
-            return arguments.get(index + 1).copied();
+            return arguments
+                .get(index + 1)
+                .map_or(ShellScript::Elsewhere, |script| {
+                    ShellScript::Argument(script.as_ref())
+                });
         }
+        reads_input |= options.contains('s');
         index += if options.ends_with('o') || options.ends_with('O') {
             2
         } else {
             1
         };
     }
-    None
+    if reads_input || index >= arguments.len() {
+        ShellScript::Input
+    } else {
+        ShellScript::Elsewhere
+    }
 }
 
 fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {

@@ -59,6 +59,12 @@ describe("buildCardDocument", () => {
     expect(pre?.get("overflow-wrap")).toBe("anywhere");
   });
 
+  it("sets a warning apart from the other text", () => {
+    const rules = styleRules(doc);
+    expect(rules.get(".warning")?.get("color")).toBe("#ffa257");
+    expect(rules.get("body")?.get("color")).not.toBe("#ffa257");
+  });
+
   it("keeps plain-text line breaks visible inside the card document", () => {
     const body = styleRules(doc).get("body");
     expect(body?.get("white-space")).toBe("pre-line");
