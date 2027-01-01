@@ -277,7 +277,6 @@ export interface ProjectsSectionProps {
   onCancelRemove: () => void;
   onRemoveProject: (project: Project) => void;
   adding: AddProjectProps;
-  runsOnNotice: string | null;
   onWorkerLocationChange: (project: Project, location: string) => void;
   runsOn: RunsOnProps;
 }
@@ -296,7 +295,6 @@ export function ProjectsSection({
   onCancelRemove,
   onRemoveProject,
   adding,
-  runsOnNotice,
   onWorkerLocationChange,
   runsOn,
 }: ProjectsSectionProps) {
@@ -316,7 +314,6 @@ export function ProjectsSection({
   return (
     <>
       <p className="settings-intro">Projects are git folders. Removing one never deletes files.</p>
-      {runsOnNotice && <div className="settings-status" role="status">{runsOnNotice}</div>}
       {projects.length ? projects.map((project) => (
         <ProjectRow
           key={project.id}

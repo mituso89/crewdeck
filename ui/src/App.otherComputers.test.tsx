@@ -426,6 +426,47 @@ describe("a project that moved to another computer", () => {
   });
 });
 
+describe("the result in Settings", () => {
+  const shown = vi.fn();
+
+  beforeEach(async () => {
+    shown.mockReset();
+    Element.prototype.scrollIntoView = function (this: Element) {
+      shown(this.textContent);
+    };
+    await show([mini({ snapshot: empty })]);
+    await showHere(withHarbor);
+    await click("Settings");
+    await click("Projects");
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  });
+
+  const changeComputer = async () => {
+    await click("Change the computer of harbor");
+    await type(container.querySelector<HTMLInputElement>('form[aria-label="Change the computer of harbor"] .project-path')!, "/srv/harbor");
+    await click("Change computer");
+  };
+
+  it("is brought into view each time, also when it says the same again", async () => {
+    await changeComputer();
+    expect(shown.mock.calls).toEqual([[notice]]);
+    await changeComputer();
+    expect(shown.mock.calls).toEqual([[notice], [notice]]);
+  });
+
+  it("is shown while a search is open, also when the project left the results", async () => {
+    await type(container.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]')!, "harbor");
+    here = withoutHarbor;
+    await changeComputer();
+    expect(container.querySelector(".settings-empty")).not.toBeNull();
+    expect(container.querySelector('.settings-content [role="status"]')?.textContent).toBe(notice);
+    expect(shown).toHaveBeenCalledWith(notice);
+  });
+});
+
 describe("a clone that ends after Settings was closed", () => {
   let clone: ReturnType<typeof late>;
 

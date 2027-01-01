@@ -85,7 +85,6 @@ function renderAll(keyState: KeyState | null): string {
         onRemoveProject={noop}
         onWorkerLocationChange={noop}
         adding={{ computer: null, onAdd: async () => {}, onFailedLater: noop }}
-        runsOnNotice={null}
         runsOn={{ computer: null, onChanged: noop, onFailedLater: noop }}
       />
       <AgentsSection

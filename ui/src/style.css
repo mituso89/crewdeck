@@ -214,11 +214,16 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   bottom: calc(126px + var(--input-grow, 0px));
   transform: translateX(-50%);
   font-size: 12.5px;
+  line-height: 1.42;
   color: var(--muted);
-  white-space: nowrap;
+  text-align: center;
+  width: max-content;
   max-width: 94%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .receipt.error { color: var(--danger); }
 .receipt.status { color: var(--muted); }
@@ -3145,6 +3150,10 @@ button:focus-visible > .tip,
 .settings-place .select-wrap,
 .settings-place .settings-select { width: 100%; }
 
+.placing-notice {
+  margin: 0 0 14px;
+  scroll-margin-top: 20px;
+}
 .place-actions { display: flex; gap: 8px; margin-left: auto; }
 .runs-on-name { color: var(--text); font-size: 12.5px; }
 .sign-ins-there { margin-top: 8px; }
@@ -3168,6 +3177,8 @@ button:focus-visible > .tip,
   align-items: center;
   width: min(480px, 46%);
 }
+.win:has(.waiting-messages) .key-teach { bottom: calc(146px + var(--input-grow, 0px)); }
+.win:has(.waiting-message-list) .key-teach { z-index: 7; }
 .waiting-toggle {
   max-width: 100%;
   padding: 2px 8px;

@@ -12,7 +12,7 @@ import { UpdatesRow } from "./SettingsUpdates";
 import { ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { AddHookRow, HookRow, HooksSection } from "./SettingsHooks";
 import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
-import { AddProjectRow, type PlaceProjectAt } from "./SettingsRunsOn";
+import { AddProjectRow, type PlaceProjectAt, PlacingNotice, type PlacingResult } from "./SettingsRunsOn";
 import { placeInText } from "./runsOn";
 import { SettingsPlace, SettingsPlaceNote } from "./SettingsPlace";
 import { SharedCardRow } from "./SettingsSharedCards";
@@ -193,10 +193,10 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
       });
   }, [reload, checkAgents]);
 
-  const [runsOnNotice, setRunsOnNotice] = useState<string | null>(null);
+  const [runsOnNotice, setRunsOnNotice] = useState<PlacingResult | null>(null);
   const computerChanged = useCallback(
     (placed: PlacedProject) => {
-      setRunsOnNotice(placed.notice);
+      setRunsOnNotice({ text: placed.notice });
       onProjectPlaced?.(placed);
       void reload();
     },
@@ -204,7 +204,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
   );
   const placingFailed = useCallback(
     (text: string) => {
-      setRunsOnNotice(text);
+      setRunsOnNotice({ text });
       onPlacingFailed?.(text);
     },
     [onPlacingFailed],
@@ -503,6 +503,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
           {!away && actionError && <div className="settings-error settings-page-error">{actionError}</div>}
           {!view && !actionError && !away && <div className="settings-loading">Loading settings...</div>}
           <fieldset className="settings-fields" disabled={away}>
+          {view && runsOnNotice && (searchActive || section === "projects") && <PlacingNotice result={runsOnNotice} />}
           {view && searchActive && (
             groups.length === 0 ? (
               <div className="settings-empty">No setting matches</div>
@@ -535,7 +536,6 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
                   onCancelRemove={cancelRemoveProject}
                   onRemoveProject={confirmRemoveProject}
                   adding={adding}
-                  runsOnNotice={runsOnNotice}
                   onWorkerLocationChange={changeWorkerLocation}
                   runsOn={runsOn}
                 />

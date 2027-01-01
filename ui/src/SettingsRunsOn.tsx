@@ -199,6 +199,22 @@ export function PlaceForm({
   );
 }
 
+export interface PlacingResult {
+  text: string;
+}
+
+export function PlacingNotice({ result }: { result: PlacingResult }) {
+  const line = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    line.current?.scrollIntoView?.({ block: "nearest" });
+  }, [result]);
+  return (
+    <div ref={line} className="settings-status placing-notice" role="status">
+      {result.text}
+    </div>
+  );
+}
+
 export interface AddProjectProps {
   computer: OtherComputer | null;
   onAdd: PlaceProjectAt;
