@@ -92,7 +92,7 @@ A file or a registry key that does not exist is not a problem: then nothing was 
   Computers that were added before stay in the list, not connected, and `Remove` still works.
 - A computer that was connected shows the reason too, on both sides.
 - `Move` and `Moved tasks` show the reason and send nothing.
-- `crewdeck-cli let-computers-in` says that other computers are not let in, and why.
+- `crewdeck-cli let-computers-in` says that other computers are not let in, and also why when the setting is still on.
 
 crewdeck also follows a change while it runs, without a restart.
 It looks again about every 10 seconds; inside WSL it asks Windows again after 5 minutes, or after 30 seconds when Windows gave no answer.

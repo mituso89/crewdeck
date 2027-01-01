@@ -634,7 +634,8 @@ Each of them sends typed requests with their own numbers to the core, the same r
 Those control commands never write to the database themselves; some read it, for example to find the project of a folder.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 The desktop app has a control API only while `Let my other computers in` is on; see [Your other computers](computers.md#let-your-other-computers-in).
-While that is off and the app holds the data folder, they fail with a one-line error that says so.
+It has none while [remote access is turned off](remote-access.md), also when that switch is on.
+When the app holds the data folder without a control API, they fail with a one-line error that says why.
 The control API refuses a program that the assistant or a crewmate started, as far as crewdeck can see.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
 `service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` and `tickets` up to 2 minutes, because they can also ask the server.
