@@ -51,6 +51,8 @@ const answerKinds: Record<CommandKind, CoreAnswer["kind"]> = {
   setProjectFinishMode: "settings",
   setSecondTarget: "settings",
   removeSecondTarget: "settings",
+  setTicketSettings: "settings",
+  removeTicketSettings: "settings",
   setShareCards: "settings",
   rememberCommand: "settings",
   forgetCommand: "settings",

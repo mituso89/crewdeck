@@ -15,6 +15,7 @@ use crate::{Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+const JSON: &str = "application/json";
 const ANSWER_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) struct WebApi {
@@ -33,6 +34,15 @@ pub(crate) struct Failure {
     pub(crate) error: Error,
     pub(crate) status: Option<u16>,
     pub(crate) was_sent: bool,
+}
+
+impl Failure {
+    pub(crate) fn proves_nothing_happened(&self) -> bool {
+        match self.status {
+            Some(status) => status < 500 && status != 408,
+            None => !self.was_sent,
+        }
+    }
 }
 
 impl From<Failure> for Error {
@@ -100,7 +110,11 @@ impl WebApi {
         body: Option<&Value>,
     ) -> Result<T, Failure> {
         let answer = self.send(method, path, query, body).await?;
-        serde_json::from_slice(&answer).map_err(|error| self.malformed(error.to_string()))
+        self.read(&answer)
+    }
+
+    pub(crate) fn read<T: DeserializeOwned>(&self, answer: &[u8]) -> Result<T, Failure> {
+        serde_json::from_slice(answer).map_err(|error| self.malformed(error.to_string()))
     }
 
     pub(crate) async fn send(
@@ -109,6 +123,17 @@ impl WebApi {
         path: &str,
         query: &[(&str, &str)],
         body: Option<&Value>,
+    ) -> Result<Vec<u8>, Failure> {
+        self.send_as(method, path, query, body, JSON).await
+    }
+
+    pub(crate) async fn send_as(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        body_type: &'static str,
     ) -> Result<Vec<u8>, Failure> {
         let mut url = Url::parse(&format!("{}{path}", self.root))
             .map_err(|error| self.malformed(error.to_string()))?;
@@ -127,7 +152,7 @@ impl WebApi {
         }
         if let Some(body) = body {
             request = request
-                .header(CONTENT_TYPE, "application/json")
+                .header(CONTENT_TYPE, body_type)
                 .body(body.to_string());
         }
         let mut response = request.send().await.map_err(|error| self.lost(error))?;

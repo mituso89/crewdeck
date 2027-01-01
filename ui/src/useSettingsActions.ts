@@ -235,6 +235,17 @@ export function useSettingsActions(here: string | null) {
     [applyProjectSetting, core],
   );
 
+  const saveTickets = useCallback(
+    (project: Project, address: string, sendComments: boolean) =>
+      applyProjectSetting(project, core.setTicketSettings({ projectId: project.id, address, sendComments }), "tickets"),
+    [applyProjectSetting, core],
+  );
+
+  const turnOffTickets = useCallback(
+    (project: Project) => applyProjectSetting(project, core.removeTicketSettings(project.id), "tickets"),
+    [applyProjectSetting, core],
+  );
+
   const changeShareCards = useCallback(
     (project: Project, on: boolean) => {
       void applyProjectSetting(project, core.setShareCards({ projectId: project.id, on }));
@@ -337,6 +348,8 @@ export function useSettingsActions(here: string | null) {
     changeFinishMode,
     saveSecondTarget,
     turnOffSecondTarget,
+    saveTickets,
+    turnOffTickets,
     changeShareCards,
     removingLink,
     linkError,

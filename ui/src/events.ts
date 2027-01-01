@@ -67,6 +67,10 @@ export function eventWords(event: TaskEvent): string {
       return "Merge dropped";
     case "onSecondTarget":
       return `Second target: ${eventWords({ ...event, kind: kind.step })}`;
+    case "ticketLinked":
+      return `Own ticket: ${kind.ticket}`;
+    case "ticketWriteEnded":
+      return ticketWords(kind);
     case "untestedWorkCardPosted":
       return "Asked how to go on without a test";
     case "localMergeCardPosted":
@@ -130,6 +134,22 @@ export function eventWords(event: TaskEvent): string {
   }
 }
 
+function ticketWords(kind: Extract<TaskEvent["kind"], { type: "ticketWriteEnded" }>): string {
+  const ticket = kind.ticket ? ` ${kind.ticket}` : "";
+  if (kind.result === "sent") {
+    switch (kind.write) {
+      case "comment":
+        return `Commented on ticket${ticket}`;
+      case "state":
+        return `Changed ticket${ticket} to ${kind.note}`;
+      case "create":
+        return `Created ticket${ticket}: ${kind.note}`;
+    }
+  }
+  const what = { comment: "Comment", state: "New state", create: "New work item" }[kind.write];
+  return `${what} not sent: ${kind.note}`;
+}
+
 export type EventDot = "hot" | "accent" | "idle";
 
 export function eventDot(event: TaskEvent): EventDot {
@@ -148,6 +168,9 @@ export function eventDot(event: TaskEvent): EventDot {
   }
   if (kind.type === "checksEnded") {
     return kind.failed.length > 0 ? "hot" : "accent";
+  }
+  if (kind.type === "ticketWriteEnded") {
+    return { sent: "accent", refused: "idle", failed: "hot" }[kind.result] as EventDot;
   }
   if (kind.type === "reviewed") {
     return kind.review.verdict === "needsChanges" ? "hot" : "accent";

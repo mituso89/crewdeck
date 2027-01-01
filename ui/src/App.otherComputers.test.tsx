@@ -52,31 +52,35 @@ const far: Snapshot = {
   openCards: [farCard],
 };
 
+const farSettings: SettingsView = {
+  anthropicKey: null,
+  assistantAgent: "devin",
+  reviewerAgent: null,
+  projects: far.projects,
+  rememberedCommands: [],
+  projectChecks: [],
+  secondTargets: [],
+  ticketSettings: [],
+  sharedCards: [],
+  crewModels: [],
+  notifyCards: true,
+  stayAwake: true,
+  notificationProblem: null,
+  letComputersIn: true,
+  insideWsl: false,
+};
+
 let root: Root;
 let container: HTMLElement;
 let others: OtherComputer[];
 let here: Snapshot;
 let pictures: () => unknown;
 let sent: { computerId: string | null; command: CoreCommand }[];
+let settingsThere: SettingsView;
 let messages: MessageTo[];
 let waiting: WaitingMessage[];
 let sending: () => Promise<unknown>;
 let placing: () => Promise<unknown>;
-
-const settingsView: SettingsView = {
-  anthropicKey: null,
-  projects: [],
-  rememberedCommands: [],
-  projectChecks: [],
-  secondTargets: [],
-  sharedCards: [],
-  crewModels: [],
-  notifyCards: true,
-  stayAwake: true,
-  notificationProblem: null,
-  letComputersIn: false,
-  insideWsl: false,
-};
 
 function answer(command: CoreCommand): unknown {
   switch (command.kind) {
@@ -90,13 +94,43 @@ function answer(command: CoreCommand): unknown {
       return pictures();
     case "conversation":
       return { kind: "conversation", value: { messages: [], cards: [] } };
-    case "settings":
-      return { kind: "settings", value: { ...settingsView, projects: here.projects } };
     case "leavingProject":
       return { kind: "leavingProject", value: { openTasks: 0, hooks: 0, schedules: 0 } };
     default:
       throw new Error(`not expected: ${command.kind}`);
   }
+}
+
+function answerSettings(command: CoreCommand, isThere: boolean): unknown {
+  switch (command.kind) {
+    case "setTicketSettings": {
+      const { projectId, sendComments } = command.input;
+      const saved = { projectId, organization: "dev.azure.com/example", azureProject: "Shop", sendComments };
+      settingsThere = isThere ? { ...settingsThere, ticketSettings: [saved] } : settingsThere;
+      break;
+    }
+    case "removeTicketSettings":
+      settingsThere = isThere ? { ...settingsThere, ticketSettings: [] } : settingsThere;
+      break;
+    case "settings":
+      break;
+    case "codeHosts":
+      return {
+        kind: "codeHosts",
+        value: isThere
+          ? [{ id: "h1", kind: "azureDevOps", address: "dev.azure.com/example", token: { kind: "saved", updatedAtMs: 1 } }]
+          : [],
+      };
+    case "checkAgents":
+      return { kind: "agentStatuses", value: [] };
+    case "directions":
+    case "hooks":
+    case "serviceKeys":
+      return { kind: command.kind, value: [] };
+    default:
+      return answer(command);
+  }
+  return { kind: "settings", value: isThere ? settingsThere : { ...farSettings, projects: here.projects } };
 }
 
 async function flush() {
@@ -138,6 +172,7 @@ beforeEach(async () => {
   sending = async () => (others[0].reachable ? "arrived" : "waits");
   placing = async () => ({ kind: "changed", project: project("moved", "harbor") });
   others = [mini()];
+  settingsThere = farSettings;
   here = local;
   pictures = () => ({ kind: "pictureSupport", value: { type: "accepted" } });
   tauri.invoke.mockImplementation(async (name: string, args: { command: CoreCommand; computerId?: string; input: MessageTo }) => {
@@ -145,9 +180,10 @@ beforeEach(async () => {
       case "request":
       case "request_on_computer":
         sent.push({ computerId: args.computerId ?? null, command: args.command });
-        return answer(args.command);
+        return answerSettings(args.command, args.computerId === "mini-id");
       case "other_computers":
         return others;
+      case "computers":
       case "other_conversations":
         return [];
       case "waiting_messages":
@@ -574,5 +610,49 @@ describe("cards and messages of another computer", () => {
     await show([]);
     expect(container.textContent).not.toContain("Which color?");
     expect(container.querySelector(".on-computer")).toBeNull();
+  });
+});
+
+describe("settings of another computer", () => {
+  const press = async (label: string) => {
+    await act(async () => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click());
+    await flush();
+  };
+  const ticketAddress = () =>
+    container.querySelector<HTMLInputElement>('input[aria-label="harbor Azure DevOps project"]');
+
+  it("saves and removes the ticket settings of a project there and not here", async () => {
+    await press("Settings");
+    await act(async () => button("Projects")!.click());
+    await flush();
+    expect(ticketAddress()).toBeNull();
+
+    const place = container.querySelector<HTMLSelectElement>('select[aria-label="Settings of"]')!;
+    await act(async () => {
+      place.value = "mini-id";
+      place.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    expect(ticketAddress()?.placeholder).toBe("dev.azure.com/example/my-project");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(ticketAddress(), "dev.azure.com/example/Shop");
+      ticketAddress()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Save the Azure DevOps project of harbor");
+    expect(sentThere("setTicketSettings").map((entry) => entry.command)).toEqual([
+      {
+        kind: "setTicketSettings",
+        input: { projectId: "there", address: "dev.azure.com/example/Shop", sendComments: false },
+      },
+    ]);
+
+    await press("Turn off the tickets of harbor");
+    expect(sentThere("removeTicketSettings").map((entry) => entry.command)).toEqual([
+      { kind: "removeTicketSettings", input: { projectId: "there" } },
+    ]);
+    expect(ticketAddress()?.value).toBe("");
+    const sentHere = sent.filter((entry) => entry.computerId === null).map((entry) => entry.command.kind);
+    expect(sentHere).not.toContain("setTicketSettings");
+    expect(sentHere).not.toContain("removeTicketSettings");
   });
 });

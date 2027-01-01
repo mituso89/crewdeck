@@ -136,6 +136,8 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     changeFinishMode,
     saveSecondTarget,
     turnOffSecondTarget,
+    saveTickets,
+    turnOffTickets,
     changeShareCards,
     removingLink,
     linkError,
@@ -314,6 +316,12 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     onRemove: turnOffSecondTarget,
   };
 
+  const tickets = {
+    settings: view?.ticketSettings ?? [],
+    hosts: codeHosts.list ?? [],
+    onSave: saveTickets,
+    onRemove: turnOffTickets,
+  };
   const runsOn = { computer, onChanged: computerChanged, onFailedLater: placingFailed };
   const adding = { computer, onAdd: addProjectAt, onAdded: onProjectAdded, onFailedLater: placingFailed };
 
@@ -322,6 +330,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     remembered,
     required,
     secondTarget,
+    tickets,
     removeState,
     onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
@@ -529,6 +538,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
                   remembered={remembered}
                   required={required}
                   secondTarget={secondTarget}
+                  tickets={tickets}
                   shared={shared}
                   statuses={statuses}
                   onProjectAgentChange={changeProjectAgent}

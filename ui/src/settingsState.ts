@@ -597,7 +597,7 @@ export function reviewHelp(
 
 export interface ProjectSettingError {
   projectId: string;
-  setting?: "secondTarget";
+  setting?: "secondTarget" | "tickets";
   message: string;
 }
 
