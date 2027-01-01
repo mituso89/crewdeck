@@ -15,6 +15,7 @@ mod second_targets;
 mod secrets;
 mod service_keys;
 mod sharing;
+mod tickets;
 mod wsl;
 
 use std::fs::{File, OpenOptions, TryLockError};
@@ -44,6 +45,7 @@ use crewdeck_assistant::{Assistant, AssistantConfig};
 use crewdeck_crew::{CrewConfig, CrewRecovery, CrewSupervisor};
 pub use crewdeck_crew::{CrewRuntime, CrewRuntimes};
 pub use crewdeck_forge::Forge;
+use crewdeck_forge::Tickets;
 pub use crewdeck_hooks::HookDriver;
 use crewdeck_inbox::Inbox;
 pub use crewdeck_inbox::TimerDriver;
@@ -73,6 +75,7 @@ pub use service_keys::{
     SERVICE_KEY_MAX_CHARS, SERVICE_KEY_NAME_MAX_CHARS, ServiceKeyError, ServiceKeys,
 };
 pub use sharing::{card_sharing, open_forge, remove_card_link, share_card};
+pub use tickets::{remove_ticket_settings, set_ticket_settings};
 use tokio::sync::{broadcast, watch};
 pub use wsl::{
     LocateWindowsProgram, WindowsAnswer, WindowsError, WindowsProgram, ask_windows,
@@ -579,6 +582,10 @@ where
             };
         }
     };
+    mcp.serve_tickets(Arc::new(tickets::CrewTickets(Tickets::new(
+        Arc::clone(&store),
+        keys.clone(),
+    ))));
     let crew = CrewSupervisor::new(
         Arc::clone(&store),
         Arc::clone(&mcp),

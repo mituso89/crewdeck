@@ -158,6 +158,10 @@ pub enum Error {
     MergeCardUnanswered(CardId),
     #[error("merge card {card_id} has unexpected answer `{answer}`")]
     UnexpectedAnswer { card_id: CardId, answer: String },
+    #[error("ticket {ticket} is not in the Azure DevOps project {project}")]
+    TicketElsewhere { ticket: u64, project: String },
+    #[error("{0}")]
+    TicketRefused(String),
     #[error("{0}")]
     MoveRefused(String),
     #[error(

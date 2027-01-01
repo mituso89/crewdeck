@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AgentSessionId, CardId, MoveStart, MovedHere, Review, ReviewRequest, SessionState, TaskId,
-    TaskState,
+    TaskState, TicketWriteKind, TicketWriteResult,
 };
 
 pub const PULL_REQUEST_CLOSED_REASON: &str = "the pull request was closed";
@@ -284,6 +284,15 @@ pub enum TaskEventKind {
         base: String,
         base_head: String,
         head: String,
+    },
+    TicketLinked {
+        ticket: u64,
+    },
+    TicketWriteEnded {
+        write: TicketWriteKind,
+        ticket: Option<u64>,
+        result: TicketWriteResult,
+        note: String,
     },
 }
 
