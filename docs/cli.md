@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, `copies list`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -526,6 +526,19 @@ crewdeck-cli --data-dir ./data let-computers-in on
 `let-computers-in on` lets your other computers use this crewdeck over SSH, and `off` stops that; see [Your other computers](computers.md#let-your-other-computers-in).
 The desktop app has the same setting in Settings > Computers.
 Without a value it prints `other computers that can sign in here over SSH as you are let in` or `other computers are not let in`.
+
+### `copies`
+
+```sh
+crewdeck-cli --data-dir ./data copies list
+crewdeck-cli --data-dir ./data copies list --json
+crewdeck-cli --data-dir ./data copies forget <COPY_ID>
+```
+
+`copies list` shows which of your other computers keep a [live copy](live-copy.md) of this crewdeck, and whether crewdeck has heard from each one since it started.
+It also says why nothing leaves this computer, and what never reached the computer that took over.
+`copies forget` forgets a computer that is gone for good, so that work can leave this one again; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
+Both require a running [core](#process-model).
 
 ### `service-key`
 

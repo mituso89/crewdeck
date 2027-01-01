@@ -81,6 +81,7 @@ The copy is saved at most every 30 seconds while something changes, when a new c
 It never has service keys, sign-ins, access tokens, settings, attached files, task records or the changes of a merge card.
 
 `Remove` in Settings > Computers deletes this copy together with the computer.
+A [live copy](live-copy.md) is something else: it is the whole crewdeck of that computer, and it is off until you switch it on.
 As with everything that crewdeck deletes from its database, traces can stay in the database files until their space is used again.
 Nothing changes on the other computer.
 

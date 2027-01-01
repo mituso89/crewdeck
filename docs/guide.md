@@ -462,6 +462,8 @@ It lets anyone who can sign in to this computer over SSH as you use this crewdec
 
 [Your other computers](computers.md) explains how to add one, what the switch allows, how crewdeck protects it, and what to do when a computer does not connect.
 
+[Live copy and take over](live-copy.md) explains how this computer keeps a copy of another one and goes on with its work when that one breaks.
+
 ## Required checks
 
 You can give each project up to five commands of its own, such as `npm test`, that crewdeck runs by itself on finished work.
@@ -1888,7 +1890,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
-- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so does [showing them in one window](one-window.md#limits).
+- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so do [showing them in one window](one-window.md#limits) and [keeping a live copy](live-copy.md#limits).
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - crewdeck cannot wake a sleeping computer.
