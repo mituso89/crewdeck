@@ -164,3 +164,40 @@ it("follows the policy when the window comes to the front again", async () => {
   expect(text()).not.toContain("Remote access is off");
   expect(form()).not.toBeNull();
 });
+
+it.each([null, byPolicy])("follows the policy with the list of computers while the page stays open, from %s", async (before) => {
+  problem = before;
+  await open();
+  problem = before === null ? byPolicy : null;
+  await act(async () => {
+    for (const [event, changed] of listenMock.mock.calls) {
+      if (event === "computers-changed") {
+        changed({});
+      }
+    }
+  });
+  expect(text().includes("Remote access is off")).toBe(problem !== null);
+  expect(form() === null).toBe(problem !== null);
+});
+
+it("follows the policy by itself while the page stays open and stops when it closes", async () => {
+  vi.useFakeTimers();
+  try {
+    problem = null;
+    await open();
+    expect(form()).not.toBeNull();
+    problem = byPolicy;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(text()).toContain("Remote access is off");
+    expect(form()).toBeNull();
+    problem = null;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(form()).not.toBeNull();
+    await act(async () => root.render(null));
+    invokeMock.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(invokeMock).not.toHaveBeenCalledWith("remote_access_problem");
+  } finally {
+    vi.useRealTimers();
+  }
+});

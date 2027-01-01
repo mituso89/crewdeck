@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
-import { remoteAccessProblem } from "./ipc";
+import { onComputersChanged, remoteAccessProblem } from "./ipc";
+
+const LOOK_EVERY_MS = 10_000;
 
 export function useRemoteAccess(): string | null {
   const [problem, setProblem] = useState<string | null>(null);
@@ -9,6 +11,7 @@ export function useRemoteAccess(): string | null {
     let started = 0;
     let shown = 0;
     let disposed = false;
+    let unlisten: (() => void) | undefined;
     const load = () => {
       started += 1;
       const seq = started;
@@ -23,9 +26,21 @@ export function useRemoteAccess(): string | null {
     };
     load();
     window.addEventListener("focus", load);
+    const looking = window.setInterval(load, LOOK_EVERY_MS);
+    onComputersChanged(load)
+      .then((off) => {
+        if (disposed) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      })
+      .catch(() => undefined);
     return () => {
       disposed = true;
       window.removeEventListener("focus", load);
+      window.clearInterval(looking);
+      unlisten?.();
     };
   }, []);
 
