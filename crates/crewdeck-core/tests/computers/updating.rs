@@ -220,6 +220,44 @@ async fn a_connection_lost_before_the_install_is_not_called_a_restart() {
 }
 
 #[tokio::test]
+async fn a_press_that_did_not_get_through_keeps_the_button_only_when_a_new_one_can_help() {
+    for (cli, says, button) in [
+        (
+            "echo 'Connection timed out' >&2; exit 255",
+            "cannot be reached",
+            true,
+        ),
+        (
+            "echo 'Permission denied (publickey).' >&2; exit 255",
+            "refused the sign-in",
+            false,
+        ),
+        (
+            "echo 'Host key verification failed.' >&2; exit 255",
+            "does not know the host key",
+            false,
+        ),
+        ("exit 2", "is too old to answer", false),
+        ("exit 127", "could not be started there", false),
+    ] {
+        let (message, update) = OtherSide::with_cli(cli).not_updated().await;
+        assert!(message.contains(says), "{message}");
+        assert_eq!(update, button.then_some(UpdateThere::Button), "{message}");
+    }
+
+    for (answers, button) in [
+        (vec![], true),
+        (vec![refused("failed")], true),
+        (vec![refused("notRunning")], false),
+        (vec![refused("cannotAnswerOthers")], false),
+        (vec![refused("turnedOff")], false),
+    ] {
+        let (message, update) = side_that_answers(OLDER, &answers).not_updated().await;
+        assert_eq!(update, button.then_some(UpdateThere::Button), "{message}");
+    }
+}
+
+#[tokio::test]
 async fn a_switch_turned_off_during_the_update_is_a_refusal() {
     for step in [DOWNLOADING, r#"{"kind":"installing","version":"0.9.0"}"#] {
         let side = side_that_answers(OLDER, &[app(step), refused("turnedOff")]);

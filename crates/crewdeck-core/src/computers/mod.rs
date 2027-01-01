@@ -32,7 +32,7 @@ use place::{Place, Seen, Signals};
 use saved::SavedComputers;
 pub use ssh::SshSetup;
 use ssh::computer_address;
-use updating::update_there;
+use updating::{UPDATE_WAIT, update_there};
 pub use wire::{
     CliInstall, CliPackage, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
     LinkHello, LinkRefusal, LinkRequest, LinkResult,
@@ -222,7 +222,7 @@ impl Computers {
     ) -> Result<UpdatedComputer, CommandError> {
         let address =
             computer_address(&input.address).map_err(|message| CommandError { message })?;
-        let updated = update_there(&self.setup, &address).await;
+        let updated = update_there(&self.setup, &address, UPDATE_WAIT).await;
         for kept in self.kept().iter() {
             if kept.place.computer.address == address {
                 if !matches!(updated, UpdatedComputer::NotUpdated { .. }) {

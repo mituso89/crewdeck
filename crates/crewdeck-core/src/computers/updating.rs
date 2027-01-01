@@ -11,7 +11,7 @@ use super::wire::{
 
 const ANSWER_WAIT: Duration = Duration::from_secs(45);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
-const UPDATE_WAIT: Duration = Duration::from_mins(30);
+pub(super) const UPDATE_WAIT: Duration = Duration::from_mins(30);
 const DOWNLOADS: &str = "https://github.com/mituso89/crewdeck/releases/download";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const START_AGAIN: &str = "If it is updated already, start it again there.";
@@ -70,14 +70,21 @@ pub(super) async fn with_way_to_update(
     }
 }
 
-pub(super) async fn update_there(setup: &SshSetup, address: &str) -> UpdatedComputer {
-    tokio::time::timeout(UPDATE_WAIT, update(setup, address))
+pub(super) async fn update_there(
+    setup: &SshSetup,
+    address: &str,
+    wait: Duration,
+) -> UpdatedComputer {
+    tokio::time::timeout(wait, update(setup, address))
         .await
         .unwrap_or_else(|_| {
-            Err(LinkProblem::new(
-                ProblemKind::Versions,
-                format!("crewdeck on {address} did not finish its update in time."),
-            ))
+            Err(LinkProblem {
+                update: Some(UpdateThere::Button),
+                ..LinkProblem::new(
+                    ProblemKind::Versions,
+                    format!("crewdeck on {address} did not finish its update in time."),
+                )
+            })
         })
         .unwrap_or_else(|problem| UpdatedComputer::NotUpdated {
             problem: problem.shown(address),
@@ -85,7 +92,13 @@ pub(super) async fn update_there(setup: &SshSetup, address: &str) -> UpdatedComp
 }
 
 async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, LinkProblem> {
-    let (link, hello) = Link::reach(setup, address).await?;
+    let (link, hello) = Link::reach(setup, address)
+        .await
+        .map_err(|problem| LinkProblem {
+            update: matches!(problem.kind, ProblemKind::Unreachable | ProblemKind::Lost)
+                .then_some(UpdateThere::Button),
+            ..problem
+        })?;
     let Some(problem) = LinkProblem::of_versions(address, &hello) else {
         return Ok(UpdatedComputer::Fits);
     };
@@ -104,14 +117,19 @@ async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, Link
                     Some(_) => true,
                     None => installing,
                 };
-                return match coming {
-                    Some(version) if closed => Ok(UpdatedComputer::Restarts { version }),
-                    _ if no_answer.refusal.is_none() && !start => Err(LinkProblem {
-                        update: Some(UpdateThere::Button),
-                        ..LinkProblem::lost(address).and("The update may still go on there.")
-                    }),
-                    _ => Err(problem.and(&no_answer.problem.message)),
+                if let Some(version) = coming.filter(|_| closed) {
+                    return Ok(UpdatedComputer::Restarts { version });
+                }
+                let not_updated = if no_answer.refusal.is_none() && !start {
+                    LinkProblem::lost(address).and("The update may still go on there.")
+                } else {
+                    problem.and(&no_answer.problem.message)
                 };
+                return Err(LinkProblem {
+                    update: matches!(no_answer.refusal, None | Some(LinkRefusal::Failed))
+                        .then_some(UpdateThere::Button),
+                    ..not_updated
+                });
             }
         };
         start = false;
@@ -239,6 +257,8 @@ fn command(cli: CliInstall) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{CliInstall, CliPackage, VERSION, command};
+    #[cfg(unix)]
+    use super::{Duration, SshSetup, UpdateThere, UpdatedComputer, update_there};
 
     fn command_for(package: CliPackage, needs_admin: bool, runs_as_service: bool) -> String {
         let install = CliInstall {
@@ -289,6 +309,32 @@ mod tests {
                 format!("{from}/{expected}")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_update_that_takes_too_long_can_be_pressed_again() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("ssh");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        let setup = SshSetup {
+            program,
+            user_config: None,
+            system_config: None,
+            folder: dir.path().join("computers"),
+        };
+        let updated = update_there(&setup, "mac-mini", Duration::from_millis(50)).await;
+        let UpdatedComputer::NotUpdated { problem } = updated else {
+            panic!("{updated:?}");
+        };
+        assert_eq!(
+            problem.message,
+            "crewdeck on mac-mini did not finish its update in time."
+        );
+        assert_eq!(problem.update, Some(UpdateThere::Button));
     }
 
     #[cfg(target_os = "linux")]
