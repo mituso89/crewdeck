@@ -32,6 +32,10 @@ pub enum Error {
         "crewdeck is closing, so it stopped fetching the files that this partial clone does not have yet; no work was removed; try again after the next start"
     )]
     MissingFilesStopped,
+    #[error("{address} could not be cloned: {reason}")]
+    NotCloned { address: String, reason: String },
+    #[error("the folder {} is already used; write the path of a new folder", .0.display())]
+    CloneFolderUsed(PathBuf),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]

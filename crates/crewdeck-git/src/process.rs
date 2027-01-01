@@ -201,6 +201,12 @@ impl Place {
         self
     }
 
+    pub(crate) fn only_with(mut self, protocol: &str) -> Self {
+        self.environment
+            .push(("GIT_ALLOW_PROTOCOL".to_owned(), protocol.into()));
+        self
+    }
+
     pub(crate) fn is_offline(&self) -> bool {
         self.environment
             .iter()
