@@ -20,7 +20,7 @@ use control::{ControlFile, new_token};
 use crewdeck_store::Reader;
 use crewdeck_types::{CommandError, CoreReply, CoreRequest, DeviceId, MESSAGE_MAX_BYTES};
 use tokio::net::TcpListener;
-use tokio::sync::{OnceCell, oneshot, watch};
+use tokio::sync::{OnceCell, watch};
 use tokio::task::JoinHandle;
 use tower_http::compression::CompressionLayer;
 
@@ -57,6 +57,7 @@ struct DoorState {
     core: Arc<Core>,
     device_id: DeviceId,
     token: Arc<str>,
+    closing: watch::Receiver<bool>,
 }
 
 #[derive(Clone)]
@@ -115,7 +116,7 @@ impl IntoResponse for Refusal {
 
 pub struct Door {
     file: ControlFile,
-    stop: oneshot::Sender<()>,
+    closing: watch::Sender<bool>,
     serving: JoinHandle<()>,
 }
 
@@ -129,10 +130,12 @@ impl Door {
             device_id,
         };
         let data_dir = core.data_dir.clone();
+        let (closing, mut closed) = watch::channel(false);
         let state = DoorState {
             core,
             device_id,
             token: Arc::from(control.token.as_str()),
+            closing: closed.clone(),
         };
         let routes = Router::new()
             .route(DOOR_REQUEST_PATH, post(request))
@@ -144,11 +147,10 @@ impl Door {
             .layer(CompressionLayer::new())
             .with_state(state)
             .into_make_service_with_connect_info::<Caller>();
-        let (stop, stopped) = oneshot::channel::<()>();
         let serving = tokio::spawn(async move {
             let result = axum::serve(listener, routes)
                 .with_graceful_shutdown(async move {
-                    let _ = stopped.await;
+                    let _ = closed.wait_for(|closing| *closing).await;
                 })
                 .await;
             if let Err(error) = result {
@@ -157,7 +159,7 @@ impl Door {
         });
         Ok(Self {
             file: ControlFile::write(&data_dir, &control)?,
-            stop,
+            closing,
             serving,
         })
     }
@@ -165,11 +167,11 @@ impl Door {
     pub async fn close(self) {
         let Self {
             file,
-            stop,
+            closing,
             mut serving,
         } = self;
         drop(file);
-        let _ = stop.send(());
+        closing.send_replace(true);
         if tokio::time::timeout(CLOSE_WAIT, &mut serving)
             .await
             .is_err()
@@ -235,7 +237,7 @@ async fn request(
 }
 
 async fn link(State(state): State<DoorState>, Json(ask): Json<LinkAsk>) -> Json<LinkResult> {
-    Json(answer_link(ask, &state.core).await)
+    Json(answer_link(ask, &state.core, state.closing).await)
 }
 
 pub struct DoorKeeper {

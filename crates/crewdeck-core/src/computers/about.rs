@@ -1,10 +1,13 @@
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use crewdeck_acp::{
     AgentProfile, DevinAuthStatus, command_search_path, devin_auth_status, resolve_command,
     resolve_launch,
 };
 use crewdeck_types::{AboutComputer, AgentKind, AgentStatus, ComputerAgent, ComputerTool};
+use tokio::sync::watch;
 
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
 use crate::door::computers_are_let_in;
@@ -12,19 +15,61 @@ use crate::{AgentProfiles, Core};
 
 const TOOLS: [(ComputerTool, &str); 2] = [(ComputerTool::Git, "git"), (ComputerTool::Gh, "gh")];
 
-pub(crate) async fn answer_link(ask: LinkAsk, core: &Core) -> LinkResult {
-    if let Err(error) = computers_are_let_in(core).await {
-        return LinkResult::Refused {
-            reason: LinkRefusal::TurnedOff,
-            message: error.message,
-        };
+pub(super) const CHANGE_WAIT: Duration = Duration::from_secs(20);
+
+async fn turned_off(core: &Core) -> Option<LinkResult> {
+    let error = computers_are_let_in(core).await.err()?;
+    Some(LinkResult::Refused {
+        reason: LinkRefusal::TurnedOff,
+        message: error.message,
+    })
+}
+
+pub(crate) async fn answer_link(
+    ask: LinkAsk,
+    core: &Arc<Core>,
+    closing: watch::Receiver<bool>,
+) -> LinkResult {
+    if let Some(refused) = turned_off(core).await {
+        return refused;
     }
     match ask {
-        LinkAsk::Ping => LinkResult::Pong,
+        LinkAsk::Changed { after } => {
+            let mark = next_mark(core, after, closing).await;
+            turned_off(core)
+                .await
+                .unwrap_or(LinkResult::Changed { mark })
+        }
+        LinkAsk::Request { request } => match core.carry_out(*request).await {
+            Ok(reply) => LinkResult::Reply {
+                reply: Box::new(reply),
+            },
+            Err(error) => LinkResult::NotDone { error },
+        },
         LinkAsk::About => LinkResult::About {
             about: about_this_computer(&core.profiles, &core.data_dir).await,
         },
     }
+}
+
+async fn next_mark(
+    core: &Core,
+    after: Option<String>,
+    mut closing: watch::Receiver<bool>,
+) -> String {
+    let mut changes = core.store.subscribe_changes();
+    let mut mark = core.mark(*changes.borrow_and_update());
+    let changed = async {
+        while after.as_ref() == Some(&mark) && changes.changed().await.is_ok() {
+            mark = core.mark(*changes.borrow_and_update());
+        }
+    };
+    tokio::select! {
+        () = changed => {}
+        () = tokio::time::sleep(CHANGE_WAIT) => {}
+        _ = closing.wait_for(|closing| *closing) => {}
+    }
+    mark
 }
 
 async fn about_this_computer(profiles: &AgentProfiles, data_dir: &Path) -> AboutComputer {

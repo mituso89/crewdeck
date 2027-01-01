@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use crewdeck_types::{AddComputer, AddedComputer, CommandError, ComputerId, ComputerView};
+use crewdeck_types::{
+    AddComputer, AddedComputer, CommandError, ComputerId, ComputerView, CoreAnswer, CoreCommand,
+    OtherComputer, OtherConversation,
+};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
 
@@ -40,10 +43,22 @@ pub async fn remove_computer(
     state.computers.remove(computer_id).await
 }
 
-pub(crate) async fn forward_changes(app: AppHandle, mut changes: watch::Receiver<u64>) {
+pub async fn request_on_computer(
+    state: &AppState,
+    computer_id: ComputerId,
+    command: CoreCommand,
+) -> Result<CoreAnswer, CommandError> {
+    state.computers.request(computer_id, command).await
+}
+
+pub(crate) async fn forward_changes(
+    app: AppHandle,
+    event: &'static str,
+    mut changes: watch::Receiver<u64>,
+) {
     while changes.changed().await.is_ok() {
-        if let Err(error) = app.emit("computers-changed", ()) {
-            eprintln!("failed to emit computers-changed: {error}");
+        if let Err(error) = app.emit(event, ()) {
+            eprintln!("failed to emit {event}: {error}");
         }
     }
 }
@@ -84,4 +99,27 @@ pub(crate) async fn remove_computer_command(
     computer_id: ComputerId,
 ) -> Result<Vec<ComputerView>, CommandError> {
     remove_computer(&state, computer_id).await
+}
+
+#[tauri::command(rename = "other_computers")]
+pub(crate) async fn other_computers_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<OtherComputer>, CommandError> {
+    Ok(state.computers.others())
+}
+
+#[tauri::command(rename = "other_conversations")]
+pub(crate) async fn other_conversations_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<OtherConversation>, CommandError> {
+    Ok(state.computers.conversations())
+}
+
+#[tauri::command(rename = "request_on_computer")]
+pub(crate) async fn request_on_computer_command(
+    state: tauri::State<'_, AppState>,
+    computer_id: ComputerId,
+    command: CoreCommand,
+) -> Result<CoreAnswer, CommandError> {
+    request_on_computer(&state, computer_id, command).await
 }

@@ -14,11 +14,11 @@ use std::time::Duration;
 use crewdeck_core::{Computers, SshSetup};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AddComputer, AddedComputer, ComputerConnection, ComputerProblem, ComputerView,
+    AddComputer, AddedComputer, ComputerConnection, ComputerProblem, ComputerView, DeviceId,
 };
 use tempfile::TempDir;
 
-const HELLO: &str = r#"echo '{"crewdeckLink":1,"version":"0.7.0"}'"#;
+const HELLO: &str = r#"echo '{"crewdeckLink":2,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {
@@ -55,7 +55,7 @@ impl OtherSide {
         };
         let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
         Self {
-            computers: Computers::new(store, setup),
+            computers: Computers::new(store, setup, DeviceId::new()),
             dir,
         }
     }
