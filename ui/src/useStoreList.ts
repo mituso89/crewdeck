@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { errorText, onStoreChanged } from "./ipc";
+import { useCore } from "./core";
+import { errorText } from "./ipc";
 
 export function useStoreList<T>(read: () => Promise<T[]>) {
+  const { onStoreChanged } = useCore();
   const [list, setList] = useState<T[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const started = useRef(0);
@@ -56,7 +58,7 @@ export function useStoreList<T>(read: () => Promise<T[]>) {
       disposed = true;
       unlisten?.();
     };
-  }, [next, show, read]);
+  }, [next, show, read, onStoreChanged]);
 
   return { list, error, change };
 }

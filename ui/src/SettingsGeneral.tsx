@@ -54,13 +54,13 @@ export function StayAwakeRow({ view, onSwitch }: SwitchRowProps) {
   );
 }
 
-export function GeneralSection(props: SwitchRowProps) {
+export function GeneralSection({ isHere, ...props }: SwitchRowProps & { isHere: boolean }) {
   return (
     <>
       <CrewActionsRow />
       <NotifyCardsRow {...props} />
       <StayAwakeRow {...props} />
-      <UpdatesRow />
+      {isHere && <UpdatesRow />}
     </>
   );
 }

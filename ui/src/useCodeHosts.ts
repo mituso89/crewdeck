@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import type { CodeHostKind, CodeHostView } from "@contract";
 
-import { codeHosts, removeCodeHost, saveCodeHost } from "./ipc";
+import { useCore } from "./core";
 import { useStoreList } from "./useStoreList";
 
 export interface CodeHostActions {
@@ -13,12 +13,13 @@ export interface CodeHostActions {
 }
 
 export function useCodeHosts(): CodeHostActions {
-  const { list, error, change } = useStoreList(codeHosts);
+  const core = useCore();
+  const { list, error, change } = useStoreList(core.codeHosts);
   const save = useCallback(
-    (kind: CodeHostKind, address: string, token: string) => change(saveCodeHost({ kind, address, token })),
-    [change],
+    (kind: CodeHostKind, address: string, token: string) => change(core.saveCodeHost({ kind, address, token })),
+    [change, core],
   );
-  const remove = useCallback((codeHostId: string) => change(removeCodeHost(codeHostId)), [change]);
+  const remove = useCallback((codeHostId: string) => change(core.removeCodeHost(codeHostId)), [change, core]);
 
   return { list, error, save, remove };
 }

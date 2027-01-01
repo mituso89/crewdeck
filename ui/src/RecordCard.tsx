@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { MovePreview, MoveView, TaskRecord } from "@contract";
+import type { MovePreview, MoveView, OtherComputer, TaskRecord } from "@contract";
 
 import { SentAttachments } from "./AttachmentViewer";
 import { eventDot, eventWords, formatAge } from "./events";
 import { InlineText } from "./InlineText";
 import { AnswerList, MovePanel } from "./MovePanel";
+import { ComputerTag, OutOfReach } from "./OnComputer";
 import { KeyTip } from "./Shortcuts";
 import {
   builderSession,
@@ -36,6 +37,7 @@ interface RecordCardProps {
   record: TaskRecord;
   taskKey: string;
   projectName: string;
+  computer?: OtherComputer | null;
   now: number;
   shownCardIds: ReadonlySet<string>;
   onClose: () => void;
@@ -333,11 +335,13 @@ function ActivityTab({ record, now }: { record: TaskRecord; now: number }) {
 }
 
 function WorkerTab({
+  away,
   record,
   shownCardIds,
   onShowCard,
   onSteer,
 }: {
+  away: boolean;
   record: TaskRecord;
   shownCardIds: ReadonlySet<string>;
   onShowCard: (cardId: string) => void;
@@ -430,7 +434,7 @@ function WorkerTab({
         <span className="mono" aria-hidden="true">&rsaquo;</span>
         <input
           value={draft}
-          disabled={!steerable || sending}
+          disabled={!steerable || sending || away}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.ctrlKey && !event.altKey && !event.metaKey) {
@@ -451,6 +455,7 @@ export function RecordCard({
   record,
   taskKey,
   projectName,
+  computer = null,
   now,
   shownCardIds,
   onClose,
@@ -470,6 +475,7 @@ export function RecordCard({
   const continued = record.startedAgainAs.map(linkedTask).find((task) => !task.finished) ?? null;
   const canStartAgain = savedWork(record) !== null && continued === null;
   const task = record.task;
+  const away = computer !== null && !computer.reachable;
   const status = recordStatus(task.state, isWithTester(task.id, record.cards));
   const finished = isFinished(task.state);
   const firstOpen = openCards(record).find((card) => shownCardIds.has(card.id)) ?? null;
@@ -479,6 +485,7 @@ export function RecordCard({
         <div className="row">
           <span className={`kind state ${status.tone}`}>{status.label}</span>
           <span className="key">{taskKey}</span>
+          <ComputerTag computer={computer} now={now} />
           <span style={{ flex: 1 }} />
           <div className="card-tools">
             <button type="button" className="tool-btn" aria-label="Close task record" onClick={onClose}>
@@ -490,7 +497,8 @@ export function RecordCard({
           </div>
         </div>
         <h3>{task.title}</h3>
-        {moving && !finished ? (
+        {computer && away && <OutOfReach computer={computer} now={now} />}
+        {moving && !finished && !away ? (
           <MovePanel
             crewStopped={record.sessions.every((session) => session.state === "closed")}
             load={onMovePreview}
@@ -533,23 +541,23 @@ export function RecordCard({
               )}
               {tab === "activity" && <ActivityTab record={record} now={now} />}
               {tab === "worker" && (
-                <WorkerTab record={record} shownCardIds={shownCardIds} onShowCard={onShowCard} onSteer={onSteer} />
+                <WorkerTab away={away} record={record} shownCardIds={shownCardIds} onShowCard={onShowCard} onSteer={onSteer} />
               )}
             </div>
             <div className="acts record-acts">
               {!finished && (
-                <button type="button" className="btn danger" onClick={() => onRequest("cancel")}>
+                <button type="button" className="btn danger" disabled={away} onClick={() => onRequest("cancel")}>
                   Cancel task
                 </button>
               )}
               <span style={{ flex: 1 }} />
               {canMove(record) && (
-                <button type="button" className="btn secondary" onClick={() => setMoving(true)}>
+                <button type="button" className="btn secondary" disabled={away} onClick={() => setMoving(true)}>
                   Move
                 </button>
               )}
               {!finished && (
-                <button type="button" className="btn secondary" onClick={() => onRequest("done")}>
+                <button type="button" className="btn secondary" disabled={away} onClick={() => onRequest("done")}>
                   Mark done
                 </button>
               )}
@@ -557,7 +565,7 @@ export function RecordCard({
                 <button
                   type="button"
                   className={`btn ${firstOpen ? "secondary" : "primary"}`}
-                  disabled={starting}
+                  disabled={starting || away}
                   onClick={() => {
                     setStarting(true);
                     onStartAgain().finally(() => setStarting(false));

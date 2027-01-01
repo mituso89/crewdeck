@@ -1185,7 +1185,14 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   font: 400 11.5px "IBM Plex Mono", ui-monospace, monospace;
   color: var(--faint);
 }
+.deck-row-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
 .deck-row-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3056,3 +3063,68 @@ button:focus-visible > .tip,
   opacity: .45;
   cursor: not-allowed;
 }
+
+.on-computer {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  padding: 0 7px;
+  font: 400 11px/16px "IBM Plex Mono", ui-monospace, monospace;
+  color: var(--muted);
+}
+.on-computer.away {
+  border-style: dashed;
+  color: var(--hot);
+}
+.thread-answered .on-computer,
+.thread-replied .on-computer {
+  position: relative;
+  top: -1px;
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+.dock .on-computer { line-height: 14px; }
+.thread-said .on-computer {
+  display: table;
+  margin: 2px 0 2px auto;
+}
+.out-of-reach {
+  border: 1px dashed var(--line2);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--hot);
+}
+.card > .out-of-reach { margin-top: 12px; }
+.card.board.maximized > .out-of-reach {
+  width: 100%;
+  margin: 4px 0 8px;
+}
+.settings-fields {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.settings-fields:disabled { opacity: .6; }
+.settings-content > .out-of-reach { margin-bottom: 14px; }
+.settings-place {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.settings-place-label {
+  font-size: 11px;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+.settings-place .select-wrap,
+.settings-place .settings-select { width: 100%; }

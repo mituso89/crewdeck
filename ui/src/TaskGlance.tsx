@@ -2,10 +2,11 @@ import { type FocusEvent, type PointerEvent, useCallback, useEffect, useLayoutEf
 
 import type { TaskSummary, TaskEvent, TaskRecord } from "@contract";
 
+import { useCore } from "./core";
 import { formatAge } from "./events";
 import { GLANCE_DELAY_MS, type GlanceSource, glanceLatest, glanceWorker, placeGlance } from "./glance";
 import { InlineText } from "./InlineText";
-import { taskRecord } from "./ipc";
+import { OnComputer } from "./OnComputer";
 import { recordStatus } from "./record";
 
 export const GLANCE_ID = "task-glance";
@@ -93,7 +94,7 @@ interface TaskGlanceProps {
   source: GlanceSource;
   anchor: Element;
   activity: TaskEvent[];
-  version: number;
+  version: unknown;
   now: number;
   withTester: boolean;
   onClose: () => void;
@@ -111,6 +112,7 @@ export function TaskGlance({
   withTester,
   onClose,
 }: TaskGlanceProps) {
+  const { taskRecord } = useCore();
   const ref = useRef<HTMLDivElement>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
 
@@ -126,7 +128,7 @@ export function TaskGlance({
     return () => {
       live = false;
     };
-  }, [task.id, version]);
+  }, [task.id, version, taskRecord]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -167,6 +169,7 @@ export function TaskGlance({
     <div ref={ref} id={GLANCE_ID} className="glance" role="tooltip" style={{ visibility: "hidden" }}>
       <div className="glance-head">
         <span className="key">{taskKey}</span>
+        <OnComputer id={task.id} now={now} />
         <span className={`kind state ${status.tone}`}>{status.label}</span>
       </div>
       <div className="glance-title">{task.title}</div>

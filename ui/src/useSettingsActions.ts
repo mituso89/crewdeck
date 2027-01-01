@@ -2,43 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SecondTarget, SettingsView, SharedCard, WorkerLocation } from "@contract";
 
-import {
-  addProject,
-  addProjectCheck,
-  cardSharing,
-  checkNotifications,
-  chooseProjectFolder,
-  cleanCheckFolder,
-  deleteProjectCheck,
-  errorText,
-  forgetCommand,
-  onNotificationsChanged,
-  onStoreChanged,
-  rememberCommand,
-  removeAnthropicKey,
-  removeCardLink,
-  removeProject,
-  removeSecondTarget,
-  setAppSwitch,
-  setAssistantAgent,
-  setCheckMinutes,
-  setProjectAgent,
-  setProjectCare,
-  setProjectBuilderModel,
-  setProjectFinishMode,
-  setProjectReviewerModel,
-  setProjectWorkerLocation,
-  setReviewerAgent,
-  setSecondTarget,
-  setShareCards,
-  settings,
-} from "./ipc";
+import { useCore } from "./core";
+import { chooseProjectFolder, errorText } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError, type SharedCardError } from "./settingsState";
 
 export function useSettingsActions(onProjectAdded?: () => void) {
+  const core = useCore();
   const [loadedView, setView] = useState<SettingsView | null>(null);
   const [notificationChange, setNotificationChange] = useState<NotificationsChanged | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
   const [newProjectPath, setNewProjectPath] = useState("");
   const [addProjectError, setAddProjectError] = useState<string | null>(null);
   const [removeState, setRemoveState] = useState(clearProjectRemove());
@@ -62,19 +35,20 @@ export function useSettingsActions(onProjectAdded?: () => void) {
       while (readAgain.current) {
         readAgain.current = false;
         const before = applied.current;
-        const next = await settings();
+        const next = await core.settings();
         if (before === applied.current) {
           setView(next);
+          setReadError(null);
         } else {
           readAgain.current = true;
         }
       }
     } catch (cause: unknown) {
-      setActionError(errorText(cause));
+      setReadError(errorText(cause));
     } finally {
       reading.current = false;
     }
-  }, []);
+  }, [core]);
 
   useEffect(() => {
     let disposed = false;
@@ -90,15 +64,15 @@ export function useSettingsActions(onProjectAdded?: () => void) {
           }
         })
         .catch(reportError);
-    void Promise.all([follow(onNotificationsChanged(setNotificationChange)), follow(onStoreChanged(reload))])
-      .then(checkNotifications)
+    void Promise.all([follow(core.onNotificationsChanged(setNotificationChange)), follow(core.onStoreChanged(reload))])
+      .then(core.checkNotifications)
       .catch(reportError)
       .then(reload);
     return () => {
       disposed = true;
       unlisten.forEach((off) => off());
     };
-  }, [reload]);
+  }, [reload, core]);
 
   const creatingLink = loadedView?.creatingLink ?? null;
   useEffect(() => {
@@ -111,11 +85,11 @@ export function useSettingsActions(onProjectAdded?: () => void) {
         void reload();
       }
     };
-    cardSharing(creatingLink).then(show, show);
+    core.cardSharing(creatingLink).then(show, show);
     return () => {
       left = true;
     };
-  }, [creatingLink, reload]);
+  }, [creatingLink, reload, core]);
 
   const view = useMemo(
     () =>
@@ -127,6 +101,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     applied.current += 1;
     setView(next);
     setActionError(null);
+    setReadError(null);
   }, []);
 
   const reportActionError = useCallback((cause: unknown) => {
@@ -135,23 +110,23 @@ export function useSettingsActions(onProjectAdded?: () => void) {
 
   const changeAssistantAgent = useCallback(
     (agent: AgentKind) => {
-      setAssistantAgent({ agent }).then(applyView).catch(reportActionError);
+      core.setAssistantAgent({ agent }).then(applyView).catch(reportActionError);
     },
-    [applyView, reportActionError],
+    [applyView, reportActionError, core],
   );
 
   const changeReviewerAgent = useCallback(
     (agent: AgentKind | null) => {
-      setReviewerAgent({ agent }).then(applyView).catch(reportActionError);
+      core.setReviewerAgent({ agent }).then(applyView).catch(reportActionError);
     },
-    [applyView, reportActionError],
+    [applyView, reportActionError, core],
   );
 
   const changeSwitch = useCallback(
     (name: AppSwitch, on: boolean) => {
-      setAppSwitch({ switch: name, on }).then(applyView).catch(reportActionError);
+      core.setAppSwitch({ switch: name, on }).then(applyView).catch(reportActionError);
     },
-    [applyView, reportActionError],
+    [applyView, reportActionError, core],
   );
 
   const addProjectPath = useCallback(
@@ -160,7 +135,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
       if (!trimmed) {
         return;
       }
-      addProject({ path: trimmed })
+      core.addProject({ path: trimmed })
         .then((next) => {
           applyView(next);
           setNewProjectPath("");
@@ -172,7 +147,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
           void reload();
         });
     },
-    [applyView, onProjectAdded, reload],
+    [applyView, onProjectAdded, reload, core],
   );
 
   const pickProjectFolder = useCallback(() => {
@@ -187,7 +162,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
 
   const confirmRemoveProject = useCallback(
     (project: Project) => {
-      removeProject({ projectId: project.id })
+      core.removeProject({ projectId: project.id })
         .then((next) => {
           applyView(next);
           setRemoveState(clearProjectRemove());
@@ -196,7 +171,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
           setRemoveState((state) => failProjectRemove(state, project.id, errorText(cause)));
         });
     },
-    [applyView],
+    [applyView, core],
   );
 
   const applyProjectSetting = useCallback(
@@ -220,72 +195,72 @@ export function useSettingsActions(onProjectAdded?: () => void) {
 
   const changeProjectAgent = useCallback(
     (project: Project, agent: AgentKind) => {
-      void applyProjectSetting(project, setProjectAgent({ projectId: project.id, agent }));
+      void applyProjectSetting(project, core.setProjectAgent({ projectId: project.id, agent }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const changeCare = useCallback(
     (project: Project, care: CareLevel) => {
-      void applyProjectSetting(project, setProjectCare({ projectId: project.id, care }));
+      void applyProjectSetting(project, core.setProjectCare({ projectId: project.id, care }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const changeReviewerModel = useCallback(
     (project: Project, model: string | null) => {
-      void applyProjectSetting(project, setProjectReviewerModel({ projectId: project.id, model }));
+      void applyProjectSetting(project, core.setProjectReviewerModel({ projectId: project.id, model }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const changeBuilderModel = useCallback(
     (project: Project, model: string | null) => {
-      void applyProjectSetting(project, setProjectBuilderModel({ projectId: project.id, model }));
+      void applyProjectSetting(project, core.setProjectBuilderModel({ projectId: project.id, model }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const changeWorkerLocation = useCallback(
     (project: Project, location: string) => {
       void applyProjectSetting(
         project,
-        setProjectWorkerLocation({ projectId: project.id, workerLocation: location as WorkerLocation }),
+        core.setProjectWorkerLocation({ projectId: project.id, workerLocation: location as WorkerLocation }),
       );
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const changeFinishMode = useCallback(
     (project: Project, finishMode: FinishMode) => {
-      applyProjectSetting(project, setProjectFinishMode({ projectId: project.id, finishMode }));
+      applyProjectSetting(project, core.setProjectFinishMode({ projectId: project.id, finishMode }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const saveSecondTarget = useCallback(
     (project: Project, target: Omit<SecondTarget, "projectId">) =>
-      applyProjectSetting(project, setSecondTarget({ ...target, projectId: project.id }), "secondTarget"),
-    [applyProjectSetting],
+      applyProjectSetting(project, core.setSecondTarget({ ...target, projectId: project.id }), "secondTarget"),
+    [applyProjectSetting, core],
   );
 
   const turnOffSecondTarget = useCallback(
-    (project: Project) => applyProjectSetting(project, removeSecondTarget(project.id), "secondTarget"),
-    [applyProjectSetting],
+    (project: Project) => applyProjectSetting(project, core.removeSecondTarget(project.id), "secondTarget"),
+    [applyProjectSetting, core],
   );
 
   const changeShareCards = useCallback(
     (project: Project, on: boolean) => {
-      void applyProjectSetting(project, setShareCards({ projectId: project.id, on }));
+      void applyProjectSetting(project, core.setShareCards({ projectId: project.id, on }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const removeLink = useCallback(
     ({ cardId }: SharedCard) => {
       setRemovingLink(cardId);
       setLinkError(null);
-      removeCardLink(cardId)
+      core.removeCardLink(cardId)
         .then(applyView)
         .catch((cause: unknown) => {
           setLinkError({ cardId, message: errorText(cause) });
@@ -293,51 +268,51 @@ export function useSettingsActions(onProjectAdded?: () => void) {
         })
         .finally(() => setRemovingLink(null));
     },
-    [applyView, reload],
+    [applyView, reload, core],
   );
 
   const rememberProjectCommand = useCallback(
     (project: Project, command: string) =>
-      applyProjectSetting(project, rememberCommand({ projectId: project.id, command })),
-    [applyProjectSetting],
+      applyProjectSetting(project, core.rememberCommand({ projectId: project.id, command })),
+    [applyProjectSetting, core],
   );
 
   const forgetProjectCommand = useCallback(
     (project: Project, command: string) => {
-      void applyProjectSetting(project, forgetCommand({ projectId: project.id, command }));
+      void applyProjectSetting(project, core.forgetCommand({ projectId: project.id, command }));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const addCheck = useCallback(
     (project: Project, command: string, minutes: number) =>
-      applyProjectSetting(project, addProjectCheck({ projectId: project.id, command, minutes })),
-    [applyProjectSetting],
+      applyProjectSetting(project, core.addProjectCheck({ projectId: project.id, command, minutes })),
+    [applyProjectSetting, core],
   );
 
   const changeCheckMinutes = useCallback(
     (project: Project, check: ProjectCheck, minutes: number) =>
-      applyProjectSetting(project, setCheckMinutes({ checkId: check.id, minutes })),
-    [applyProjectSetting],
+      applyProjectSetting(project, core.setCheckMinutes({ checkId: check.id, minutes })),
+    [applyProjectSetting, core],
   );
 
   const deleteCheck = useCallback(
     (project: Project, check: ProjectCheck) => {
-      void applyProjectSetting(project, deleteProjectCheck(check.id));
+      void applyProjectSetting(project, core.deleteProjectCheck(check.id));
     },
-    [applyProjectSetting],
+    [applyProjectSetting, core],
   );
 
   const cleanChecks = useCallback(async (project: Project): Promise<string | null> => {
     try {
-      const removed = await cleanCheckFolder(project.id);
+      const removed = await core.cleanCheckFolder(project.id);
       setProjectSettingError(null);
       return removed ? "The check folder is removed. The next check makes a new one." : "There is no check folder yet.";
     } catch (cause: unknown) {
       setProjectSettingError({ projectId: project.id, message: errorText(cause) });
       return null;
     }
-  }, []);
+  }, [core]);
 
   const startRemoveProject = useCallback((project: Project) => {
     setRemoveState(confirmProjectRemove(project.id));
@@ -349,13 +324,13 @@ export function useSettingsActions(onProjectAdded?: () => void) {
 
   const removeKey = useCallback(() => {
     setKeyError(null);
-    removeAnthropicKey()
+    core.removeAnthropicKey()
       .then((next) => {
         applyView(next);
         setKeyError(null);
       })
       .catch((cause: unknown) => setKeyError(errorText(cause)));
-  }, [applyView]);
+  }, [applyView, core]);
 
   const copySignInCommand = useCallback((command: string) => {
     void navigator.clipboard.writeText(command);
@@ -363,7 +338,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
 
   return {
     view,
-    actionError,
+    actionError: actionError ?? readError,
     newProjectPath,
     addProjectError,
     removeState,

@@ -71,7 +71,7 @@ function rowTexts(markup: string, className: string): string[] {
 function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
-      <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
+      <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} isHere={true} onSwitch={noop} />
       <ComputersSection view={{ letComputersIn: false }} onSwitch={noop} actions={computers} />
       <ProjectsSection
         shared={{ cards: [], creating: null, removing: null, error: null, onRemove: () => {} }}
@@ -89,6 +89,7 @@ function renderAll(keyState: KeyState | null): string {
         onProjectPathChange={noop}
         onAddProject={noop}
         onChooseFolder={noop}
+        computerName={null}
       />
       <AgentsSection
         seats={{ assistantAgent: "devin", reviewerAgent: null, onAssistantChange: noop, onReviewerChange: noop }}

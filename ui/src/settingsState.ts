@@ -29,6 +29,16 @@ export const settingsSections: SettingsSection[] = [
   "serviceKeys",
 ];
 
+const windowSections: SettingsSection[] = ["keyboard", "computers"];
+
+const windowRows = ["updates"];
+
+export const otherComputerSections = settingsSections.filter((section) => !windowSections.includes(section));
+
+export function belongsToTheWindow({ id, section }: Pick<SettingRowSpec, "id" | "section">): boolean {
+  return windowSections.includes(section) || windowRows.includes(id);
+}
+
 export function filterSettings(rows: SettingRowSpec[], query: string): SettingGroup[] {
   const needle = query.trim().toLowerCase();
   if (!needle) {

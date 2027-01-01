@@ -39,6 +39,7 @@ function state(overrides: Partial<CommandState> = {}): CommandState {
     view: "stack",
     shownCard: card,
     confirming: false,
+    away: null,
     index: 0,
     total: 2,
     tasks: [task],

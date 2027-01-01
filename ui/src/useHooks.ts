@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import type { AddHook, Hook } from "@contract";
 
-import { addHook, deleteHook, hooks, setHookEnabled } from "./ipc";
+import { useCore } from "./core";
 import { useStoreList } from "./useStoreList";
 
 export interface HookActions {
@@ -14,20 +14,21 @@ export interface HookActions {
 }
 
 export function useHooks(): HookActions {
-  const { list, error, change } = useStoreList(hooks);
+  const core = useCore();
+  const { list, error, change } = useStoreList(core.hooks);
   const add = useCallback(
     async (input: AddHook) => {
-      const added = addHook(input);
+      const added = core.addHook(input);
       await change(added.then((answer) => answer.hooks));
       return (await added).signingKey ?? null;
     },
-    [change],
+    [change, core],
   );
   const setEnabled = useCallback(
-    (hookId: string, on: boolean) => change(setHookEnabled({ hookId, on })),
-    [change],
+    (hookId: string, on: boolean) => change(core.setHookEnabled({ hookId, on })),
+    [change, core],
   );
-  const remove = useCallback((hookId: string) => change(deleteHook(hookId)), [change]);
+  const remove = useCallback((hookId: string) => change(core.deleteHook(hookId)), [change, core]);
 
   return { list, error, add, setEnabled, remove };
 }

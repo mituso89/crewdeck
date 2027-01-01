@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import type { DiffLine, MergeFile, MergeFileDiff as FileDiff } from "@contract";
 
-import { mergeFileDiff } from "./ipc";
+import { useCore } from "./core";
 import { FileFacts, FilePath, number } from "./MergeFileList";
 import { useLoaded } from "./useLoaded";
 import { VisibleText, visibleString } from "./VisibleText";
@@ -129,6 +129,7 @@ export function MergeFileDiff({
   file: MergeFile;
   onClose: () => void;
 }) {
+  const { mergeFileDiff } = useCore();
   const diff = useLoaded(mergeFileDiff, cardId, file.index);
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => bodyRef.current?.focus(), []);

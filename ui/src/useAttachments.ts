@@ -14,7 +14,8 @@ import {
   sizeRefusal,
   typeRefusal,
 } from "./attachments";
-import { clipboardPicture, droppedFiles, errorText, pictureSupport } from "./ipc";
+import type { Core } from "./core";
+import { clipboardPicture, droppedFiles, errorText } from "./ipc";
 
 export interface AttachmentDraft {
   items: DraftAttachment[];
@@ -46,7 +47,7 @@ function newKey(): string {
   return `draft-${nextKey}`;
 }
 
-export function useAttachments(project: Project | null): AttachmentDraft {
+export function useAttachments(project: Project | null, { pictureSupport }: Pick<Core, "pictureSupport">): AttachmentDraft {
   const [items, setItems] = useState<DraftAttachment[]>([]);
   const [problems, setProblems] = useState<string[]>([]);
   const [spoken, setSpoken] = useState("");
@@ -191,7 +192,7 @@ export function useAttachments(project: Project | null): AttachmentDraft {
       stale = true;
       setChecked(null);
     };
-  }, [hasPicture, projectId, worker]);
+  }, [hasPicture, projectId, worker, pictureSupport]);
 
   const support = hasPicture && checked?.projectId === projectId ? checked.support : null;
   const checking = hasPicture && support === null;

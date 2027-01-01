@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AgentStatusView, Project } from "@contract";
+import type { AgentKind, AgentStatusView, OtherComputer, Project } from "@contract";
 
 import { AgentRow, AgentsSection, AnthropicKeyRow, AssistantAgentRow, ReviewerAgentRow } from "./SettingsAgents";
 import { AddCodeHostRow, CodeHostRow, CodeHostsSection } from "./SettingsCodeHosts";
@@ -12,17 +12,22 @@ import { UpdatesRow } from "./SettingsUpdates";
 import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { AddHookRow, HookRow, HooksSection } from "./SettingsHooks";
 import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
+import { SettingsPlace, SettingsPlaceNote } from "./SettingsPlace";
 import { SharedCardRow } from "./SettingsSharedCards";
 import { addCodeHostRowId, codeHostKindList, codeHostRowSpecs } from "./codeHosts";
 import { computerRowSpecs } from "./computers";
-import { checkAgents, errorText } from "./ipc";
+import { CoreOf, useCore } from "./core";
+import { errorText } from "./ipc";
+import { OthersContext } from "./others";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
   agentKinds,
+  belongsToTheWindow,
   directionRowSpecs,
   filterSettings,
   initialSettingsUiState,
+  otherComputerSections,
   selectSection,
   serviceKeyRowSpecs,
   setSettingsQuery,
@@ -70,7 +75,37 @@ interface SettingsPageProps {
   onProjectAdded?: () => void;
 }
 
-export function SettingsPage({ initialSection, onClose, onProjectAdded }: SettingsPageProps) {
+export function SettingsPage({ initialSection, ...page }: SettingsPageProps) {
+  const computers = useContext(OthersContext).list;
+  const [chosenId, setChosenId] = useState<string | null>(null);
+  const [section, setSection] = useState(initialSection);
+  const computer = computers.find(({ id }) => id === chosenId) ?? null;
+  const place = <SettingsPlace computers={computers} computer={computer} onChoose={setChosenId} />;
+  return (
+    <CoreOf computer={computer}>
+      <SettingsOf
+        key={computer?.id ?? "here"}
+        {...page}
+        initialSection={computer && !otherComputerSections.includes(section) ? "general" : section}
+        onSection={setSection}
+        computer={computer}
+        place={place}
+      />
+    </CoreOf>
+  );
+}
+
+interface SettingsOfProps extends SettingsPageProps {
+  onSection: (section: SettingsSection) => void;
+  computer: OtherComputer | null;
+  place: ReactNode;
+}
+
+function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, computer, place }: SettingsOfProps) {
+  const { checkAgents } = useCore();
+  const isHere = computer === null;
+  const away = computer !== null && !computer.reachable;
+  const sections = isHere ? settingsSections : otherComputerSections;
   const [ui, setUi] = useState(() => selectSection(initialSettingsUiState, initialSection));
   const [statuses, setStatuses] = useState<AgentStatusView[] | null>(null);
   const [checking, setChecking] = useState(false);
@@ -155,7 +190,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
           void reload();
         }
       });
-  }, [reload]);
+  }, [reload, checkAgents]);
 
   const section = ui.section;
   const query = ui.query;
@@ -187,8 +222,8 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
       ...codeHostRowSpecs(codeHosts.list ?? []),
       ...hookRowSpecs(hooks.list ?? [], view?.projects ?? []),
       ...serviceKeyRowSpecs(serviceKeys.list ?? []),
-    ],
-    [view, statuses, checking, directions.list, computers.list, codeHosts.list, hooks.list, serviceKeys.list],
+    ].filter((row) => isHere || !belongsToTheWindow(row)),
+    [isHere, view, statuses, checking, directions.list, computers.list, codeHosts.list, hooks.list, serviceKeys.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -198,10 +233,10 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
     : section === "agents" || (section === "projects" && hasProjects);
 
   useEffect(() => {
-    if (shouldRunAgentChecks({ modelsVisible, started: checksStarted, running: checking })) {
+    if (!away && shouldRunAgentChecks({ modelsVisible, started: checksStarted, running: checking })) {
       runChecks();
     }
-  }, [modelsVisible, checksStarted, checking, runChecks]);
+  }, [away, modelsVisible, checksStarted, checking, runChecks]);
 
   const reviewer = reviewerAgent(view?.reviewerAgent ?? null, view?.assistantAgent ?? null);
   const seats = {
@@ -309,6 +344,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
           onPathChange={setNewProjectPath}
           onAdd={addProjectPath}
           onChoose={pickProjectFolder}
+          computerName={computer?.name ?? null}
         />
       );
     }
@@ -424,20 +460,26 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
             aria-label="Find a setting"
             onChange={(event) => setUi((current) => setSettingsQuery(current, event.target.value))}
           />
-          {settingsSections.map((name) => (
+          {place}
+          {sections.map((name) => (
             <button
               key={name}
               type="button"
               className={!searchActive && section === name ? "settings-nav-item active" : "settings-nav-item"}
-              onClick={() => setUi((current) => selectSection(current, name))}
+              onClick={() => {
+                setUi((current) => selectSection(current, name));
+                onSection(name);
+              }}
             >
               {sectionTitle(name)}
             </button>
           ))}
         </nav>
         <div className="settings-content">
-          {actionError && <div className="settings-error settings-page-error">{actionError}</div>}
-          {!view && !actionError && <div className="settings-loading">Loading settings...</div>}
+          {computer && <SettingsPlaceNote computer={computer} isLoaded={view !== null} now={Date.now()} />}
+          {!away && actionError && <div className="settings-error settings-page-error">{actionError}</div>}
+          {!view && !actionError && !away && <div className="settings-loading">Loading settings...</div>}
+          <fieldset className="settings-fields" disabled={away}>
           {view && searchActive && (
             groups.length === 0 ? (
               <div className="settings-empty">No setting matches</div>
@@ -453,7 +495,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
           {view && !searchActive && (
             <div className="settings-group">
               {sectionHeading(section)}
-              {section === "general" && <GeneralSection view={view} onSwitch={changeSwitch} />}
+              {section === "general" && <GeneralSection view={view} isHere={isHere} onSwitch={changeSwitch} />}
               {section === "keyboard" && <KeyboardSection />}
               {section === "projects" && (
                 <ProjectsSection
@@ -475,6 +517,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
                   onAddProject={addProjectPath}
                   onChooseFolder={pickProjectFolder}
                   onWorkerLocationChange={changeWorkerLocation}
+                  computerName={computer?.name ?? null}
                 />
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
@@ -485,6 +528,7 @@ export function SettingsPage({ initialSection, onClose, onProjectAdded }: Settin
               {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}
             </div>
           )}
+          </fieldset>
         </div>
       </div>
     </main>

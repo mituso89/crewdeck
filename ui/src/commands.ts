@@ -154,6 +154,7 @@ export interface CommandState {
   view: DeckView;
   shownCard: Card | null;
   confirming: boolean;
+  away: string | null;
   index: number;
   total: number;
   tasks: TaskSummary[];
@@ -385,7 +386,7 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
     description: shown ? `Add words to your answer on “${shown.title}”` : "Add words to your answer on the shown card",
     group: "cards",
     keywords: ["reply", "note", "anything to add", "comment"],
-    disabledReason: noCard ?? (shown && cardAcceptsNote(shown) ? null : "This card takes no note"),
+    disabledReason: noCard ?? (state.away !== null ? `${state.away} is out of reach` : shown && cardAcceptsNote(shown) ? null : "This card takes no note"),
     run: home(actions.focusReply),
   });
   if (shown) {
@@ -398,7 +399,9 @@ export function buildCommands(state: CommandState, actions: CommandActions): Com
         keywords: ["answer", "choose", "option", "reply"],
         disabledReason: !cardOnScreen
           ? "Bring the card into view to answer"
-          : state.confirming
+          : state.away !== null
+            ? `${state.away} is out of reach`
+            : state.confirming
             ? "Confirm the Discard or go back first"
             : null,
         run: () => actions.answerKey(choice.key),

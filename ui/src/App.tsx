@@ -28,37 +28,41 @@ import { countTasksByState } from "./counts";
 import { deckReducer, emptyDeck, newAhead, newBehind, newCount, shownCardId } from "./deck";
 import { aboveInput, type Receipt } from "./exchange";
 import type { GlanceSource } from "./glance";
+import { CoreOf, coreOf } from "./core";
 import {
-  allowAndRemember,
-  answerCard,
   conversation,
   createSchedule,
   deleteSchedule,
   movedTasks,
-  movePreview,
-  moveTask,
   onStoreChanged,
   openMovedTask,
+  otherConversations,
   schedules as loadSchedules,
   setSchedulePaused,
   snapshot,
-  startTaskAgain,
-  steerTask,
-  submitText,
-  taskRecord,
 } from "./ipc";
 import { chordFromEvent, isTextField } from "./keymap";
+import { isRecordOf, keyWithComputer, noOthers, OthersContext, withOtherConversations, withOthers } from "./others";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { projectLabel } from "./projectLabel";
 import { decisionReceipt, movedReceipt, noteReceipt, openedReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
+import { sendMessage } from "./sendMessage";
 import { useAttachments } from "./useAttachments";
 import { useFirstStart } from "./useFirstStart";
 import { useMessageProject } from "./useMessageProject";
+import { useOtherComputers } from "./useOtherComputers";
+
+const NO_CARDS: ReadonlySet<string> = new Set();
 
 export function App() {
-  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [here, setHere] = useState<Snapshot | null>(null);
+  const computers = useOtherComputers();
+  const [answeredThere, setAnsweredThere] = useState(NO_CARDS);
+  const everything = useMemo(() => here && withOthers(here, computers, answeredThere), [here, computers, answeredThere]);
+  const snap = everything?.snap ?? null;
+  const others = everything?.others ?? noOthers;
   const [deck, dispatchDeck] = useReducer(deckReducer, emptyDeck);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [input, setInput] = useState("");
@@ -82,6 +86,7 @@ export function App() {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
   const [record, setRecord] = useState<TaskRecord | null>(null);
+  const recordShown = useRef<string | null>(null);
   const [scheduleList, setScheduleList] = useState<Schedule[] | null>(null);
   const { shown: glanceTarget, bind: bindGlance, hide: hideGlance } = useGlance();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -97,7 +102,7 @@ export function App() {
       createRefresher(() =>
         snapshot()
           .then((next) => {
-            setSnap(next);
+            setHere(next);
           })
           .catch((cause: unknown) => {
             setReceipt({
@@ -164,10 +169,10 @@ export function App() {
       return;
     }
     let current = true;
-    conversation()
-      .then((next) => {
+    Promise.all([conversation(), others.list.length > 0 ? otherConversations() : []])
+      .then(([next, elsewhere]) => {
         if (current) {
-          setThread(next);
+          setThread(withOtherConversations(next, elsewhere, others));
         }
       })
       .catch((cause: unknown) => {
@@ -180,12 +185,13 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [snap, view]);
+  }, [snap, others, view]);
 
   const shownId = shownCardId(deck);
   const shownCard = shownId
     ? (cardsById.get(shownId) ?? (leavingCard?.id === shownId ? leavingCard : null))
     : null;
+  const shownComputer = shownCard ? others.of(shownCard.taskId) : null;
   const note = reply !== null && reply.cardId === shownId ? reply.text : "";
 
   const confirming = confirmingId !== null && confirmingId === shownId && view === "stack" && !coversDeck(overlay);
@@ -217,16 +223,26 @@ export function App() {
     if (overlay !== "record" || recordTaskId === null) {
       return;
     }
+    const computer = others.of(recordTaskId);
+    const isShown = () => recordShown.current === recordTaskId;
+    if (computer && !computer.reachable && isShown()) {
+      return;
+    }
     let live = true;
-    taskRecord(recordTaskId)
+    coreOf(computer)
+      .taskRecord(recordTaskId)
       .then((next) => {
         if (live) {
+          if (!isRecordOf(next, recordTaskId, others)) {
+            throw new Error("The answer was about another task, so it is not shown.");
+          }
+          recordShown.current = next.task.id;
           setRecord(next);
           setNow(Date.now());
         }
       })
       .catch((cause: unknown) => {
-        if (live) {
+        if (live && !(computer && isShown())) {
           setReceipt({
             text: cause instanceof Error ? cause.message : String(cause),
             error: true,
@@ -238,7 +254,7 @@ export function App() {
     return () => {
       live = false;
     };
-  }, [overlay, recordTaskId, snap]);
+  }, [overlay, recordTaskId, snap, others]);
 
   useEffect(() => {
     if (overlay !== "schedules") {
@@ -283,16 +299,6 @@ export function App() {
     [reloadSchedules],
   );
 
-  const openRecord = useCallback(
-    (taskId: string) => {
-      hideGlance();
-      setRecordTaskId(taskId);
-      setRecord((current) => (current?.task.id === taskId ? current : null));
-      setOverlay("record");
-    },
-    [hideGlance],
-  );
-
   const deckIds = useMemo(() => new Set([...deck.order, ...deck.aside]), [deck.order, deck.aside]);
 
   const tasksById = useMemo(() => new Map((snap?.tasks ?? []).map((task) => [task.id, task])), [snap]);
@@ -307,6 +313,30 @@ export function App() {
 
   const keyOfTaskId = useCallback((taskId: string): string => keysByTaskId.get(taskId) ?? "??", [keysByTaskId]);
   const keyOfTask = useCallback((task: TaskSummary): string => keyOfTaskId(task.id), [keyOfTaskId]);
+  const fullKeyOfTaskId = useCallback(
+    (taskId: string): string => keyWithComputer(keyOfTaskId(taskId), others.of(taskId)),
+    [keyOfTaskId, others],
+  );
+  const fullKeyOfTask = useCallback((task: TaskSummary): string => fullKeyOfTaskId(task.id), [fullKeyOfTaskId]);
+
+  const openRecord = useCallback(
+    (taskId: string) => {
+      hideGlance();
+      const computer = others.of(taskId);
+      if (computer && !computer.reachable && recordShown.current !== taskId) {
+        const text = `${computer.name} is out of reach. The record of ${keyOfTaskId(taskId)} can be opened when it is connected again.`;
+        setReceipt({ text, error: true, atMs: Date.now() });
+        return;
+      }
+      setRecordTaskId(taskId);
+      if (recordShown.current !== taskId) {
+        recordShown.current = null;
+        setRecord(null);
+      }
+      setOverlay("record");
+    },
+    [hideGlance, others, keyOfTaskId],
+  );
 
   const resolveCard = useCallback(
     (card: Card, label: string | null, send: () => Promise<Card>) => {
@@ -317,15 +347,19 @@ export function App() {
       setLeavingCard(card);
       dispatchDeck({ type: "leave", id: card.id });
       const task = tasksById.get(card.taskId);
+      const computer = others.of(card.id);
       const leave = new Promise((resolve) => window.setTimeout(resolve, 200));
       Promise.all([send(), leave])
         .then(() => {
           if (label !== null && task) {
-            setReceipt({ text: decisionReceipt(label, cardTaskKeys(card, keyOfTaskId)), error: false, atMs: Date.now() });
+            setReceipt({ text: decisionReceipt(label, keyWithComputer(cardTaskKeys(card, keyOfTaskId), computer)), error: false, atMs: Date.now() });
           } else {
             setReceipt({ text: noteReceipt(card.title), error: false, atMs: Date.now() });
           }
           dispatchDeck({ type: "answer", id: card.id });
+          if (computer) {
+            setAnsweredThere((cards) => new Set(cards).add(card.id));
+          }
           setOverlay((value) => closeOverlay(value, "maximized"));
         })
         .catch((cause: unknown) => {
@@ -342,7 +376,7 @@ export function App() {
           setLeavingCard(null);
         });
     },
-    [tasksById, keyOfTaskId, refresh],
+    [tasksById, keyOfTaskId, others, refresh],
   );
 
   const answer = useCallback(
@@ -355,16 +389,20 @@ export function App() {
         card.shape.kind === "decision"
           ? (card.shape.options.find((option) => option.id === optionId)?.label ?? null)
           : null;
-      resolveCard(card, label, () => answerCard({ cardId: card.id, optionId, note: sentNote }));
+      resolveCard(card, label, () =>
+        coreOf(others.of(card.id)).answerCard({ cardId: card.id, optionId, note: sentNote }),
+      );
     },
-    [reply, resolveCard],
+    [reply, resolveCard, others],
   );
 
   const allowRemembered = useCallback(
     (card: Card) => {
-      resolveCard(card, "Allow and remember for this project", () => allowAndRemember({ cardId: card.id }));
+      resolveCard(card, "Allow and remember for this project", () =>
+        coreOf(others.of(card.id)).allowAndRemember({ cardId: card.id }),
+      );
     },
-    [resolveCard],
+    [resolveCard, others],
   );
 
   const choose = useCallback(
@@ -397,13 +435,19 @@ export function App() {
   );
 
   const startAgain = useCallback(
-    (from: TaskSummary): Promise<void> =>
-      startTaskAgain(from.id)
+    (from: TaskSummary): Promise<void> => {
+      const computer = others.of(from.id);
+      const core = coreOf(computer);
+      return core
+        .startTaskAgain(from.id)
         .then(({ task, created }) =>
-          snapshot().then((next) => {
-            setSnap(next);
+          core.snapshot().then((next) => {
+            if (computer === null) {
+              setHere(next);
+            }
             const key = next.taskKeys.find((entry) => entry.taskId === task.id)?.key ?? "The new task";
-            setReceipt({ text: startAgainReceipt(keyOfTask(from), key, created), error: false, atMs: Date.now() });
+            const named = keyWithComputer(key, computer);
+            setReceipt({ text: startAgainReceipt(keyOfTask(from), named, created), error: false, atMs: Date.now() });
           }),
         )
         .catch((cause: unknown) => {
@@ -412,24 +456,29 @@ export function App() {
             error: true,
             atMs: Date.now(),
           });
-        }),
-    [keyOfTask],
+        });
+    },
+    [keyOfTask, others],
   );
 
-  const previewMove = useCallback(() => movePreview(recordTaskId ?? ""), [recordTaskId]);
+  const previewMove = useCallback(() => {
+    const taskId = recordTaskId ?? "";
+    return coreOf(others.of(taskId)).movePreview(taskId);
+  }, [recordTaskId, others]);
 
   const move = useCallback(
     (task: TaskSummary, version: string | null): Promise<MovePreview | null> =>
-      moveTask({ taskId: task.id, version })
+      coreOf(others.of(task.id))
+        .moveTask({ taskId: task.id, version })
         .then((result) => {
           if (result.kind === "changed") {
             return result.preview;
           }
-          setReceipt({ text: movedReceipt(keyOfTask(task)), error: false, atMs: Date.now() });
+          setReceipt({ text: movedReceipt(fullKeyOfTask(task)), error: false, atMs: Date.now() });
           return null;
         })
         .finally(refresh),
-    [keyOfTask, refresh],
+    [fullKeyOfTask, others, refresh],
   );
 
   const showError = useCallback(
@@ -441,7 +490,7 @@ export function App() {
     (input: OpenMovedTask): Promise<void> =>
       openMovedTask(input).then(({ task, created }) =>
         snapshot().then((next) => {
-          setSnap(next);
+          setHere(next);
           const key = next.taskKeys.find((entry) => entry.taskId === task.id)?.key ?? "The new task";
           setReceipt({ text: openedReceipt(key, created), error: false, atMs: Date.now() });
           openRecord(task.id);
@@ -453,9 +502,9 @@ export function App() {
   const requestTask = useCallback(
     (request: TaskRequest, task: TaskSummary) => {
       const key = keyOfTask(task);
-      submitText({ projectId: task.projectId, text: taskRequest(request, task, key) })
+      sendMessage(others.of(task.projectId), { projectId: task.projectId, text: taskRequest(request, task, key) })
         .then(() => {
-          setReceipt({ text: taskRequestReceipt(request, key), error: false, atMs: Date.now() });
+          setReceipt({ text: taskRequestReceipt(request, fullKeyOfTask(task)), error: false, atMs: Date.now() });
         })
         .catch((cause: unknown) => {
           setReceipt({
@@ -465,11 +514,11 @@ export function App() {
           });
         });
     },
-    [keyOfTask],
+    [keyOfTask, fullKeyOfTask, others],
   );
 
   const steer = useCallback((taskId: string, text: string): Promise<void> => {
-    return steerTask({ taskId, text }).then(
+    return coreOf(others.of(taskId)).steerTask({ taskId, text }).then(
       () => undefined,
       (cause: unknown) => {
         setReceipt({
@@ -480,7 +529,7 @@ export function App() {
         throw cause;
       },
     );
-  }, []);
+  }, [others]);
 
   const answerByKey = useCallback(
     (key: number) => {
@@ -572,8 +621,9 @@ export function App() {
         confirming,
         index: deck.index,
         total: deck.order.length,
+        away: shownComputer && !shownComputer.reachable ? shownComputer.name : null,
         tasks: snap?.tasks ?? [],
-        keyOfTask,
+        keyOfTask: fullKeyOfTask,
         keyHint: shortcuts.value.hint,
       },
       {
@@ -662,10 +712,11 @@ export function App() {
     (text: string) => setReceipt({ text, error: false, atMs: Date.now() }),
     [],
   );
-  const messageProject = useMessageProject(snap?.projects, showRemoved);
+  const messageProject = useMessageProject(snap?.projects, others.of, showRemoved);
   const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent } = messageProject;
 
-  const attachments = useAttachments(targetProject);
+  const targetComputer = targetProject ? others.of(targetProject.id) : null;
+  const attachments = useAttachments(targetProject, coreOf(targetComputer));
   const { items: attached, blocked, sent: attachmentsSent } = attachments;
   const sendingFiles = useRef(false);
 
@@ -691,7 +742,7 @@ export function App() {
     }
     sendingFiles.current = attached.length > 0;
     const files = attached.length > 0 ? { attachments: toNewAttachments(attached) } : {};
-    submitText({ projectId: targetProject.id, text, ...files })
+    sendMessage(targetComputer, { projectId: targetProject.id, text, ...files })
       .then(() => {
         projectSent(targetProject.id, targetLabel.full);
         setInput("");
@@ -708,7 +759,7 @@ export function App() {
       .finally(() => {
         sendingFiles.current = false;
       });
-  }, [input, attached, blocked, targetProject, targetLabel, projectSent, attachmentsSent]);
+  }, [input, attached, blocked, targetProject, targetComputer, targetLabel, projectSent, attachmentsSent]);
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
@@ -734,7 +785,9 @@ export function App() {
     <KeyTeaching teaching={shortcuts.teaching} onDismiss={shortcuts.dismissTeaching} />
   ) : null;
   const provide = (children: ReactNode) => (
-    <ShortcutsContext.Provider value={shortcuts.value}>{children}</ShortcutsContext.Provider>
+    <ShortcutsContext.Provider value={shortcuts.value}>
+      <OthersContext.Provider value={others}>{children}</OthersContext.Provider>
+    </ShortcutsContext.Provider>
   );
 
   if (settingsSection !== null) {
@@ -751,14 +804,14 @@ export function App() {
     );
   }
 
-  if (!snap) {
+  if (!snap || !here) {
     return provide(<main className="win">{search}</main>);
   }
 
   const counts = countTasksByState(snap.tasks);
   const waitingCount = deck.order.length;
   const workingCount = counts.running ?? 0;
-  const projectName = snap.projects.length === 1 ? snap.projects[0].name : null;
+  const projectName = snap.projects.length === 1 ? projectLabel(snap.projects[0], snap.projects, others.of).full : null;
   const chipName = projectName ?? "All projects";
   const quietLine = statusLine(workingCount, projectName);
   const showSteps = firstStart && !coversDeck(overlay) && !deckVisible;
@@ -838,7 +891,7 @@ export function App() {
       </div>
       {showSteps && (
         <FirstStart
-          projectName={snap.projects[0]?.name ?? null}
+          projectName={here.projects[0]?.name ?? null}
           onOpenSettings={setSettingsSection}
           onWriteTask={() => setFocusRequest((count) => count + 1)}
         />
@@ -850,7 +903,7 @@ export function App() {
           dimmed={figureDimmed || showSteps}
           covered={figureCovered || showSteps}
           pulseKey={pulseKey}
-          labelOf={keyOfTaskId}
+          labelOf={fullKeyOfTaskId}
           onOpen={openRecord}
           glance={(taskId) => glanceProps(taskId, "worker")}
           held={shownGlance?.source === "worker"}
@@ -873,7 +926,7 @@ export function App() {
       )}
       {overlay === "moved" && (
         <MovedTasks
-          projects={snap.projects}
+          projects={here.projects}
           now={now}
           load={movedTasks}
           onOpen={openMoved}
@@ -884,7 +937,7 @@ export function App() {
       {overlay === "schedules" && (
         <Schedules
           schedules={scheduleList}
-          projects={snap.projects}
+          projects={here.projects}
           onClose={(event) => {
             shortcuts.value.clicked("schedules.toggle", event);
             setOverlay("none");
@@ -895,48 +948,55 @@ export function App() {
         />
       )}
       {overlay === "record" && record && record.task.id === recordTaskId && (
-        <RecordCard
-          key={record.task.id}
-          record={record}
-          taskKey={keyOfTask(record.task)}
-          projectName={projectsById.get(record.task.projectId)?.name ?? "Unknown project"}
-          now={now}
-          shownCardIds={deckIds}
-          onClose={() => setOverlay("none")}
-          onShowCard={showCard}
-          onRequest={(request) => requestTask(request, record.task)}
-          onSteer={(text) => steer(record.task.id, text)}
-          linkedTask={linkedTask}
-          onOpenTask={openRecord}
-          onStartAgain={() => startAgain(record.task)}
-          onMovePreview={previewMove}
-          onMove={(version) => move(record.task, version)}
-          onLateMoveResult={(text) => showError(`${keyOfTask(record.task)}: ${text}`)}
-        />
+        <CoreOf computer={others.of(record.task.id)}>
+          <RecordCard
+            key={record.task.id}
+            record={record}
+            taskKey={keyOfTask(record.task)}
+            projectName={projectsById.get(record.task.projectId)?.name ?? "Unknown project"}
+            computer={others.of(record.task.id)}
+            now={now}
+            shownCardIds={deckIds}
+            onClose={() => setOverlay("none")}
+            onShowCard={showCard}
+            onRequest={(request) => requestTask(request, record.task)}
+            onSteer={(text) => steer(record.task.id, text)}
+            linkedTask={linkedTask}
+            onOpenTask={openRecord}
+            onStartAgain={() => startAgain(record.task)}
+            onMovePreview={previewMove}
+            onMove={(version) => move(record.task, version)}
+            onLateMoveResult={(text) => showError(`${fullKeyOfTask(record.task)}: ${text}`)}
+          />
+        </CoreOf>
       )}
       {deckVisible && (
         <div className={maximized ? "stack maximized" : "stack"}>
           {view === "stack" && shownCard && (
-            <CardDeck
-              key={shownCard.id}
-              card={shownCard}
-              taskKeyLabel={cardTaskKeys(shownCard, keyOfTaskId)}
-              stackDepth={deck.order.length - deck.index}
-              maximized={maximized}
-              leaving={deck.leaving === shownCard.id}
-              enterMotion={enterMotion}
-              note={note}
-              replyRef={replyRef}
-              onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
-              confirming={confirming}
-              sharingOn={projectsById.get(tasksById.get(shownCard.taskId)?.projectId ?? "")?.shareCards ?? false}
-              onAnswer={choose}
-              onConfirm={confirmDiscard}
-              onKeep={() => setConfirmingId(null)}
-              onAllowAndRemember={allowRemembered}
-              onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
-              onPutAside={() => putAside(shownCard.id)}
-            />
+            <CoreOf computer={shownComputer}>
+              <CardDeck
+                key={shownCard.id}
+                card={shownCard}
+                taskKeyLabel={cardTaskKeys(shownCard, keyOfTaskId)}
+                stackDepth={deck.order.length - deck.index}
+                maximized={maximized}
+                leaving={deck.leaving === shownCard.id}
+                enterMotion={enterMotion}
+                note={note}
+                replyRef={replyRef}
+                onNoteChange={(text) => setReply({ cardId: shownCard.id, text })}
+                confirming={confirming}
+                computer={shownComputer}
+                now={now}
+                sharingOn={projectsById.get(tasksById.get(shownCard.taskId)?.projectId ?? "")?.shareCards ?? false}
+                onAnswer={choose}
+                onConfirm={confirmDiscard}
+                onKeep={() => setConfirmingId(null)}
+                onAllowAndRemember={allowRemembered}
+                onToggleMaximize={() => setOverlay((value) => toggleOverlay(value, "maximized"))}
+                onPutAside={() => putAside(shownCard.id)}
+              />
+            </CoreOf>
           )}
           {view === "list" && (
             <DeckList
@@ -977,7 +1037,7 @@ export function App() {
         const above = aboveInput(snap.exchange ?? null, receipt, now);
         if (above.kind === "exchange") {
           const sentTo = projectsById.get(above.projectId);
-          return <ExchangeLine project={sentTo ? projectLabel(sentTo, snap.projects) : null} text={above.text} reply={above.reply} />;
+          return <ExchangeLine project={sentTo ? projectLabel(sentTo, snap.projects, others.of) : null} text={above.text} reply={above.reply} />;
         }
         if (above.kind === "receipt") {
           return <div className={above.error ? "receipt error" : "receipt"} title={above.text}>{above.text}</div>;
@@ -1021,21 +1081,24 @@ export function App() {
         }}
         onOpen={(task) => openRecord(task.id)}
         glance={(task) => glanceProps(task.id, "row")}
+        now={now}
       />
       {shownGlance && glanceTask && (
-        <TaskGlance
-          key={`${shownGlance.source}:${shownGlance.taskId}`}
-          task={glanceTask}
-          taskKey={keyOfTask(glanceTask)}
-          projectName={projectsById.get(glanceTask.projectId)?.name ?? "Unknown project"}
-          source={shownGlance.source}
-          anchor={shownGlance.anchor}
-          activity={snap.activity}
-          version={snap.lastSeq}
-          now={now}
-          withTester={isWithTester(glanceTask.id, openCards)}
-          onClose={hideGlance}
-        />
+        <CoreOf computer={others.of(glanceTask.id)}>
+          <TaskGlance
+            key={`${shownGlance.source}:${shownGlance.taskId}`}
+            task={glanceTask}
+            taskKey={keyOfTask(glanceTask)}
+            projectName={projectsById.get(glanceTask.projectId)?.name ?? "Unknown project"}
+            source={shownGlance.source}
+            anchor={shownGlance.anchor}
+            activity={snap.activity}
+            version={snap}
+            now={now}
+            withTester={isWithTester(glanceTask.id, openCards)}
+            onClose={hideGlance}
+          />
+        </CoreOf>
       )}
       {search}
       {teaching}

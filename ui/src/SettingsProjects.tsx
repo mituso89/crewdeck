@@ -266,18 +266,24 @@ export function AddProjectRow({
   onPathChange,
   onAdd,
   onChoose,
+  computerName,
 }: {
   path: string;
   error: string | null;
   onPathChange: (path: string) => void;
   onAdd: (path: string) => void;
   onChoose: () => void;
+  computerName: string | null;
 }) {
   return (
     <SettingsRow
       key="add-project"
       title={addProjectCopy.title}
-      sentence={addProjectCopy.sentence}
+      sentence={
+        computerName === null
+          ? addProjectCopy.sentence
+          : `The full path of a folder on ${computerName} that is a git repository.`
+      }
       error={error}
       control={
         <>
@@ -293,9 +299,11 @@ export function AddProjectRow({
               }
             }}
           />
-          <button type="button" className="btn secondary" onClick={onChoose}>
-            Choose folder
-          </button>
+          {computerName === null && (
+            <button type="button" className="btn secondary" onClick={onChoose}>
+              Choose folder
+            </button>
+          )}
           <button type="button" className="btn primary" onClick={() => onAdd(path)}>
             Add
           </button>
@@ -324,6 +332,7 @@ export interface ProjectsSectionProps {
   onAddProject: (path: string) => void;
   onChooseFolder: () => void;
   onWorkerLocationChange: (project: Project, location: string) => void;
+  computerName: string | null;
 }
 
 export function ProjectsSection({
@@ -345,6 +354,7 @@ export function ProjectsSection({
   onAddProject,
   onChooseFolder,
   onWorkerLocationChange,
+  computerName,
 }: ProjectsSectionProps) {
   const rowProps = {
     removeState,
@@ -377,6 +387,7 @@ export function ProjectsSection({
         onPathChange={onProjectPathChange}
         onAdd={onAddProject}
         onChoose={onChooseFolder}
+        computerName={computerName}
       />
       <SharedCardsList {...shared} />
     </>
