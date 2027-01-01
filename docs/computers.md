@@ -4,7 +4,7 @@ You can connect crewdeck to your other computers that run crewdeck, for example 
 Each computer keeps its own crewdeck, with its own assistant, projects, sign-ins and keys.
 
 A connected computer shows whether it can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
-You cannot see its tasks or send it work from here yet.
+Its tasks and cards appear in this window too; see [One window for all your computers](one-window.md).
 
 ## What you need
 
@@ -36,7 +36,6 @@ Without a value, the command only shows the setting.
 
 Anyone who can sign in to this computer over SSH as you can then use this crewdeck from another computer.
 They can do what you can do here: send messages, answer cards, merge, and change settings.
-For now, another computer's crewdeck only asks for what its Settings > Computers shows, but the switch already allows the rest.
 So turn it on only when you trust every key that can sign in to your account on this computer.
 
 While it is off, a request from another computer is refused with a sentence that says how to turn it on.
@@ -57,7 +56,8 @@ crewdeck connects, asks the other crewdeck about itself, and then keeps the comp
 If something is wrong, it says what, and nothing is kept.
 
 `Check again` asks once more right away.
-`Remove` closes the connection and takes the computer out of the list; nothing changes on that computer.
+`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer).
+Nothing changes on that computer.
 
 ## How crewdeck connects
 

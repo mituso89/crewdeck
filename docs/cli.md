@@ -589,6 +589,7 @@ All of them require a running [core](#process-model).
 You do not run this command yourself.
 Another computer's crewdeck starts it here through SSH; see [Your other computers](computers.md).
 It reads one JSON request per line from standard input, passes each one to the running [core](#process-model), and prints one JSON answer per line.
+It can work on several requests at once, so answers can come in another order; each one carries the number of its request.
 While [`let-computers-in`](#let-computers-in-onoff) is off, every answer is a refusal.
 When no core is running, the answer says so and the command does not fail.
 It ends when standard input ends.
