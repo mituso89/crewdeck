@@ -139,7 +139,7 @@ Until it has heard from that computer once, it works but nothing leaves it:
 - No push, pull request, merge, shared card, moved task or hook goes out.
   A merge card that you answer comes back with the reason.
 - No comment, state change or new work item goes to a ticket on Azure DevOps.
-  A write that is asked for in this time ends with the reason.
+  A write that is asked for in this time ends with the reason, which the assistant and the history of the task give.
   Afterwards the assistant sends a refused comment again, and what needs your yes, such as a state change or a new work item, comes back as a new card.
   A comment that was saved before crewdeck stopped, but never tried, waits and goes out by itself afterwards.
   Reading a ticket still works, and crewdeck still looks whether an earlier write arrived.
