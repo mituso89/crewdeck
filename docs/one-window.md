@@ -40,11 +40,10 @@ A message to the assistant waits instead, and never arrives twice; see [When tha
 When you have added a computer, Settings shows `Settings of` at the top left.
 Choose the computer there, and the page shows and changes the settings of crewdeck on that computer.
 
-- Type the full path of a folder when you add a project there; crewdeck cannot open a folder window for another computer.
+- To add a project there, see [Add a project](runs-on.md#add-a-project).
 - Commands that you copy from this page, for example to sign in to an agent, must run on that computer.
   Settings > Computers shows [commands that sign in there from this computer](runs-on.md#sign-ins-on-another-computer).
-- A service key that you type is sent over the SSH connection and kept in the key store of that computer.
-  This computer does not keep it.
+- A key that you type is kept on that computer only; see [Keys stay where they belong](runs-on.md#keys-stay-where-they-belong).
 - Keyboard, Computers and updates of the app belong to this window, so they are only in the settings of this computer.
 
 ## Notifications

@@ -207,7 +207,7 @@ The rules for reviewers are in [Review](#review).
 
 ## Adding a project
 
-A project is a folder on this computer that is a git repository.
+A project is a folder that is a git repository, on this computer or on [one of your other computers](runs-on.md).
 
 1. Open Settings.
 2. Open the Projects section.
@@ -384,11 +384,14 @@ The arrow keys move through the list, Enter picks a project and returns to the t
 The picker starts on the project you last sent a message to, also after a restart, and otherwise on the first project.
 It never changes by itself while there is text or an attachment in the pill, unless that project is removed.
 Then crewdeck picks another one, says so above the pill, and keeps your text and attachments.
+When you [change the computer](runs-on.md#change-the-computer-of-a-project) of that project, your text and attachments stay with it.
+While the pill is empty, the picker goes to a project that you just added or moved.
 
 A long name is shortened; rest the pointer on it to read it in full.
 Projects with the same name also show the part of their folder path that differs, such as `api (work)`.
 
 After you send, the line above the pill says which project the message went to.
+For a project on another computer, it can say that the message [waits](runs-on.md#when-that-computer-is-out-of-reach) instead.
 Requests you make on a task, such as `Mark done`, always go to that task's project, whatever the picker says.
 
 ### What happens next

@@ -4,7 +4,8 @@ Each project runs on one computer: this one, or one of [your other computers](co
 Its tasks run there, with the agents, sign-ins and keys of that computer.
 A task never moves to another computer by itself.
 
-You see this only after you have added another computer in Settings > Computers.
+`Runs on` and `Change computer` appear only after you have added another computer in Settings > Computers.
+Without one, every project runs on this computer, and you can still clone a repository.
 
 ## Add a project
 
@@ -23,7 +24,7 @@ Open Settings > Projects and find `Add a project`.
 
 git on the chosen computer does the clone with its own sign-in.
 It asks no question, so sign git in there first when the repository is private.
-crewdeck refuses an address with a password or a token in it.
+crewdeck refuses an address with a password or a token in it, and an https address with a user name, such as `https://me@dev.azure.com/...`: leave out `me@`.
 A clone that takes longer than 30 minutes is stopped, and a clone that fails leaves no folder behind.
 You can close Settings while it runs; the main window then says how it ended.
 
@@ -47,6 +48,7 @@ Press that line to see the messages.
   A large file on a slow connection has more time: crewdeck gives up only when nothing was sent for a minute.
   It then sends the message again with the same number, so the other computer does not take it twice.
 - A message that the other computer refuses stays in the list with the reason, for example when its project was removed there.
+  `Remove` takes it out of the list.
   The messages after it still go on.
 - When you remove a computer from Settings > Computers, the messages that wait for it are deleted.
 
@@ -88,12 +90,14 @@ Each computer has its own sign-ins.
 In Settings > Computers, press `Show sign-ins` under a connected computer.
 crewdeck checks Devin, Claude, Codex, the GitHub program `gh` and the code hosts there.
 
-For each missing sign-in it shows the exact command.
+For each missing sign-in of an agent or `gh` it shows the exact command.
 Most of them run in a terminal on this computer and sign in on the other one through SSH.
 
 On a Mac, Claude is different.
 It keeps its sign-in in the macOS keychain, which an SSH session usually cannot open.
 crewdeck then says that you must run the command on the screen of that Mac itself.
+
+A code host has no sign-in command, because it uses a token; see [Keys stay where they belong](#keys-stay-where-they-belong).
 
 ## Keys stay where they belong
 
