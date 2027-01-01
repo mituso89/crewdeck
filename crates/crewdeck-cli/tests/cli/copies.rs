@@ -1143,6 +1143,14 @@ async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
     assert_eq!(String::from_utf8_lossy(&tasks.stdout).trim(), "[]");
     assert!(two.side.data_dir().join("set-aside/1/crewdeck.db").exists());
     two.until_the_commits_are_there(1);
+    assert_eq!(two.here.suggestions().await.unwrap(), ["box", "far"]);
+    add(&two.here, "box").await;
+    let again = two.here.list().remove(1);
+    assert_eq!(
+        (again.name.as_str(), again.address.as_str()),
+        ("box", "box")
+    );
+    two.here.remove(again.id).await.unwrap();
     two.here.stop().await;
 
     two.here = computers_with_agents(&two.side);

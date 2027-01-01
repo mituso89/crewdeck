@@ -64,7 +64,7 @@ impl SavedComputers {
         id: ComputerId,
         number: i64,
         name: String,
-    ) -> Result<String, CommandError> {
+    ) -> Result<Computer, CommandError> {
         self.0
             .writer()
             .record_take_over(id, number, name)

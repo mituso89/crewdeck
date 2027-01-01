@@ -161,7 +161,8 @@ async fn taking_over_twice_gives_each_computer_its_own_name_and_frees_the_addres
             .await
             .unwrap();
         writer.keep_copy_of(computer.id).await.unwrap();
-        names.push(writer.record_take_over(computer.id, 1, name).await.unwrap());
+        let taken = writer.record_take_over(computer.id, 1, name).await.unwrap();
+        names.push(taken.name);
         writer.drop_copy_of(computer.id).await.unwrap();
     }
     assert_eq!(names, ["mac-mini (taken over)", "mac-mini (taken over 2)"]);

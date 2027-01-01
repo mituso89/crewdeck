@@ -83,7 +83,7 @@ It never has service keys, sign-ins, access tokens, settings, attached files, ta
 `Remove` in Settings > Computers deletes this copy together with the computer.
 A [live copy](live-copy.md) is something else: it is the whole crewdeck of that computer, and it is off until you switch it on.
 As with everything that crewdeck deletes from its database, traces can stay in the database files until their space is used again.
-Nothing changes on the other computer.
+[Add a computer](computers.md#add-a-computer) says what `Remove` means for the other computer.
 
 ## Limits
 

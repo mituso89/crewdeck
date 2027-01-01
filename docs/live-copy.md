@@ -54,7 +54,7 @@ It can hold work content, so keep it only on a computer that you trust.
 
 ### Before something leaves
 
-Before crewdeck there pushes a branch, opens, closes or merges a pull request, shares a card or moves a task, it brings the copy up to date first.
+Before crewdeck there pushes a branch, opens, closes or merges a pull request, shares a card, moves a task, or starts, resumes or steers a crewmate in Devin's cloud, it brings the copy up to date first.
 It waits up to 20 seconds for that, and goes on when this computer cannot be reached.
 A computer that keeps no copy never makes it wait.
 

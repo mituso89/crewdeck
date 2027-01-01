@@ -3,8 +3,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use crewdeck_types::{
-    ComputerId, DeviceId, InboxMessageBody, InboxRecipient, Missed, MissedKind, Project, ProjectId,
-    SavedStart, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState, saved_start,
+    Computer, ComputerId, DeviceId, InboxMessageBody, InboxRecipient, Missed, MissedKind, Project,
+    ProjectId, SavedStart, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState,
+    saved_start,
 };
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -384,9 +385,13 @@ impl Writer {
         computer_id: ComputerId,
         number: i64,
         name: String,
-    ) -> Result<String> {
+    ) -> Result<Computer> {
         self.write(move |tx, _now| {
-            let name = free_name(tx, &name)?;
+            let computer = Computer {
+                id: computer_id,
+                name: free_name(tx, &name)?,
+                address: format!("taken-over:{computer_id}"),
+            };
             tx.execute(
                 "UPDATE kept_copies SET take_over_number = ?2 WHERE computer_id = ?1",
                 params![computer_id.to_string(), number],
@@ -395,13 +400,9 @@ impl Writer {
                 "UPDATE computers
                  SET name = ?2, address = ?3, last_view = NULL, last_view_at_ms = NULL
                  WHERE id = ?1",
-                params![
-                    computer_id.to_string(),
-                    name,
-                    format!("taken-over:{computer_id}")
-                ],
+                params![computer_id.to_string(), computer.name, computer.address],
             )?;
-            Ok(name)
+            Ok(computer)
         })
         .await
     }

@@ -58,7 +58,8 @@ If something is wrong, it says what, and nothing is kept.
 
 `Check again` asks once more right away.
 `Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer) and its [live copy](live-copy.md).
-Nothing changes on that computer.
+The tasks, projects and settings on that computer stay as they are.
+When this computer kept a live copy of it and cannot reach it at that moment, crewdeck there does not hear that the copy is gone; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
 
 ## How crewdeck connects
 

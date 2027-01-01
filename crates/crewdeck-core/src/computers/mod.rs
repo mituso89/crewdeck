@@ -370,14 +370,10 @@ impl Computers {
             self.saved.take_over(id, number, name).await
         };
         let kept = match prepared.await {
-            Ok(name) => {
+            Ok(computer) => {
                 if let Err(error) = place.copy.remove_folder().await {
                     eprintln!("crewdeck: a used copy could not be removed: {error}");
                 }
-                let computer = Computer {
-                    name,
-                    ..place.computer.clone()
-                };
                 self.open_taken(computer, None, copied_at_ms).await
             }
             Err(error) => {

@@ -1564,6 +1564,7 @@ Some projects use a Git filter other than Git LFS, for example to clean notebook
 Once a task has its folder, crewdeck does not run such a filter for it, because a task can change what the filter does.
 
 If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard, move or start the task again, and to take over its cloud work.
+After a [take over](live-copy.md#when-commits-do-not-fit), it does not bring the commits of such a task into the folder you choose.
 It also does not push such a task or open a pull request for it, and does not offer `Merge` if the pull request is already open.
 Landing is also refused while the branch you land into still has such a file.
 crewdeck says "this project uses a Git filter crewdeck will not run; finish this task by hand" and changes nothing.
