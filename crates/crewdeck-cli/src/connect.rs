@@ -11,9 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Stdin, 
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinSet;
 
+use crate::moving::MOVE_ANSWER_WAIT;
 use crate::{CONTROL_ANSWER_WAIT, NoCore, post_to_door, running_core};
 
-const REQUEST_WAIT: Duration = Duration::from_secs(600);
 const LAST_ANSWERS_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
@@ -77,7 +77,7 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> LinkResult {
         Err(NoCore::Failed(message)) => return refused(LinkRefusal::Failed, message),
     };
     let wait = match ask {
-        LinkAsk::Request { .. } => REQUEST_WAIT,
+        LinkAsk::Request { .. } => MOVE_ANSWER_WAIT,
         LinkAsk::About | LinkAsk::Changed { .. } => CONTROL_ANSWER_WAIT,
     };
     post_to_door(&control, DOOR_LINK_PATH, &ask, wait)

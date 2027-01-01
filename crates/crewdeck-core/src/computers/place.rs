@@ -10,10 +10,16 @@ use tokio::sync::{Notify, watch};
 use super::link::Link;
 use super::locked;
 use super::problem::LinkProblem;
-use super::wire::{LinkAsk, LinkResult};
+use super::wire::{LinkAsk, LinkRefusal, LinkResult};
 use crate::requests::Look;
 
 const SAVE_EVERY_MS: i64 = 30_000;
+
+fn not_known(problem: &str) -> String {
+    format!(
+        "{problem} crewdeck does not know whether this was done there. Look at what is there before you try again."
+    )
+}
 
 #[derive(Clone)]
 pub(super) struct Signals {
@@ -225,17 +231,18 @@ impl Place {
                 ))),
             },
             Ok(LinkResult::NotDone { error }) => Err(error),
-            Ok(LinkResult::Refused { reason, message }) => Err(refused(
-                LinkProblem::of_refusal(address, reason, &message).message,
-            )),
+            Ok(LinkResult::Refused { reason, message }) => {
+                let problem = LinkProblem::of_refusal(address, reason, &message);
+                if changes_something && reason == LinkRefusal::Failed {
+                    return Err(refused(not_known(&problem.message)));
+                }
+                Err(refused(problem.message))
+            }
             Ok(LinkResult::About { .. } | LinkResult::Changed { .. }) => {
                 Err(refused(LinkProblem::broken(address).message))
             }
             Err(problem) if changes_something && problem.may_have_arrived() => {
-                Err(refused(format!(
-                    "{} crewdeck does not know whether this was done there. Look at what is there before you try again.",
-                    problem.message
-                )))
+                Err(refused(not_known(&problem.message)))
             }
             Err(problem) => Err(refused(problem.message)),
         }
