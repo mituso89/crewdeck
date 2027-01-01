@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use super::locked;
 use super::problem::LinkProblem;
 use super::ssh::{SshSetup, says_not_found};
-use super::updating::with_way_to_update;
+use super::updating::version_problem;
 use super::wire::{
     LINK_ANSWER_MAX_BYTES, LINK_HELLO_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
     LinkHello, LinkRequest, LinkResult,
@@ -47,9 +47,9 @@ impl Drop for Link {
 impl Link {
     pub async fn open(setup: &SshSetup, address: &str) -> Result<Self, LinkProblem> {
         let (link, hello) = Self::reach(setup, address).await?;
-        match LinkProblem::of_versions(address, &hello) {
+        match hello.outdated() {
             None => Ok(link),
-            Some(problem) => Err(with_way_to_update(&link, &hello, problem).await),
+            Some(outdated) => Err(version_problem(&link, &outdated).await),
         }
     }
 

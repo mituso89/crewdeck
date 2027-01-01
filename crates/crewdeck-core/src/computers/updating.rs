@@ -5,9 +5,7 @@ use crewdeck_types::{UpdateBlock, UpdateStep, UpdateThere, UpdateView, UpdatedCo
 use super::link::Link;
 use super::problem::{LinkProblem, ProblemKind, plain};
 use super::ssh::SshSetup;
-use super::wire::{
-    CliInstall, CliPackage, LINK_VERSION, LinkAsk, LinkHello, LinkRefusal, LinkResult,
-};
+use super::wire::{CliInstall, CliPackage, LinkAsk, LinkRefusal, LinkResult, Outdated};
 
 const ANSWER_WAIT: Duration = Duration::from_secs(45);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -46,16 +44,13 @@ async fn ask(link: &Link, start: bool) -> Result<Updater, NoAnswer> {
     }
 }
 
-pub(super) async fn with_way_to_update(
-    link: &Link,
-    hello: &LinkHello,
-    problem: LinkProblem,
-) -> LinkProblem {
-    if hello.crewdeck_link >= LINK_VERSION {
+pub(super) async fn version_problem(link: &Link, outdated: &Outdated<'_>) -> LinkProblem {
+    let problem = LinkProblem::of_versions(link.address(), outdated);
+    if matches!(outdated, Outdated::ThisComputer { .. }) {
         return problem;
     }
     match ask(link, false).await {
-        Ok((_, cli)) if hello.only_the_cli_is_older() => {
+        Ok((_, cli)) if matches!(outdated, Outdated::OnlyItsCli(_)) => {
             let program = cli.map(|cli| CliInstall {
                 runs_as_service: false,
                 ..cli
@@ -109,12 +104,13 @@ async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, Link
                 .then_some(UpdateThere::Button),
             ..problem
         })?;
-    let Some(problem) = LinkProblem::of_versions(address, &hello) else {
+    let Some(outdated) = hello.outdated() else {
         return Ok(UpdatedComputer::Fits);
     };
-    if hello.crewdeck_link >= LINK_VERSION || hello.only_the_cli_is_older() {
-        return Err(with_way_to_update(&link, &hello, problem).await);
+    if !matches!(outdated, Outdated::OtherComputer(_)) {
+        return Err(version_problem(&link, &outdated).await);
     }
+    let problem = LinkProblem::of_versions(address, &outdated);
     let mut start = true;
     let mut coming = None;
     let mut installing = false;

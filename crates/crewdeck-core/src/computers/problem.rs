@@ -1,14 +1,11 @@
-use std::cmp::Ordering;
-
 use crewdeck_types::{ComputerProblem, UpdateThere};
 
 use super::ssh::terminal_command;
-use super::wire::{LINK_VERSION, LinkHello, LinkRefusal};
+use super::wire::{LinkRefusal, Outdated};
 use crate::door::HOW_TO_LET_COMPUTERS_IN;
 
 const OTHER_SIDE_MAX_CHARS: usize = 300;
 const TOO_OLD_EXIT: i32 = 2;
-const SETTINGS_PLACE: &str = "under Settings > General";
 const LOST_ON_THE_WAY: &str = "UNKNOWN port 65535";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,39 +176,35 @@ impl LinkProblem {
         )
     }
 
-    pub fn of_versions(address: &str, hello: &LinkHello) -> Option<Self> {
-        let program = if hello.only_the_cli_is_older() {
-            "crewdeck-cli"
-        } else {
-            "crewdeck"
-        };
-        let place = match hello.crewdeck_link.cmp(&LINK_VERSION) {
-            Ordering::Equal => {
-                let text = if hello.running? > LINK_VERSION {
-                    format!(
-                        "crewdeck-cli on {address} and crewdeck here are both older than the crewdeck that runs on {address}. Update crewdeck on this computer first, {SETTINGS_PLACE}. Then crewdeck shows here how to update crewdeck-cli on {address}."
-                    )
+    pub fn of_versions(address: &str, outdated: &Outdated) -> Self {
+        let there = format!("on {address}.");
+        let (theirs, program, place) = match *outdated {
+            Outdated::ThisComputer {
+                newer,
+                then_the_cli,
+            } => {
+                let then = if then_the_cli {
+                    format!(" Then crewdeck shows here how to update crewdeck-cli on {address}.")
                 } else {
-                    format!(
-                        "crewdeck-cli on {address} is newer than the crewdeck that runs there and than crewdeck here. Start crewdeck on {address} again, and update crewdeck on this computer, {SETTINGS_PLACE}."
-                    )
+                    String::new()
                 };
-                return Some(Self::new(ProblemKind::Versions, text));
+                let here = format!("on this computer, under Settings > General.{then}");
+                (newer, "crewdeck", here)
             }
-            Ordering::Less => format!("on {address}"),
-            Ordering::Greater => format!("on this computer, {SETTINGS_PLACE}"),
+            Outdated::OtherComputer(running) => (running, "crewdeck", there),
+            Outdated::OnlyItsCli(cli) => (cli, "crewdeck-cli", there),
         };
-        let theirs = match plain(&hello.version) {
+        let theirs = match plain(&theirs.version) {
             version if version.is_empty() => format!("An older {program}"),
             version => format!("{program} {version}"),
         };
         let ours = env!("CARGO_PKG_VERSION");
-        Some(Self::new(
+        Self::new(
             ProblemKind::Versions,
             format!(
-                "{theirs} on {address} and crewdeck {ours} here cannot talk to each other. Update {program} {place}."
+                "{theirs} on {address} and crewdeck {ours} here cannot talk to each other. Update {program} {place}"
             ),
-        ))
+        )
     }
 
     pub fn of_refusal(address: &str, reason: LinkRefusal, message: &str) -> Self {
@@ -261,7 +254,7 @@ fn last_line(errors: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{LinkProblem, ProblemKind};
-    use crate::computers::wire::{LINK_VERSION, LinkHello, LinkRefusal};
+    use crate::computers::wire::LinkRefusal;
 
     fn kind(exit: i32, errors: &str) -> ProblemKind {
         LinkProblem::of_ended_ssh("box", Some(exit), errors).kind
@@ -337,29 +330,6 @@ mod tests {
             assert_eq!(problem.trying_again_helps(), tries, "{errors}");
             assert_eq!(problem.shown("box").command.as_deref(), command, "{errors}");
         }
-    }
-
-    #[test]
-    fn the_side_with_the_older_link_is_the_one_to_update() {
-        let problem = |crewdeck_link| {
-            let version = "9.9.9".to_owned();
-            LinkProblem::of_versions(
-                "box",
-                &LinkHello {
-                    crewdeck_link,
-                    version,
-                    running: None,
-                },
-            )
-        };
-        assert_eq!(problem(LINK_VERSION), None);
-        let older = problem(LINK_VERSION - 1).unwrap().message;
-        assert!(older.ends_with("Update crewdeck on box."), "{older}");
-        let newer = problem(LINK_VERSION + 1).unwrap().message;
-        assert!(
-            newer.ends_with("Update crewdeck on this computer, under Settings > General."),
-            "{newer}"
-        );
     }
 
     #[test]

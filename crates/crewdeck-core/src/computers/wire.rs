@@ -10,33 +10,17 @@ pub const LINK_ANSWER_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LinkHello {
+pub struct LinkVersion {
     pub crewdeck_link: u32,
     pub version: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub running: Option<u32>,
 }
 
-impl LinkHello {
+impl LinkVersion {
     #[must_use]
     pub fn of_this_crewdeck() -> Self {
         Self {
             crewdeck_link: LINK_VERSION,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            running: None,
-        }
-    }
-
-    #[must_use]
-    pub fn of_the_older(running: Option<Self>) -> Self {
-        let own = Self::of_this_crewdeck();
-        let Some(running) = running.filter(|running| !running.fits_this_crewdeck()) else {
-            return own;
-        };
-        let link = running.crewdeck_link;
-        Self {
-            running: Some(link),
-            ..if link < LINK_VERSION { running } else { own }
         }
     }
 
@@ -44,9 +28,44 @@ impl LinkHello {
     pub fn fits_this_crewdeck(&self) -> bool {
         self.crewdeck_link == LINK_VERSION
     }
+}
 
-    pub(super) fn only_the_cli_is_older(&self) -> bool {
-        self.crewdeck_link < LINK_VERSION && self.running == Some(LINK_VERSION)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkHello {
+    #[serde(flatten)]
+    pub cli: LinkVersion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<LinkVersion>,
+}
+
+pub(super) enum Outdated<'a> {
+    ThisComputer {
+        newer: &'a LinkVersion,
+        then_the_cli: bool,
+    },
+    OtherComputer(&'a LinkVersion),
+    OnlyItsCli(&'a LinkVersion),
+}
+
+impl LinkHello {
+    pub(super) fn outdated(&self) -> Option<Outdated<'_>> {
+        let cli = &self.cli;
+        let running = self.running.as_ref().unwrap_or(cli);
+        let newer = [running, cli]
+            .into_iter()
+            .find(|there| there.crewdeck_link > LINK_VERSION);
+        if let Some(newer) = newer {
+            Some(Outdated::ThisComputer {
+                newer,
+                then_the_cli: cli.crewdeck_link < running.crewdeck_link,
+            })
+        } else if running.crewdeck_link < LINK_VERSION {
+            Some(Outdated::OtherComputer(running))
+        } else if cli.crewdeck_link < LINK_VERSION {
+            Some(Outdated::OnlyItsCli(cli))
+        } else {
+            None
+        }
     }
 }
 
@@ -136,10 +155,7 @@ pub enum LinkRefusal {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{
-        CliInstall, CliPackage, LINK_VERSION, LinkAnswer, LinkAsk, LinkHello, LinkRequest,
-        LinkResult,
-    };
+    use super::{CliInstall, CliPackage, LinkAnswer, LinkAsk, LinkHello, LinkRequest, LinkResult};
 
     #[test]
     fn the_question_about_an_update_keeps_its_form_in_every_version() {
@@ -153,9 +169,17 @@ mod tests {
                 request
             );
         }
-        let hello = json!({ "crewdeckLink": 3, "version": "0.7.0" });
-        let read: LinkHello = serde_json::from_value(hello.clone()).unwrap();
-        assert_eq!(serde_json::to_value(read).unwrap(), hello);
+        for hello in [
+            json!({ "crewdeckLink": 3, "version": "0.7.0" }),
+            json!({
+                "crewdeckLink": 3,
+                "version": "0.7.0",
+                "running": { "crewdeckLink": 4, "version": "0.8.0" },
+            }),
+        ] {
+            let read: LinkHello = serde_json::from_value(hello.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), hello);
+        }
     }
 
     #[test]
@@ -210,29 +234,5 @@ mod tests {
             serde_json::from_value::<CliInstall>(later).unwrap().package,
             CliPackage::Other
         );
-    }
-
-    #[test]
-    fn the_older_one_of_the_program_and_the_running_crewdeck_counts() {
-        let hello = |crewdeck_link| LinkHello {
-            crewdeck_link,
-            version: "0.1.0".to_owned(),
-            running: None,
-        };
-        let own = LinkHello::of_this_crewdeck();
-        assert_eq!(LinkHello::of_the_older(None), own);
-        assert_eq!(LinkHello::of_the_older(Some(hello(LINK_VERSION))), own);
-        for (running, older) in [
-            (LINK_VERSION + 1, own),
-            (LINK_VERSION - 1, hello(LINK_VERSION - 1)),
-        ] {
-            assert_eq!(
-                LinkHello::of_the_older(Some(hello(running))),
-                LinkHello {
-                    running: Some(running),
-                    ..older
-                }
-            );
-        }
     }
 }

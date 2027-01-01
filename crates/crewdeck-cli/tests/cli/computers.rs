@@ -132,7 +132,7 @@ impl FarSide {
     fn says_an_older_connection_version(&self) {
         let cli = self.path("bin/crewdeck-cli");
         let text = format!(
-            "#!/bin/sh\n'{}' \"$@\" | sed -u '1s/\"crewdeckLink\":[0-9]*/\"crewdeckLink\":1/'\n",
+            "#!/bin/sh\n'{}' \"$@\" | sed -u '1s/\"crewdeckLink\":[0-9]*/\"crewdeckLink\":1/g'\n",
             env!("CARGO_BIN_EXE_crewdeck-cli")
         );
         fs::write(cli, text).unwrap();
@@ -618,7 +618,7 @@ async fn a_running_crewdeck_newer_than_its_cli_gets_no_question_but_the_one_abou
             .contains("how to update crewdeck-cli on box"),
         "{problem:?}"
     );
-    assert!(!problem.message.contains("9.9.9"), "{problem:?}");
+    assert_eq!(problem.update, None);
     computers.stop().await;
 }
 

@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_core::{
-    CONTROL_FILE, Control, DOOR_LINK_PATH, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES,
-    LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult,
+    DOOR_LINK_PATH, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello,
+    LinkRefusal, LinkRequest, LinkResult, LinkVersion,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Stdin, Stdout};
@@ -19,7 +19,7 @@ const LAST_ANSWERS_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
     let output = Arc::new(Mutex::new(tokio::io::stdout()));
-    send(&output, line_of(&hello(data_dir))?).await?;
+    send(&output, line_of(&hello(data_dir).await)?).await?;
     let (lines, mut requests) = mpsc::channel(1);
     tokio::spawn(read_lines(BufReader::new(tokio::io::stdin()), lines));
     let mut answering = JoinSet::new();
@@ -47,12 +47,12 @@ pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn hello(data_dir: &Path) -> LinkHello {
-    let running = std::fs::read(data_dir.join(CONTROL_FILE))
-        .ok()
-        .and_then(|text| serde_json::from_slice::<Control>(&text).ok())
-        .map(|control| control.running);
-    LinkHello::of_the_older(running)
+async fn hello(data_dir: &Path) -> LinkHello {
+    let running = running_core(data_dir).await.ok();
+    LinkHello {
+        cli: LinkVersion::of_this_crewdeck(),
+        running: running.map(|control| control.running),
+    }
 }
 
 async fn read_lines(mut requests: BufReader<Stdin>, lines: mpsc::Sender<Result<Vec<u8>, String>>) {

@@ -35,7 +35,7 @@ use ssh::computer_address;
 use updating::{UPDATE_WAIT, update_there};
 pub use wire::{
     CliInstall, CliPackage, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
-    LinkHello, LinkRefusal, LinkRequest, LinkResult,
+    LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion,
 };
 
 pub struct Computers {

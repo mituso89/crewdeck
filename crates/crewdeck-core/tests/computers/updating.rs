@@ -300,7 +300,8 @@ async fn an_update_that_fails_there_says_why_and_can_be_pressed_again() {
 
 #[tokio::test]
 async fn a_cli_older_than_the_app_that_runs_there_is_named_with_its_command() {
-    let only_the_cli = r#"{"crewdeckLink":2,"version":"0.6.9","running":3}"#;
+    let only_the_cli =
+        r#"{"crewdeckLink":2,"version":"0.6.9","running":{"crewdeckLink":3,"version":"0.7.0"}}"#;
     let side = side_that_answers(only_the_cli, &[app(r#"{"kind":"idle"}"#)]);
     let problem = side.problem().await;
     assert!(
@@ -321,23 +322,66 @@ async fn a_cli_older_than_the_app_that_runs_there_is_named_with_its_command() {
     assert!(!start_again);
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ToUpdate {
+    Nothing,
+    ThisComputer,
+    OtherComputer,
+    ItsCli,
+}
+
 #[tokio::test]
-async fn two_versions_there_that_this_computer_cannot_bring_together_get_words_only() {
-    for (running, says) in [
-        (4, "Update crewdeck on this computer first"),
-        (3, "Start crewdeck on mac-mini again"),
+async fn the_three_versions_decide_together_which_side_to_update() {
+    use ToUpdate::{ItsCli, Nothing, OtherComputer, ThisComputer};
+
+    for (cli, running, to_update) in [
+        (2, None, OtherComputer),
+        (2, Some(2), OtherComputer),
+        (2, Some(3), ItsCli),
+        (2, Some(4), ThisComputer),
+        (3, None, Nothing),
+        (3, Some(2), OtherComputer),
+        (3, Some(3), Nothing),
+        (3, Some(4), ThisComputer),
+        (4, None, ThisComputer),
+        (4, Some(2), ThisComputer),
+        (4, Some(3), ThisComputer),
+        (4, Some(4), ThisComputer),
+        (4, Some(5), ThisComputer),
+        (5, Some(4), ThisComputer),
+        (1, Some(2), OtherComputer),
+        (2, Some(1), OtherComputer),
     ] {
-        let hello = format!(r#"{{"crewdeckLink":3,"version":"0.7.0","running":{running}}}"#);
-        let side = side_that_answers(&hello, &[]);
+        let case = format!("cli {cli}, running {running:?}, {to_update:?}");
+        let running = running.map_or_else(String::new, |link| {
+            format!(r#","running":{{"crewdeckLink":{link},"version":"0.{link}.1"}}"#)
+        });
+        let hello = format!(r#"{{"crewdeckLink":{cli},"version":"0.{cli}.0"{running}}}"#);
+        let side = side_that_answers(&hello, &[app(r#"{"kind":"idle"}"#)]);
+        if matches!(to_update, Nothing) {
+            assert_eq!(side.update().await, UpdatedComputer::Fits, "{case}");
+            assert_eq!(side.asked(), "", "{case}");
+            continue;
+        }
         let problem = side.problem().await;
-        assert!(
-            problem.message.contains("crewdeck-cli on mac-mini") && problem.message.contains(says),
-            "{problem:?}"
-        );
-        assert!(problem.versions_differ);
-        assert_eq!(problem.update, None);
-        assert_eq!(side.not_updated().await, (problem.message, None));
-        assert_eq!(side.asked(), "");
+        assert!(problem.versions_differ, "{case}");
+        let says = match to_update {
+            Nothing | ThisComputer => "Update crewdeck on this computer, under Settings > General.",
+            OtherComputer => "Update crewdeck on mac-mini.",
+            ItsCli => "Update crewdeck-cli on mac-mini.",
+        };
+        assert!(problem.message.contains(says), "{case}: {problem:?}");
+        match to_update {
+            Nothing | ThisComputer => {
+                assert_eq!(problem.update, None, "{case}");
+                assert_eq!(side.not_updated().await, (problem.message, None), "{case}");
+                assert_eq!(side.asked(), "", "{case}");
+            }
+            OtherComputer => assert_eq!(problem.update, Some(UpdateThere::Button), "{case}"),
+            ItsCli => {
+                command(problem.update);
+            }
+        }
     }
 }
 
