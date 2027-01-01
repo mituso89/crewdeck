@@ -36,6 +36,12 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error(
+        "this folder does not have the commits that the work of this task starts from; get the newest commits there first, for example with `git fetch`, or choose the folder that has them"
+    )]
+    CopiedWorkDoesNotFit,
+    #[error("the folder {} already exists and is not empty", .0.display())]
+    CloneFolderInUse(PathBuf),
     #[error("base branch `{0}` was not found")]
     BaseNotFound(String),
     #[error("a worktree, branch, or marker for task {0} already exists")]

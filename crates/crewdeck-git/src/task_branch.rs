@@ -6,7 +6,7 @@ use crate::process::argv;
 use crate::{Error, Git, Result, ensure_worktree_path_is_not_symlink, stdout_line};
 
 const SHARED_PREFIX: &str = "crewdeck/task/";
-const LOCAL_PREFIX: &str = "crewdeck/work/";
+pub(crate) const LOCAL_PREFIX: &str = "crewdeck/work/";
 const LOCAL_NAME: &str = "/task";
 const CARRY_MESSAGE: &str = "crewdeck: the task branch moved to its own folder";
 pub const HELD_REF_FOLDER: &str = "keep";

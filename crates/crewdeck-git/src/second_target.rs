@@ -6,7 +6,7 @@ use crate::task_branch::branch_ref;
 use crate::{Error, Git, REMOTE_HEADS_PREFIX, Result, stdout_line};
 
 const SHARED_PREFIX: &str = "crewdeck/second/";
-const PREPARED_PREFIX: &str = "refs/crewdeck/second/";
+pub(crate) const PREPARED_PREFIX: &str = "refs/crewdeck/second/";
 const SOLVED_NAME: &str = "second-";
 const NOTHING_DELIVERED: &str = "new";
 const DELIVER_AGAIN: &str = "again-";
