@@ -569,7 +569,7 @@ fn sent_ref(task_id: TaskId, commit: &str) -> String {
     format!("{PREPARED_PREFIX}{task_id}/sent/{commit}")
 }
 
-fn solved_folder(task_id: TaskId) -> String {
+pub(crate) fn solved_folder(task_id: TaskId) -> String {
     let own_branch = Git::local_branch_name(task_id);
     let folder = own_branch
         .rsplit_once('/')

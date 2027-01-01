@@ -5,7 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crewdeck_git::{CopiedCommits, DiscardUncommitted, Error, Git, clone_repository};
+use crewdeck_git::{
+    CopiedCommits, DiscardUncommitted, Error, Git, SecondCommitMade, SecondFix, SecondTarget,
+    SecondWork, TaskWorktree, clone_repository,
+};
 use crewdeck_types::{SavedStart, TaskId};
 use tempfile::TempDir;
 
@@ -582,6 +585,104 @@ async fn restored_work_can_be_taken_back_and_brought_into_another_folder() {
     let again = restore().await.unwrap();
     other.undo_restore(&again).await.unwrap();
     assert!(again.worktree.unwrap().path.join("work.txt").exists());
+}
+
+fn for_dev(task_id: TaskId, head: &str) -> SecondTarget<'_> {
+    SecondTarget {
+        task_id,
+        first: "main",
+        second: "dev",
+        head,
+        delivered: None,
+        on_own_branch: false,
+        refused: None,
+        message: "For dev",
+    }
+}
+
+fn solve(worktree: &TaskWorktree, fix: &SecondFix) -> String {
+    let dir = &worktree.path;
+    git(
+        dir,
+        &["switch", "-q", "--no-track", "-c", &fix.branch, &fix.target],
+    );
+    let picked = Command::new("git")
+        .current_dir(dir)
+        .args(["cherry-pick", &fix.own_change])
+        .output()
+        .unwrap();
+    assert!(!picked.status.success());
+    let solved = commit(dir, "shared.txt", "of both\n");
+    git(dir, &["switch", "-q", &fix.task_branch]);
+    solved
+}
+
+async fn with_a_solved_conflict(both: &TwoComputers) -> (TaskId, String, SecondFix, String) {
+    let there = both.there.repo();
+    git(there, &["switch", "-q", "--detach", "origin/dev"]);
+    commit(there, "shared.txt", "of dev\n");
+    git(there, &["push", "-q", "origin", "HEAD:refs/heads/dev"]);
+    git(there, &["switch", "-q", "main"]);
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
+    let head = commit(&worktree.path, "shared.txt", "of the task\n");
+    let found = both.there.second_work(&for_dev(task_id, &head)).await;
+    let SecondWork::Conflict(fix) = found.unwrap() else {
+        unreachable!("both changed the same line");
+    };
+    let solved = solve(&worktree, &fix);
+    both.there
+        .bundle_work(task_id, None, &both.bundle())
+        .await
+        .unwrap();
+    both.here.fetch_for_copied_work().await;
+    (task_id, head, fix, solved)
+}
+
+#[tokio::test]
+async fn a_conflict_that_was_solved_for_the_second_target_is_still_solved_after_the_restore() {
+    let both = TwoComputers::new().await;
+    let (task_id, head, _, solved) = with_a_solved_conflict(&both).await;
+    both.here
+        .restore_work(task_id, "main", &head, Some(&both.bundle()))
+        .await
+        .unwrap();
+    let found = both.here.second_work(&for_dev(task_id, &head)).await;
+    let SecondWork::Ready(ready) = found.unwrap() else {
+        unreachable!("the conflict was solved on the other computer");
+    };
+    assert_eq!(
+        (ready.head, ready.made),
+        (solved, SecondCommitMade::ByCrewmate)
+    );
+}
+
+#[tokio::test]
+async fn taking_back_a_restore_leaves_the_solved_branches_of_the_folder_as_they_were() {
+    let both = TwoComputers::new().await;
+    let (task_id, head, fix, solved) = with_a_solved_conflict(&both).await;
+    let here = both.here.repo();
+    for has_its_own in [false, true] {
+        if has_its_own {
+            git(here, &["branch", &fix.branch]);
+        }
+        let before = refs_and_settings(here);
+        let restored = both
+            .here
+            .restore_work(task_id, "main", &head, Some(&both.bundle()))
+            .await
+            .unwrap();
+        assert_eq!(git(here, &["rev-parse", &fix.branch]), solved);
+        both.here.undo_restore(&restored).await.unwrap();
+        assert_eq!(refs_and_settings(here), before);
+
+        let failed = both
+            .here
+            .restore_work(task_id, "gone", &head, Some(&both.bundle()))
+            .await;
+        assert!(matches!(failed, Err(Error::BaseNotFound(_))));
+        assert_eq!(refs_and_settings(here), before);
+    }
 }
 
 #[tokio::test]

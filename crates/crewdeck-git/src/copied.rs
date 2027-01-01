@@ -5,7 +5,7 @@ use crewdeck_types::{SavedStart, TaskId};
 use sha2::{Digest, Sha256};
 
 use crate::process::{self, Place, argv};
-use crate::second_target::PREPARED_PREFIX;
+use crate::second_target::{PREPARED_PREFIX, solved_folder};
 use crate::task_branch::{LOCAL_PREFIX, SHARED_PREFIX, branch_ref};
 use crate::{
     Error, Git, KEPT_PREFIX, REMOTE_HEADS_PREFIX, Result, TaskArtifacts, TaskWorktree,
@@ -354,12 +354,14 @@ impl Git {
         base: &str,
     ) -> Result<BTreeMap<String, String>> {
         let prepared = format!("{PREPARED_PREFIX}{task_id}/");
+        let solved = branch_ref(&solved_folder(task_id));
         let mut exact = vec![branch_ref(base)];
         exact.extend(saved_from.map(Self::kept_ref));
         let mut list = argv![
             "for-each-ref",
             "--format=%(refname) %(objectname)",
             prepared.clone(),
+            branch_ref(&format!("{LOCAL_PREFIX}{task_id}/")),
         ];
         list.extend(exact.iter().map(Into::into));
         let listed = self.run(&self.repo, list).await?;
@@ -367,7 +369,9 @@ impl Git {
             .lines()
             .filter_map(|line| line.split_once(' '))
             .filter(|(name, _)| {
-                name.starts_with(&prepared) || exact.iter().any(|exact| exact == name)
+                name.starts_with(&prepared)
+                    || name.starts_with(&solved)
+                    || exact.iter().any(|exact| exact == name)
             })
             .map(|(name, commit)| (name.to_owned(), commit.to_owned()))
             .collect())
@@ -435,6 +439,7 @@ impl Git {
     }
 
     async fn take_bundle(&self, task_id: TaskId, bundle: &Path) -> Result<()> {
+        let solved = branch_ref(&solved_folder(task_id));
         self.run(
             &self.repo,
             argv![
@@ -452,6 +457,7 @@ impl Git {
                     branch_ref(&format!("{LOCAL_PREFIX}{task_id}/*"))
                 ),
                 format!("+{PREPARED_PREFIX}{task_id}/*:{PREPARED_PREFIX}{task_id}/*"),
+                format!("+{solved}*:{solved}*"),
                 format!("+{KEPT_PREFIX}*:{COPIED_PREFIX}{task_id}/kept/*"),
             ],
         )
