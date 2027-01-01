@@ -85,7 +85,10 @@ A file or a registry key that does not exist is not a problem: then nothing was 
 
 ## What a person sees
 
-- Settings > Computers shows `Remote access is off` with the reason, in place of the switch and the form that add a connection.
+- Settings > Computers shows `Remote access is off` with the reason, in place of the form that adds a computer.
+  `Let my other computers in` stays below it, but it can only be turned off.
+  When it is off, the switch does not work, and the row says why.
+  The search in Settings shows the same.
   Computers that were added before stay in the list, not connected, and `Remove` still works.
 - A computer that was connected shows the reason too, on both sides.
 - `Move` and `Moved tasks` show the reason and send nothing.

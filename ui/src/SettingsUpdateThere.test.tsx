@@ -47,7 +47,7 @@ function row(problem: ComputerProblem): ComputerView {
 }
 
 function Section() {
-  return <ComputersSection view={{ letComputersIn: false }} onSwitch={() => undefined} actions={useComputers()} />;
+  return <ComputersSection view={{ letComputersIn: false }} offReason={null} onSwitch={() => undefined} actions={useComputers()} />;
 }
 
 const text = () => container.textContent ?? "";
@@ -68,8 +68,6 @@ async function change(computers: ComputerView[]) {
 beforeEach(() => {
   invokeMock.mockImplementation(async (name: string) => {
     switch (name) {
-      case "remote_access_problem":
-        return null;
       case "computer_suggestions":
         return ["mac-mini"];
       case "add_computer":

@@ -9,7 +9,7 @@ import {
   computerSentence,
   computersIntro,
   letComputersInCopy,
-  letComputersInNote,
+  letComputersInNoteFor,
   matchingNames,
   missingText,
   publicHostText,
@@ -20,14 +20,14 @@ import { RemoteAccessOff } from "./SettingsRemoteAccess";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
-import { useRemoteAccess } from "./useRemoteAccess";
 
 interface LetComputersInProps {
   view: Pick<SettingsView, "letComputersIn">;
+  offReason: string | null;
   onSwitch: (name: AppSwitch, on: boolean) => void;
 }
 
-export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
+export function LetComputersInRow({ view, offReason, onSwitch }: LetComputersInProps) {
   return (
     <SettingsRow
       title={letComputersInCopy.title}
@@ -36,11 +36,12 @@ export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
         <SwitchControl
           label={letComputersInCopy.title}
           on={view.letComputersIn}
+          disabled={offReason !== null && !view.letComputersIn}
           onChange={(on) => onSwitch("letComputersIn", on)}
         />
       }
     >
-      <div className="settings-status detail">{letComputersInNote}</div>
+      <div className="settings-status detail">{letComputersInNoteFor(view.letComputersIn, offReason)}</div>
     </SettingsRow>
   );
 }
@@ -194,17 +195,17 @@ export function AddComputerRow({ actions }: { actions: ComputerActions }) {
 
 export function ComputersSection({ actions, ...letIn }: LetComputersInProps & { actions: ComputerActions }) {
   const { list, error } = actions;
-  const problem = useRemoteAccess();
   return (
     <>
-      {problem ? <RemoteAccessOff problem={problem} /> : <LetComputersInRow {...letIn} />}
+      {letIn.offReason !== null && <RemoteAccessOff reason={letIn.offReason} />}
+      <LetComputersInRow {...letIn} />
       <p className="settings-intro">{computersIntro}</p>
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No other computers added yet</div>}
       {list?.map((computer) => (
         <ComputerRow key={computer.id} computer={computer} actions={actions} />
       ))}
-      {!problem && <AddComputerRow actions={actions} />}
+      {letIn.offReason === null && <AddComputerRow actions={actions} />}
     </>
   );
 }

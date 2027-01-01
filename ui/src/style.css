@@ -1527,6 +1527,11 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   color: var(--muted);
   font: 400 13px "IBM Plex Sans", sans-serif;
 }
+.settings-switch:disabled {
+  color: var(--faint);
+  cursor: not-allowed;
+  opacity: .68;
+}
 .settings-switch-track {
   position: relative;
   width: 34px;

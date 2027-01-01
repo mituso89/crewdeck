@@ -47,8 +47,6 @@ function computer(id: string, address: string, connection: ComputerConnection): 
 
 async function backend(command: string, args: { input: { address: string }; computerId: string }) {
   switch (command) {
-    case "remote_access_problem":
-      return null;
     case "computer_suggestions":
       return ["mac-mini", "dell"].filter((name) => list.every(({ address }) => address !== name));
     case "add_computer":
@@ -69,7 +67,7 @@ async function backend(command: string, args: { input: { address: string }; comp
 }
 
 function Section() {
-  return <ComputersSection view={{ letComputersIn: false }} onSwitch={() => undefined} actions={useComputers()} />;
+  return <ComputersSection view={{ letComputersIn: false }} offReason={null} onSwitch={() => undefined} actions={useComputers()} />;
 }
 
 function field(): HTMLInputElement {
