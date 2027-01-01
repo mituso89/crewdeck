@@ -10,10 +10,7 @@ use super::pages::PageRun;
     rename_all_fields = "camelCase"
 )]
 pub enum CopyAsk {
-    Hello {
-        name: String,
-        keeps: bool,
-    },
+    NoCopy,
     Start {
         name: String,
         have: Option<String>,

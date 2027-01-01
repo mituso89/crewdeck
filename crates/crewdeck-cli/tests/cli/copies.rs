@@ -224,6 +224,25 @@ impl TwoComputers {
         }
     }
 
+    async fn names_the_unchecked_folder(&mut self) {
+        self.when_out_of_reach().await;
+        self.here.take_over(self.id).await.unwrap();
+        self.start_there_again();
+        let missed = self.when_told().await.unwrap().missed;
+        let unchecked = "could not be checked, look at it before removing that computer's folder";
+        let named = missed.iter().any(|missed| {
+            missed.task_key.as_deref() == Some("HA-1") && missed.text.contains(unchecked)
+        });
+        assert!(named, "{missed:?}");
+        let listed = run_cli(&self.side.data_dir(), &["copies", "list"]);
+        let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+        let named = listed
+            .lines()
+            .any(|line| line.contains("HA-1") && line.contains(unchecked));
+        assert!(named, "{listed}");
+        self.here.stop().await;
+    }
+
     fn copy_folder(&self) -> PathBuf {
         self.side.path("here/copies").join(self.id.to_string())
     }
@@ -917,6 +936,89 @@ async fn the_old_computer_names_a_task_whose_commits_hold_a_secret_file() {
         missed.task_key.as_deref() == Some("HA-1") && missed.text.starts_with("Newer commits")
     });
     assert!(newer, "{missed:?}");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_stopped_in_the_middle_of_a_rebase_is_named_after_the_take_over() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    let harbor = two.side.path("harbor");
+    let worktrees = two.side.data_dir().join("worktrees");
+    let worktree = worktrees.join(two.task_with_base("main"));
+    fs::write(harbor.join("hello.txt"), "of main\n").unwrap();
+    run_git(&harbor, &["add", "hello.txt"]);
+    commit_all(&harbor, &["-m", "On main"]);
+    run_git(&worktree, &["checkout", "-q", "--", "hello.txt"]);
+    let rebase = Command::new("git")
+        .current_dir(&worktree)
+        .args(["-c", "user.name=crewdeck-test"])
+        .args(["-c", "user.email=test@example.invalid", "rebase", "main"])
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success());
+    let conflict = fs::read_to_string(worktree.join("hello.txt")).unwrap();
+    assert!(conflict.contains("<<<<<<<"), "{conflict}");
+
+    two.names_the_unchecked_folder().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_of_a_task_whose_base_branch_is_gone_are_named_after_the_take_over() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    let harbor = two.side.path("harbor");
+    run_git(&harbor, &["checkout", "-q", "--detach"]);
+    run_git(&harbor, &["branch", "-q", "-D", "main"]);
+
+    two.names_the_unchecked_folder().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_on_top_of_a_finished_one_is_refused_unless_the_folder_has_its_base() {
+    let mut two = TwoComputers::with_a_copy_of(2, start_two_crewmates).await;
+    let (upper, lower) = (two.task_with_base("main"), two.task_with_base("dev"));
+    let (store, git, _) = two.while_it_is_off().await;
+    two.put_on_top(&upper, &lower);
+    let finished: TaskId = lower.parse().unwrap();
+    let worktree = git.open_worktree(finished).await.unwrap();
+    let head = git.inspect(&worktree).await.unwrap().head;
+    git.discard_task(finished, &head, DiscardUncommitted::Yes)
+        .await
+        .unwrap();
+    store
+        .writer()
+        .transition_task(finished, TaskState::Cancelled, None)
+        .await
+        .unwrap();
+    store.close().await;
+    two.start_there_again();
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    run_git(
+        two.side.dir.path(),
+        &["clone", "-q", "origin.git", "folder"],
+    );
+    let folder = two.side.path("folder");
+    let refused = two.choose(&folder, false).await;
+    assert_eq!(refused.folder, None);
+    assert_eq!(
+        refused.problems,
+        [
+            "HA-1: it was based on another task that is already finished, so its commits cannot be brought back here; to start it again, create a new task with the same brief from the main branch and cancel this one"
+        ]
+    );
+
+    let base = format!("crewdeck/task/{lower}");
+    run_git(&folder, &["branch", &base, "origin/dev"]);
+    let accepted = two.choose(&folder, false).await;
+    assert_eq!(accepted.problems, Vec::<String>::new());
+    assert!(accepted.folder.is_some());
+    assert_eq!(two.taken_hello_of(&upper), "on top\n");
     two.here.stop().await;
 }
 

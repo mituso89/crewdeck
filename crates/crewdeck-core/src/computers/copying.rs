@@ -148,11 +148,7 @@ impl Place {
 
     pub(super) async fn say_no_copy(&self, device_id: DeviceId) {
         if let Some(link) = self.live_link() {
-            let hello = CopyAsk::Hello {
-                name: name_of_this_computer(),
-                keeps: false,
-            };
-            let _ = ask_copy(&link, device_id, hello).await;
+            let _ = ask_copy(&link, device_id, CopyAsk::NoCopy).await;
         }
     }
 
@@ -208,11 +204,7 @@ impl Place {
                     }
                 }
             } else {
-                let hello = CopyAsk::Hello {
-                    name: name_of_this_computer(),
-                    keeps: false,
-                };
-                let told = ask_copy(link, device_id, hello).await;
+                let told = ask_copy(link, device_id, CopyAsk::NoCopy).await;
                 if told.is_ok() {
                     self.copy.due.notified().await;
                     while !self.copy.keeps() && take_overs.not_told().is_empty() {

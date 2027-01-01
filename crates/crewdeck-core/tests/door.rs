@@ -180,10 +180,7 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
             LinkAsk::Update { start: false },
             LinkAsk::Copy {
                 from: DeviceId::new(),
-                ask: Box::new(CopyAsk::Hello {
-                    name: "laptop".to_owned(),
-                    keeps: false,
-                }),
+                ask: Box::new(CopyAsk::NoCopy),
             },
         ] {
             let answer: LinkResult = post(&control, "/link", &control.token, &ask)

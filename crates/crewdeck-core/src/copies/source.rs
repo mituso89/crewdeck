@@ -302,7 +302,7 @@ impl CopySource {
                 return Ok(CopyAnswer::OtherComputer);
             }
             return self
-                .hear_take_over(from, shown_name(&name), number, copied_at_ms, works)
+                .hear_take_over(shown_name(&name), number, copied_at_ms, works)
                 .await;
         }
         if *self.stopped.borrow() {
@@ -312,16 +312,8 @@ impl CopySource {
         }
         let writer = self.store.writer();
         match ask {
-            CopyAsk::Hello { name, keeps } => {
-                if keeps {
-                    self.note_heard(from).await?;
-                    writer
-                        .welcome_copy_holder(from, shown_name(&name))
-                        .await
-                        .map_err(|error| command_error(&error))?;
-                } else {
-                    self.forget_holder(from).await?;
-                }
+            CopyAsk::NoCopy => {
+                self.forget_holder(from).await?;
                 Ok(CopyAnswer::Noted)
             }
             CopyAsk::Start { name, have } => {
@@ -600,7 +592,6 @@ impl CopySource {
 
     async fn hear_take_over(
         &self,
-        from: DeviceId,
         by: String,
         number: i64,
         copied_at_ms: Option<i64>,
@@ -617,7 +608,7 @@ impl CopySource {
         missed.drain(..more);
         let report = TakenOver {
             number,
-            by: by.clone(),
+            by,
             heard_at_ms: self.store.clock().now_ms(),
             copied_at_ms,
             stopped: true,
@@ -627,11 +618,7 @@ impl CopySource {
         };
         write_json(&report_file(&self.data_dir), &report).map_err(refused)?;
         self.stopped.send_replace(true);
-        self.store
-            .writer()
-            .hear_take_over(from, by, number)
-            .await
-            .map_err(|error| command_error(&error))?;
+        self.store.writer().tell_changed();
         Ok(CopyAnswer::Stopped {
             there: Some(report),
         })
@@ -661,26 +648,35 @@ impl CopySource {
                         .iter()
                         .any(|there| there.task_id == task.id && there.mark == now.mark)
                 });
-                let edited = match git.open_worktree(task.id).await {
-                    Ok(worktree) => git
-                        .inspect(&worktree)
-                        .await
-                        .is_ok_and(|seen| !seen.dirty_files.is_empty()),
-                    Err(_) => false,
+                let seen = async {
+                    let worktree = git.open_worktree(task.id).await?;
+                    git.inspect(&worktree).await
+                };
+                let (edited, checked) = match seen.await {
+                    Ok(seen) => (!seen.dirty_files.is_empty(), true),
+                    Err(crewdeck_git::Error::NotFound(_)) => (false, true),
+                    Err(_) => (false, false),
                 };
                 let what = match (arrived, edited) {
-                    _ if now.is_none() => "Commits that could not be read",
-                    (true, false) => continue,
-                    (true, true) => "Edits that were not committed",
-                    (false, false) => "Newer commits",
-                    (false, true) => "Newer commits, and edits that were not committed",
+                    _ if now.is_none() => Some("Commits that could not be read"),
+                    (true, false) => None,
+                    (true, true) => Some("Edits that were not committed"),
+                    (false, false) => Some("Newer commits"),
+                    (false, true) => Some("Newer commits, and edits that were not committed"),
                 };
-                missed.push(Missed {
+                let lost = what.map(|what| format!("{what} in {}", task.title));
+                let unchecked = (!checked).then(|| {
+                    format!(
+                        "The task folder of {} could not be checked, look at it before removing that computer's folder",
+                        task.title
+                    )
+                });
+                missed.extend(lost.into_iter().chain(unchecked).map(|text| Missed {
                     at_ms,
                     kind: MissedKind::Commits,
                     task_key: Some(work.project.task_key(task.number)),
-                    text: format!("{what} in {}", task.title),
-                });
+                    text,
+                }));
             }
         }
         Ok(missed)

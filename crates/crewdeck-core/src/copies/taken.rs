@@ -88,6 +88,7 @@ fn copy_folder(
 }
 
 const BASE_TASK_NOT_HERE: &str = "it starts from the work of another task, and the commits of that task could not be brought here";
+const BASE_TASK_FINISHED: &str = "it was based on another task that is already finished, so its commits cannot be brought back here; to start it again, create a new task with the same brief from the main branch and cancel this one";
 
 struct TakenHost(mpsc::UnboundedSender<bool>);
 
@@ -364,6 +365,8 @@ impl Taken {
         work: &UnfinishedWork,
         leave_out: bool,
     ) -> Result<(Vec<String>, Vec<RestoredWork>), CommandError> {
+        let project_id = work.project.id;
+        let all_tasks = read(&self.core.store, move |reader| reader.tasks(project_id)).await?;
         let mut problems = Vec::new();
         let mut fitting = Vec::new();
         let mut fetched = false;
@@ -393,6 +396,13 @@ impl Taken {
             }
             match misfit {
                 None => fitting.push((key, kept)),
+                Some(crewdeck_git::Error::BaseNotFound(base))
+                    if all_tasks
+                        .iter()
+                        .any(|other| Git::branch_name(other.id) == base) =>
+                {
+                    problems.push(format!("{key}: {BASE_TASK_FINISHED}"));
+                }
                 Some(why) => problems.push(format!("{key}: {why}")),
             }
         }

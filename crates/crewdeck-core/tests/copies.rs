@@ -47,13 +47,6 @@ fn open_core(dir: &Path, device_id: DeviceId) -> Arc<Core> {
     }))
 }
 
-fn hello(keeps: bool) -> CopyAsk {
-    CopyAsk::Hello {
-        name: "laptop".to_owned(),
-        keeps,
-    }
-}
-
 fn start(have: Option<&str>) -> CopyAsk {
     CopyAsk::Start {
         name: "laptop".to_owned(),
@@ -130,7 +123,7 @@ async fn after_a_restart_nothing_leaves_until_the_laptop_was_heard_and_then_the_
     assert!(view.nothing_leaves.is_some());
     assert!(!view.holders[0].heard);
 
-    core.copies.answer(laptop, hello(true)).await.unwrap();
+    core.copies.answer(laptop, start(None)).await.unwrap();
     assert_eq!(core.store.may_leave().await, Ok(()));
     assert_eq!(core.copies.view().await.unwrap().nothing_leaves, None);
     let told = async {
@@ -169,7 +162,7 @@ async fn a_task_held_back_goes_on_when_the_laptop_is_heard_also_after_another_re
     let core = open_core(dir.path(), device_id);
     let timers = crewdeck_core::start_timers(Arc::clone(&core.store));
     assert_eq!(state(&core).unwrap().state, TaskState::Waiting);
-    core.copies.answer(laptop, hello(true)).await.unwrap();
+    core.copies.answer(laptop, start(None)).await.unwrap();
     assert_eq!(state(&core).unwrap().state, TaskState::Queued);
     let told = async {
         while messages_to_the_assistant(&core.store).is_empty() {
@@ -225,7 +218,7 @@ async fn a_computer_that_keeps_no_copy_holds_nothing_back() {
     let core = open_core(dir.path(), DeviceId::new());
     let soon = Duration::from_secs(5);
 
-    core.copies.answer(other, hello(false)).await.unwrap();
+    core.copies.answer(other, CopyAsk::NoCopy).await.unwrap();
     let left = tokio::time::timeout(soon, core.store.before_leaving()).await;
     assert_eq!(left.unwrap(), Ok(()));
 
@@ -235,7 +228,7 @@ async fn a_computer_that_keeps_no_copy_holds_nothing_back() {
     let leaving = tokio::spawn(async move { store.before_leaving().await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!leaving.is_finished());
-    core.copies.answer(laptop, hello(false)).await.unwrap();
+    core.copies.answer(laptop, CopyAsk::NoCopy).await.unwrap();
     let left = tokio::time::timeout(soon, leaving).await;
     assert_eq!(left.unwrap().unwrap(), Ok(()));
 }

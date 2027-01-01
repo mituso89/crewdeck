@@ -24,7 +24,6 @@ pub struct HeldCopy {
     pub device_id: DeviceId,
     pub name: String,
     pub copied_at_ms: Option<i64>,
-    pub take_over_number: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +101,7 @@ impl Reader {
     pub fn copy_holders(&self) -> Result<Vec<HeldCopy>> {
         collect(
             &self.conn,
-            "SELECT device_id, name, copied_at_ms, take_over_number FROM copy_holders
+            "SELECT device_id, name, copied_at_ms FROM copy_holders
              ORDER BY created_at_ms, device_id",
             [],
             |row| {
@@ -110,7 +109,6 @@ impl Reader {
                     device_id: parse(row, 0)?,
                     name: row.get(1)?,
                     copied_at_ms: row.get(2)?,
-                    take_over_number: row.get(3)?,
                 })
             },
         )
@@ -322,24 +320,6 @@ impl Writer {
             tx.execute(
                 "UPDATE copy_holders SET copied_at_ms = ?2 WHERE device_id = ?1",
                 params![device_id.to_string(), copied_at_ms],
-            )?;
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn hear_take_over(
-        &self,
-        device_id: DeviceId,
-        name: String,
-        number: i64,
-    ) -> Result<()> {
-        self.write(move |tx, now| {
-            tx.execute(
-                "INSERT INTO copy_holders (device_id, name, take_over_number, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (device_id) DO UPDATE SET take_over_number = excluded.take_over_number",
-                params![device_id.to_string(), name, number, now],
             )?;
             Ok(())
         })

@@ -118,6 +118,7 @@ Nothing there is deleted:
 - Its project folders and the folders of its tasks stay as they are, also with edits that were not committed.
 
 The row here then shows what never reached the copy: newer commits, edits that were not committed, cards, answers, messages and tasks.
+It also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
 The same list is there on the old computer, in Settings > Computers or with [`crewdeck-cli copies list`](cli.md#copies).
 
 After that start you can add the old computer again as a new one.
@@ -156,5 +157,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - You cannot take over a computer that is connected.
 - A task whose crewmate runs in Devin's cloud comes along, but not the session in the cloud.
 - Holding back a crewmate in the cloud was tested with a scripted agent, not with Devin's cloud itself.
+- When a task gets another target branch before its first commit, the copy can still name the old one, so check the target branch of such a task after a take over.
+- A task that is based on another task that is already finished cannot be brought back when the branch of that other task is gone: create a new task with the same brief from the main branch and cancel the old one.
 - A taken over crewdeck does not keep this computer awake.
 - Each new copy writes the whole database file on this computer again, also when little was sent.
