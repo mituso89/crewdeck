@@ -16,6 +16,7 @@ import {
   removeComputerText,
 } from "./computers";
 import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
+import { SignInsThere } from "./SettingsRunsOn";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
@@ -107,6 +108,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
         <div className="computer-agents">{agentsText(connection.about)}</div>
       )}
       {!removing && missing && <div className="agent-warning">{missing}</div>}
+      {!removing && connection.kind === "connected" && <SignInsThere computerId={computer.id} name={name} />}
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
       )}

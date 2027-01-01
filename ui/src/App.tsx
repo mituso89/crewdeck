@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, CreateSchedule, MovePreview, OpenMovedTask, Schedule, Snapshot, TaskSummary, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, MovePreview, OpenMovedTask, Project, Schedule, Snapshot, TaskSummary, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -48,17 +48,21 @@ import { projectLabel } from "./projectLabel";
 import { decisionReceipt, movedReceipt, noteReceipt, openedReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
+import { waitsText } from "./runsOn";
 import { sendMessage } from "./sendMessage";
 import { useAttachments } from "./useAttachments";
 import { useFirstStart } from "./useFirstStart";
 import { useMessageProject } from "./useMessageProject";
 import { useOtherComputers } from "./useOtherComputers";
+import { useWaitingMessages } from "./useWaitingMessages";
+import { WaitingMessages } from "./WaitingMessages";
 
 const NO_CARDS: ReadonlySet<string> = new Set();
 
 export function App() {
   const [here, setHere] = useState<Snapshot | null>(null);
   const computers = useOtherComputers();
+  const waiting = useWaitingMessages();
   const [answeredThere, setAnsweredThere] = useState(NO_CARDS);
   const everything = useMemo(() => here && withOthers(here, computers, answeredThere), [here, computers, answeredThere]);
   const snap = everything?.snap ?? null;
@@ -503,8 +507,11 @@ export function App() {
     (request: TaskRequest, task: TaskSummary) => {
       const key = keyOfTask(task);
       sendMessage(others.of(task.projectId), { projectId: task.projectId, text: taskRequest(request, task, key) })
-        .then(() => {
-          setReceipt({ text: taskRequestReceipt(request, fullKeyOfTask(task)), error: false, atMs: Date.now() });
+        .then((sent) => {
+          const computer = others.of(task.projectId);
+          const text =
+            sent === "waits" && computer ? waitsText(computer.name) : taskRequestReceipt(request, fullKeyOfTask(task));
+          setReceipt({ text, error: false, atMs: Date.now() });
         })
         .catch((cause: unknown) => {
           setReceipt({
@@ -726,6 +733,13 @@ export function App() {
     }
   };
 
+  const projectPlaced = (notice: string, project: Project) => {
+    if (input.length === 0 && attached.length === 0) {
+      chooseProject(project.id);
+    }
+    setReceipt({ text: notice, error: false, atMs: Date.now() });
+  };
+
   const changeInput = (text: string) => {
     startDraft();
     setInput(text);
@@ -743,8 +757,12 @@ export function App() {
     sendingFiles.current = attached.length > 0;
     const files = attached.length > 0 ? { attachments: toNewAttachments(attached) } : {};
     sendMessage(targetComputer, { projectId: targetProject.id, text, ...files })
-      .then(() => {
-        projectSent(targetProject.id, targetLabel.full);
+      .then((sent) => {
+        const waits = sent === "waits" && targetComputer ? waitsText(targetComputer.name) : null;
+        projectSent(targetProject.id, waits ?? `Sent to ${targetLabel.full}`);
+        if (waits) {
+          setReceipt({ text: waits, error: false, atMs: Date.now() });
+        }
         setInput("");
         attachmentsSent(attached);
         setTyping(false);
@@ -797,6 +815,7 @@ export function App() {
           initialSection={settingsSection}
           onClose={closeSettings}
           onProjectAdded={settingsSection === "projects" ? closeSettings : undefined}
+          onProjectPlaced={projectPlaced}
         />
         {search}
         {teaching}
@@ -891,7 +910,7 @@ export function App() {
       </div>
       {showSteps && (
         <FirstStart
-          projectName={here.projects[0]?.name ?? null}
+          projectName={snap.projects[0]?.name ?? null}
           onOpenSettings={setSettingsSection}
           onWriteTask={() => setFocusRequest((count) => count + 1)}
         />
@@ -1060,6 +1079,7 @@ export function App() {
         onAddProject={() => setSettingsSection("projects")}
         onChooseProject={chooseProject}
       />
+      <WaitingMessages waiting={waiting} computers={others.list} projects={snap.projects} />
       <ActivityDock
         activity={snap.activity}
         keyOfTask={keyOfTaskId}

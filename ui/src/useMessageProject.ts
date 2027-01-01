@@ -71,10 +71,10 @@ export function useMessageProject(
   }, [projects, project, label, onRemoved, announce]);
 
   const sent = useCallback(
-    (projectId: string, name: string) => {
+    (projectId: string, said: string) => {
       saveLastProject(projectId);
       setLastSentId(projectId);
-      announce(`Sent to ${name}`);
+      announce(said);
     },
     [announce],
   );

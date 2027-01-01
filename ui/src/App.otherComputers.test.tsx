@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Card, CoreCommand, OtherComputer, Project, Snapshot, TaskSummary } from "@contract";
+import type { Card, CoreCommand, MessageTo, OtherComputer, Project, Snapshot, TaskSummary, WaitingMessage } from "@contract";
 
 import { App } from "./App";
 
@@ -56,6 +56,8 @@ let container: HTMLElement;
 let others: OtherComputer[];
 let pictures: () => unknown;
 let sent: { computerId: string | null; command: CoreCommand }[];
+let messages: MessageTo[];
+let waiting: WaitingMessage[];
 
 function answer(command: CoreCommand): unknown {
   switch (command.kind) {
@@ -104,9 +106,11 @@ const sentThere = (kind: string) => sent.filter((entry) => entry.computerId === 
 beforeEach(async () => {
   window.localStorage.clear();
   sent = [];
+  messages = [];
+  waiting = [];
   others = [mini()];
   pictures = () => ({ kind: "pictureSupport", value: { type: "accepted" } });
-  tauri.invoke.mockImplementation(async (name: string, args: { command: CoreCommand; computerId?: string }) => {
+  tauri.invoke.mockImplementation(async (name: string, args: { command: CoreCommand; computerId?: string; input: MessageTo }) => {
     switch (name) {
       case "request":
       case "request_on_computer":
@@ -116,6 +120,11 @@ beforeEach(async () => {
         return others;
       case "other_conversations":
         return [];
+      case "waiting_messages":
+        return waiting;
+      case "send_to_computer":
+        messages.push(args.input);
+        return others[0].reachable ? "arrived" : "waits";
       default:
         return null;
     }
@@ -176,18 +185,20 @@ describe("cards and messages of another computer", () => {
   it("sends a message to the computer that has the project", async () => {
     await pickTheFarProject();
     await write("Fix it");
-    expect(sentThere("submitText")[0].command).toMatchObject({ input: { projectId: "there", text: "Fix it" } });
+    expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "there", text: "Fix it" } }]);
+    expect(sent.some((entry) => entry.command.kind === "submitText")).toBe(false);
   });
 
-  it("shows the last view read-only and keeps the text of a message while it is out of reach", async () => {
+  it("shows the last view read-only and lets a message wait while it is out of reach", async () => {
     await pickTheFarProject();
     await show([mini({ reachable: false })]);
     expect(container.querySelector(".out-of-reach")?.textContent).toContain("mac-mini is out of reach");
     expect(button("Blue")?.disabled).toBe(true);
     await write("Fix it");
-    expect(sentThere("submitText")).toHaveLength(0);
-    expect(container.querySelector<HTMLTextAreaElement>(".input textarea")!.value).toBe("Fix it");
-    expect(container.textContent).toContain("so your message was not sent");
+    expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "there", text: "Fix it" } }]);
+    expect(container.querySelector<HTMLTextAreaElement>(".input textarea")!.value).toBe("");
+    expect(container.textContent).toContain("Your message waits here and is sent when it is connected again.");
+    expect(sentThere("answerCard")).toHaveLength(0);
   });
 
   it("asks again whether a picture is accepted when the computer is back", async () => {
@@ -204,7 +215,7 @@ describe("cards and messages of another computer", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("This agent takes no pictures."));
     expect(container.textContent).not.toContain("so this cannot be done there now");
     await write("Look at this");
-    expect(sentThere("submitText")).toHaveLength(0);
+    expect(messages).toEqual([]);
   });
 
   it("takes its card away when the computer is removed", async () => {

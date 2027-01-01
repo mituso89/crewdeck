@@ -12,7 +12,7 @@ export const letComputersInNote =
   "crewdeck opens nothing to the network. While this is on, crewdeck-cli on this computer can also control this app. Programs that the assistant or a crewmate started are refused, as far as crewdeck can see.";
 
 export const removeComputerText =
-  "This closes the connection, takes the computer out of this list and deletes what it last showed here. Nothing changes on that computer.";
+  "This closes the connection, takes the computer out of this list and deletes what it last showed here, with the messages that still wait for it. Nothing changes on that computer.";
 
 export const computersIntro =
   "Your other computers that run crewdeck. crewdeck reaches them with this computer's own ssh program, so the names, keys and hops of your SSH settings work as they do in a terminal. It never asks for a password, and it never accepts a host key for you.";
