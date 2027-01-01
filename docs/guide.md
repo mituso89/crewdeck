@@ -1841,7 +1841,7 @@ If a local builder cannot be resumed, crewdeck starts a replacement only when it
 Otherwise the builder is marked stopped with the reason, and the assistant is told.
 If a cloud builder cannot be loaded again, crewdeck never starts a replacement by itself; see [Devin cloud workers](#devin-cloud-workers).
 
-When another computer keeps a live copy of this one, pushes, pull request merges, hooks and cloud builders wait after each start until crewdeck has heard from that computer; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
+When another computer keeps a live copy of this one, pushes, pull request merges, writes to Azure DevOps tickets, hooks and cloud builders wait after each start until crewdeck has heard from that computer; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
 
 Review crewmates are never resumed.
 An interrupted review is marked stopped, and a fresh review is needed.

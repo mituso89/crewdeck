@@ -54,7 +54,7 @@ It can hold work content, so keep it only on a computer that you trust.
 
 ### Before something leaves
 
-Before crewdeck there pushes a branch, opens, closes or merges a pull request, shares a card, moves a task, or starts, resumes or steers a crewmate in Devin's cloud, it brings the copy up to date first.
+Before crewdeck there pushes a branch, opens, closes or merges a pull request, shares a card, moves a task, writes to a [ticket on Azure DevOps](tickets.md), or starts, resumes or steers a crewmate in Devin's cloud, it brings the copy up to date first.
 It waits up to 20 seconds for that, and goes on when this computer cannot be reached.
 A computer that keeps no copy never makes it wait.
 
@@ -138,6 +138,10 @@ Until it has heard from that computer once, it works but nothing leaves it:
 - The assistant, the crewmates on that computer and local merges go on.
 - No push, pull request, merge, shared card, moved task or hook goes out.
   A merge card that you answer comes back with the reason.
+- No comment, state change or new work item goes to a ticket on Azure DevOps.
+  A write that is asked for in this time ends with the reason, and you can ask for it again later.
+  A comment that was saved before crewdeck stopped, but never tried, waits and goes out by itself afterwards.
+  Reading a ticket still works, and crewdeck still looks whether an earlier write arrived.
 - No crewmate in Devin's cloud is started, resumed or sent a message, because its work goes to `origin`.
   Its task waits, and the task says why.
   You can still interrupt or close such a crewmate.
