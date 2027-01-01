@@ -98,8 +98,8 @@ pub use review::{
 };
 pub use runs_on::{
     AddProjectOn, ChangeComputer, ChangedComputer, ComputerSignIns, ComputerSystem, CopiedCheck,
-    CopiedSecondTarget, LeavingProject, MessageSent, MessageTo, PlaceProject, ProjectCopy,
-    ProjectSource, SignInThere, SignIns, WaitingMessage,
+    CopiedSecondTarget, CopiedTickets, LeavingProject, MessageSent, MessageTo, PlaceProject,
+    ProjectCopy, ProjectSource, SignInThere, SignIns, WaitingMessage,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,

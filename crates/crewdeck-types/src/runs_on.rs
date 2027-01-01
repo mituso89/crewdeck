@@ -37,6 +37,7 @@ pub struct ProjectCopy {
     pub finish_mode: FinishMode,
     pub share_cards: bool,
     pub second_target: Option<CopiedSecondTarget>,
+    pub tickets: Option<CopiedTickets>,
     pub checks: Vec<CopiedCheck>,
     pub remembered_commands: Vec<String>,
     pub directions: Vec<String>,
@@ -56,6 +57,14 @@ pub struct CopiedSecondTarget {
 pub struct CopiedCheck {
     pub command: String,
     pub minutes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedTickets {
+    pub organization: String,
+    pub azure_project: String,
+    pub send_comments: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

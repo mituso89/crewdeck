@@ -26,6 +26,7 @@ This has nothing to do with where the code lives: the code of the project can be
 
 `Turn off` stops all of this for the project.
 Removing the project from crewdeck turns it off too, and it stays off when you add the project again.
+When you [change the computer of a project](runs-on.md#change-the-computer-of-a-project), these settings go along, but the access token does not: add the organization in Settings > Code hosts of that computer too.
 Without a desktop, use [`crewdeck-cli tickets`](cli.md#tickets).
 
 ## The task's own ticket

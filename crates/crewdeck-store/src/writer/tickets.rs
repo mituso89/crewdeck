@@ -47,6 +47,27 @@ pub(super) fn forget_project(tx: &Transaction<'_>, project_id: ProjectId) -> Res
     Ok(())
 }
 
+pub(super) fn save_settings(tx: &Transaction<'_>, wanted: &TicketSettings) -> Result<()> {
+    check_required("the Azure DevOps organization", &wanted.organization)?;
+    check_required("the Azure DevOps project", &wanted.azure_project)?;
+    tx.execute(
+        "INSERT INTO ticket_settings
+             (project_id, organization, azure_project, send_comments)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (project_id) DO UPDATE SET
+             organization = excluded.organization,
+             azure_project = excluded.azure_project,
+             send_comments = excluded.send_comments",
+        params![
+            wanted.project_id.to_string(),
+            wanted.organization,
+            wanted.azure_project,
+            wanted.send_comments
+        ],
+    )?;
+    Ok(())
+}
+
 fn names_ticket(text: &str, ticket: u64) -> bool {
     let ticket = ticket.to_string();
     let is_open = |next: Option<char>| next.is_none_or(|ch| !ch.is_alphanumeric());
@@ -234,8 +255,6 @@ fn end(
 
 impl Writer {
     pub async fn set_ticket_settings(&self, wanted: TicketSettings) -> Result<TicketSettings> {
-        check_required("the Azure DevOps organization", &wanted.organization)?;
-        check_required("the Azure DevOps project", &wanted.azure_project)?;
         self.write(move |tx, _now| {
             if queries::project(tx, wanted.project_id)?.is_none() {
                 return Err(Error::NotFound {
@@ -243,21 +262,7 @@ impl Writer {
                     id: wanted.project_id.to_string(),
                 });
             }
-            tx.execute(
-                "INSERT INTO ticket_settings
-                     (project_id, organization, azure_project, send_comments)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (project_id) DO UPDATE SET
-                     organization = excluded.organization,
-                     azure_project = excluded.azure_project,
-                     send_comments = excluded.send_comments",
-                params![
-                    wanted.project_id.to_string(),
-                    wanted.organization,
-                    wanted.azure_project,
-                    wanted.send_comments
-                ],
-            )?;
+            save_settings(tx, &wanted)?;
             Ok(wanted)
         })
         .await

@@ -9,7 +9,7 @@ use crewdeck_types::{
     ChangeComputer, ChangedComputer, ComputerId, CoreAnswer, CoreCommand, CreateSchedule,
     FinishMode, HookEvent, HookKind, MessageSent, MessageTo, NewAttachment, NotificationProblem,
     Project, ProjectCommand, ProjectId, ProjectSource, ScheduleRule, SecretText, SetFinishMode,
-    SubmitText, WaitingMessage,
+    SubmitText, TicketSettings, WaitingMessage,
 };
 
 use super::*;
@@ -465,6 +465,14 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
         let remember = CoreCommand::RememberCommand(remembered(command));
         all.core.answer(remember).await.unwrap();
     }
+    let tickets = TicketSettings {
+        project_id,
+        organization: "example".to_owned(),
+        azure_project: "Shop".to_owned(),
+        send_comments: true,
+    };
+    let writer = all.core.store.writer();
+    writer.set_ticket_settings(tickets).await.unwrap();
     let clone_into = |name: &str| ChangeComputer {
         project_id,
         from: None,
@@ -482,6 +490,7 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
                 minutes: 5,
             }),
             CoreCommand::RememberCommand(remembered("cargo check")),
+            CoreCommand::RemoveTicketSettings { project_id },
         ] {
             all.core.answer(change).await.unwrap();
         }
@@ -491,7 +500,7 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
         panic!("{changed:?}");
     };
     assert!(
-        reason.contains("required checks and remembered commands changed"),
+        reason.contains("ticket settings, required checks and remembered commands changed"),
         "{reason}"
     );
     let left = || {
@@ -500,6 +509,7 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
     };
     let kept = left().unwrap().copy;
     assert!(!reason.contains("hooks"), "{reason}");
+    assert_eq!(kept.tickets, None);
     assert_eq!(kept.checks[0].command, "cargo clippy");
     assert_eq!(
         kept.remembered_commands,

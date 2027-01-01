@@ -66,7 +66,7 @@ pub enum CoreCommand {
     CheckAgents,
     CheckAgent { agent: AgentKind },
     AddProject(AddProject),
-    PlaceProject(PlaceProject),
+    PlaceProject(Box<PlaceProject>),
     LeavingProject { project_id: ProjectId },
     SignIns,
     RemoveProject(RemoveProject),
@@ -237,6 +237,11 @@ mod tests {
                                 "firstDraft": true,
                                 "firstLabel": null,
                                 "firstAssignee": null
+                            },
+                            "tickets": {
+                                "organization": "example",
+                                "azureProject": "Shop",
+                                "sendComments": true
                             },
                             "checks": [{ "command": "cargo test", "minutes": 30 }],
                             "rememberedCommands": ["cargo build"],

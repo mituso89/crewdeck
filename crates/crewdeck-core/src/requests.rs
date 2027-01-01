@@ -408,7 +408,7 @@ impl Core {
             }
             CoreCommand::PlaceProject(input) => {
                 self.settle_assistant(false).await?;
-                CoreAnswer::Project(self.place_project(input).await?)
+                CoreAnswer::Project(self.place_project(*input).await?)
             }
             CoreCommand::LeavingProject { project_id } => CoreAnswer::LeavingProject(
                 read(store, move |reader| reader.leaving_project(project_id)).await?,

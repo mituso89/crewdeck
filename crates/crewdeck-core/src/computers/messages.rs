@@ -326,13 +326,13 @@ mod tests {
             [("first", true), ("second", false)]
         );
 
-        let clone = CoreCommand::PlaceProject(PlaceProject {
+        let clone = CoreCommand::PlaceProject(Box::new(PlaceProject {
             source: ProjectSource::Clone {
                 address: "git@code.invalid:acme/demo.git".to_owned(),
                 folder: None,
             },
             copy: None,
-        });
+        }));
         let cloned = tokio::time::timeout(SHORT * 5, place.request(device_id, clone));
         assert!(cloned.await.is_err(), "the clone did not get its own time");
 

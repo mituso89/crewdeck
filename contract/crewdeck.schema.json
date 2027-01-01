@@ -1109,6 +1109,25 @@
         "firstDraft"
       ]
     },
+    "CopiedTickets": {
+      "type": "object",
+      "properties": {
+        "organization": {
+          "type": "string"
+        },
+        "azureProject": {
+          "type": "string"
+        },
+        "sendComments": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "organization",
+        "azureProject",
+        "sendComments"
+      ]
+    },
     "CoreAnswer": {
       "oneOf": [
         {
@@ -4983,6 +5002,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/CopiedSecondTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tickets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CopiedTickets"
             },
             {
               "type": "null"

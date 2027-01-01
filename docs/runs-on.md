@@ -71,7 +71,7 @@ crewdeck adds the project on the new computer with its settings, and then remove
 | Goes along | Does not go along |
 |---|---|
 | Crew agent, where its workers run, care, models, finish mode and card sharing | Finished tasks and their records |
-| Second target and required checks | Hooks and schedules |
+| Second target, required checks and [Azure DevOps ticket settings](tickets.md) | Hooks and schedules |
 | Remembered commands | Cards that are shared already |
 | Directions of this project | Directions for all projects |
 | | Keys, code hosts and sign-ins |

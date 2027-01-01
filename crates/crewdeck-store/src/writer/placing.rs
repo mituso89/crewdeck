@@ -1,11 +1,11 @@
 use crewdeck_types::{
-    AgentKind, CopiedCheck, CopiedSecondTarget, LeavingProject, Project, ProjectCopy, ProjectId,
-    SecondTarget, WorkerLocation,
+    AgentKind, CopiedCheck, CopiedSecondTarget, CopiedTickets, LeavingProject, Project,
+    ProjectCopy, ProjectId, SecondTarget, TicketSettings, WorkerLocation,
 };
 use rusqlite::{Transaction, params};
 
 use super::{Writer, checks, create_project_in_tx, remember_command_in_tx, required};
-use super::{check_required, second_targets};
+use super::{check_required, second_targets, tickets};
 use crate::queries;
 use crate::{Error, Reader, Result, directions};
 
@@ -53,6 +53,21 @@ fn apply_copy(
             first_assignee,
         };
         second_targets::save(tx, &target)?;
+    }
+    tickets::forget_project(tx, project_id)?;
+    if let Some(CopiedTickets {
+        organization,
+        azure_project,
+        send_comments,
+    }) = copy.tickets
+    {
+        let settings = TicketSettings {
+            project_id,
+            organization,
+            azure_project,
+            send_comments,
+        };
+        tickets::save_settings(tx, &settings)?;
     }
     checks::forget_project(tx, project_id)?;
     for CopiedCheck { command, minutes } in copy.checks {
@@ -114,6 +129,11 @@ impl Reader {
                 first_label: target.first_label,
                 first_assignee: target.first_assignee,
             });
+        let tickets = crate::tickets::settings(conn, id)?.map(|settings| CopiedTickets {
+            organization: settings.organization,
+            azure_project: settings.azure_project,
+            send_comments: settings.send_comments,
+        });
         let checks = crate::checks::of_project(conn, id)?
             .into_iter()
             .map(|check| {
@@ -140,6 +160,7 @@ impl Reader {
                 finish_mode: project.finish_mode,
                 share_cards: project.share_cards,
                 second_target,
+                tickets,
                 checks,
                 remembered_commands: queries::collect(
                     conn,

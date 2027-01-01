@@ -243,6 +243,12 @@ export interface CopiedSecondTarget {
   firstAssignee?: string | null;
 }
 
+export interface CopiedTickets {
+  organization: string;
+  azureProject: string;
+  sendComments: boolean;
+}
+
 export type CoreAnswer =
   | { kind: "snapshot"; value: Snapshot }
   | { kind: "firstStart"; value: boolean }
@@ -774,6 +780,7 @@ export interface ProjectCopy {
   finishMode: FinishMode;
   shareCards: boolean;
   secondTarget?: CopiedSecondTarget | null;
+  tickets?: CopiedTickets | null;
   checks: CopiedCheck[];
   rememberedCommands: string[];
   directions: string[];

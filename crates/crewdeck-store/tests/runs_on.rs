@@ -2,8 +2,8 @@
 
 use crewdeck_store::{AttachmentFile, Error, Store};
 use crewdeck_types::{
-    AgentKind, CareLevel, ComputerId, CopiedCheck, CopiedSecondTarget, FinishMode, ProjectCopy,
-    ProjectId, RequestId, WorkerLocation,
+    AgentKind, CareLevel, ComputerId, CopiedCheck, CopiedSecondTarget, CopiedTickets, FinishMode,
+    ProjectCopy, ProjectId, RequestId, WorkerLocation,
 };
 use tempfile::TempDir;
 
@@ -28,6 +28,11 @@ fn copy() -> ProjectCopy {
             first_draft: true,
             first_label: Some("bug".to_owned()),
             first_assignee: None,
+        }),
+        tickets: Some(CopiedTickets {
+            organization: "example".to_owned(),
+            azure_project: "Shop".to_owned(),
+            send_comments: true,
         }),
         checks: vec![
             CopiedCheck {

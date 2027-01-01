@@ -144,7 +144,10 @@ impl AllComputers {
         if let ProjectSource::Clone { address, .. } = &input.source {
             CloneAddress::parse(address).map_err(refused)?;
         }
-        match self.ask(computer, CoreCommand::PlaceProject(input)).await? {
+        match self
+            .ask(computer, CoreCommand::PlaceProject(Box::new(input)))
+            .await?
+        {
             CoreAnswer::Project(project) => Ok(project),
             _ => Err(refused(OTHER_ANSWER)),
         }
@@ -336,6 +339,9 @@ fn changed_copy(mut sent: ProjectCopy, mut now: ProjectCopy) -> Vec<&'static str
     if sent.second_target != now.second_target {
         changed.push("second target");
     }
+    if sent.tickets != now.tickets {
+        changed.push("ticket settings");
+    }
     if sent.checks != now.checks {
         changed.push("required checks");
     }
@@ -347,6 +353,7 @@ fn changed_copy(mut sent: ProjectCopy, mut now: ProjectCopy) -> Vec<&'static str
     }
     let others = ProjectCopy {
         second_target: sent.second_target.clone(),
+        tickets: sent.tickets.clone(),
         checks: sent.checks.clone(),
         remembered_commands: sent.remembered_commands.clone(),
         directions: sent.directions.clone(),
