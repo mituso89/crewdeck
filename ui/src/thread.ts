@@ -1,10 +1,10 @@
 import type { Attachment, Card, Conversation } from "@contract";
 
 export type ThreadEntry =
-  | { type: "said"; key: string; atMs: number; text: string; attachments?: Attachment[] }
-  | { type: "replied"; key: string; atMs: number; text: string }
+  | { type: "said"; key: string; atMs: number; from: string; text: string; attachments?: Attachment[] }
+  | { type: "replied"; key: string; atMs: number; from: string; text: string }
   | { type: "card"; key: string; atMs: number; card: Card }
-  | { type: "answered"; key: string; atMs: number; text: string };
+  | { type: "answered"; key: string; atMs: number; from: string; text: string };
 
 export type ThreadItem =
   | ThreadEntry
@@ -73,6 +73,7 @@ export function threadEntries(conversation: Conversation): ThreadEntry[] {
       type: "said",
       key: `said-${message.messageId}`,
       atMs: message.sentAtMs,
+      from: message.projectId,
       text: message.text,
       ...(message.attachments && { attachments: message.attachments }),
     });
@@ -81,6 +82,7 @@ export function threadEntries(conversation: Conversation): ThreadEntry[] {
         type: "replied",
         key: `replied-${message.messageId}`,
         atMs: message.handledAtMs,
+        from: message.projectId,
         text: message.reply,
       });
     }
@@ -89,7 +91,7 @@ export function threadEntries(conversation: Conversation): ThreadEntry[] {
     entries.push({ type: "card", key: `card-${card.id}`, atMs: card.createdAtMs, card });
     const answered = answerText(card);
     if (answered !== null && card.resolvedAtMs !== null && card.resolvedAtMs !== undefined) {
-      entries.push({ type: "answered", key: `answered-${card.id}`, atMs: card.resolvedAtMs, text: answered });
+      entries.push({ type: "answered", key: `answered-${card.id}`, atMs: card.resolvedAtMs, from: card.taskId, text: answered });
     }
   }
   return entries

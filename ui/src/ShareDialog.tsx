@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 
 import type { Card, CardSharing, SharedCard, SharePreview } from "@contract";
 
-import { cardSharing, creatingLink, errorText, removeCardLink, shareCard } from "./ipc";
+import { useCore } from "./core";
+import { errorText } from "./ipc";
 import { VisibleText } from "./VisibleText";
 
 export const unclearLink =
@@ -71,6 +72,7 @@ function SharedBody({ shared }: { shared: SharedCard }) {
 }
 
 export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void }) {
+  const { cardSharing, creatingLink, removeCardLink, shareCard } = useCore();
   const [sharing, setSharing] = useState<CardSharing | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -86,7 +88,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
           setSharing(null);
           setProblem((shown) => shown ?? errorText(cause));
         }),
-    [cardId],
+    [cardId, cardSharing],
   );
 
   useEffect(() => {
@@ -94,7 +96,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
       .then((id) => setCreating(id === cardId))
       .catch(() => setCreating(false));
     void load();
-  }, [cardId, load]);
+  }, [cardId, load, creatingLink]);
 
   useEffect(() => {
     const before = document.activeElement;

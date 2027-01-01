@@ -45,6 +45,10 @@ impl LinkProblem {
         )
     }
 
+    pub fn may_have_arrived(&self) -> bool {
+        self.kind == ProblemKind::Lost
+    }
+
     pub fn shown(&self, address: &str) -> ComputerProblem {
         let command = matches!(
             self.kind,
@@ -135,6 +139,13 @@ impl LinkProblem {
         Self::new(
             ProblemKind::Lost,
             format!("The question to {address} could not be written: {error}"),
+        )
+    }
+
+    pub fn too_large(address: &str) -> Self {
+        Self::new(
+            ProblemKind::Refused,
+            format!("This is too large to send to {address}. Nothing was sent."),
         )
     }
 

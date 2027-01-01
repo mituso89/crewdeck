@@ -52,7 +52,8 @@ pub use code_host::{CodeHost, CodeHostKind, CodeHostToken, CodeHostView, SaveCod
 pub use commit::CommitIntoTarget;
 pub use computer::{
     AboutComputer, AddComputer, AddedComputer, Computer, ComputerAgent, ComputerConnection,
-    ComputerProblem, ComputerTool, ComputerView,
+    ComputerProblem, ComputerTool, ComputerView, LastView, NoticedCard, OtherComputer,
+    OtherConversation,
 };
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
@@ -71,8 +72,8 @@ pub use ids::{
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
-    AnswerCard, CommandError, Conversation, Exchange, NotificationsChanged, Snapshot, StartupView,
-    SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
+    AnswerCard, CommandError, Conversation, Exchange, NoticeMark, NotificationsChanged, Snapshot,
+    StartupView, SteerTask, StoreChanged, SubmitText, TaskKey, TaskRecord, TaskStartedAgain,
 };
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use moving::{

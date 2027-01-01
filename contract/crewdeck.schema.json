@@ -4307,6 +4307,21 @@
         "base64"
       ]
     },
+    "NoticeMark": {
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "$ref": "#/$defs/CardId"
+        },
+        "mark": {
+          "$ref": "#/$defs/CardId"
+        }
+      },
+      "required": [
+        "cardId",
+        "mark"
+      ]
+    },
     "NotificationProblem": {
       "type": "string",
       "enum": [
@@ -4346,6 +4361,49 @@
       "required": [
         "projectId",
         "id"
+      ]
+    },
+    "OtherComputer": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reachable": {
+          "type": "boolean"
+        },
+        "seenAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/Snapshot"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "reachable",
+        "seenAtMs",
+        "snapshot"
+      ]
+    },
+    "OtherConversation": {
+      "type": "object",
+      "properties": {
+        "computerId": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "conversation": {
+          "$ref": "#/$defs/Conversation"
+        }
+      },
+      "required": [
+        "computerId",
+        "conversation"
       ]
     },
     "PictureSupport": {
@@ -5316,6 +5374,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/Card"
+          }
+        },
+        "noticeMarks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NoticeMark"
           }
         },
         "activity": {

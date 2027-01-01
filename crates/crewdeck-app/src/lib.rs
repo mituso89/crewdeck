@@ -27,10 +27,11 @@ use tokio::sync::watch;
 pub use attachments::{checked_picture, read_dropped};
 pub use computers::{
     add_computer, check_computer, computer_suggestions, computers, remove_computer,
+    request_on_computer,
 };
 pub use notices::{
-    CardWatch, Notice, NoticeError, NoticeService, Notices, SystemNotices, WslNotices, notices_for,
-    system_notices,
+    CardWatch, Notice, NoticeError, NoticeService, Notices, OtherCardWatch, SystemNotices,
+    WslNotices, notices_for, system_notices,
 };
 pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
 
@@ -52,6 +53,7 @@ impl Host for AppHost {
 }
 
 struct StateParts {
+    device_id: DeviceId,
     secrets: Arc<dyn SecretStore>,
     service_secrets: Arc<dyn SecretStore>,
     profiles: AgentProfiles,
@@ -76,6 +78,7 @@ impl AppState {
             check_root.to_path_buf(),
             AgentProfiles::default(),
             Box::new(|_| {}),
+            DeviceId::new(),
         )
     }
 
@@ -84,11 +87,13 @@ impl AppState {
         check_root: PathBuf,
         profiles: AgentProfiles,
         follow_assistant: FollowAssistant,
+        device_id: DeviceId,
     ) -> Result<Self, StoreError> {
         let inside_wsl = inside_wsl();
         Self::build(
             path,
             StateParts {
+                device_id,
                 secrets: system_secret_store(false),
                 service_secrets: system_secret_store(inside_wsl),
                 profiles,
@@ -121,6 +126,7 @@ impl AppState {
         Self::build(
             path,
             StateParts {
+                device_id: DeviceId::new(),
                 service_secrets: Arc::clone(&secrets),
                 secrets,
                 profiles: AgentProfiles::default(),
@@ -135,6 +141,7 @@ impl AppState {
 
     fn build(path: &Path, parts: StateParts) -> Result<Self, StoreError> {
         let StateParts {
+            device_id,
             secrets,
             service_secrets,
             profiles,
@@ -166,6 +173,7 @@ impl AppState {
             computers: Arc::new(Computers::new(
                 Arc::clone(&core.store),
                 SshSetup::of_this_computer(&core.data_dir),
+                device_id,
             )),
             core: Arc::new(core),
             notices,
@@ -470,6 +478,7 @@ fn install_ready_state(
         cache_dir,
         app.state::<AgentProfiles>().inner().clone(),
         Box::new(move |retry| follow_assistant_setting(follower.clone(), retry)),
+        device_id,
     )?;
     let core = Arc::clone(&state.core);
     app.manage(state);
@@ -480,9 +489,22 @@ fn install_ready_state(
     let computers = Arc::clone(&app.state::<AppState>().computers);
     tauri::async_runtime::spawn(computers::forward_changes(
         app.clone(),
+        "computers-changed",
         computers.subscribe(),
     ));
+    tauri::async_runtime::spawn(computers::forward_changes(
+        app.clone(),
+        "other-computers-changed",
+        computers.subscribe_views(),
+    ));
+    let other_cards = OtherCardWatch::new(
+        Arc::clone(&computers),
+        Arc::clone(&store),
+        Arc::clone(&notices),
+    );
+    let front = app.clone();
     tauri::async_runtime::spawn(async move {
+        tauri::async_runtime::spawn(other_cards.run(move || window::in_front(&front)));
         if let Err(error) = computers.start().await {
             eprintln!(
                 "crewdeck: the other computers could not be read: {}",
@@ -775,6 +797,9 @@ pub fn run() -> Result<(), StartupError> {
             computers::add_computer_command,
             computers::check_computer_command,
             computers::remove_computer_command,
+            computers::other_computers_command,
+            computers::other_conversations_command,
+            computers::request_on_computer_command,
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,
@@ -881,6 +906,7 @@ mod tests {
         AppState::build(
             &dir.join("crewdeck.db"),
             StateParts {
+                device_id: DeviceId::new(),
                 secrets: Arc::new(MemorySecretStore::default()),
                 service_secrets: Arc::new(MemorySecretStore::default()),
                 profiles,

@@ -329,6 +329,16 @@ pub fn events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
     mark_combined_reviews(conn, collect(conn, &sql, [task_id.to_string()], event_row)?)
 }
 
+pub fn pull_request_card_events(conn: &Connection, task_id: TaskId) -> Result<Vec<TaskEvent>> {
+    let sql = format!(
+        "SELECT {EVENT_COLUMNS} FROM task_events
+         WHERE task_id = ?1
+           AND json_extract(body, '$.type') IN ('pullRequestMergeCardPosted', 'onSecondTarget')
+         ORDER BY seq"
+    );
+    collect(conn, &sql, [task_id.to_string()], event_row)
+}
+
 pub fn state_before_waiting(conn: &Connection, task_id: TaskId) -> Result<TaskState> {
     Ok(conn
         .query_row(

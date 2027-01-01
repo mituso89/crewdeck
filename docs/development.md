@@ -212,7 +212,8 @@ It also holds `HookMessage`, the format of the [hook messages](hooks.md) for oth
 It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it, and `CoreReply`, the answer to one.
 `Core::act` in `crewdeck-core` is the one place that carries out these requests.
 The app's window reaches it through the `request` command and `Core::answer`; `crewdeck-cli` reaches it through the door, the loopback server that `Door` opens, and `Core::carry_out`, which carries out each request id once.
-Another computer comes in through `crewdeck-cli connect` and the door's `/link` route, which for now answers only the read-only questions in `LinkAsk`.
+Another computer comes in through `crewdeck-cli connect` and the door's `/link` route, which answers the questions in `LinkAsk`: what the computer is, whether something changed, and any `CoreRequest`.
+The window of this computer sends such a request with the Tauri command `request_on_computer`; `core.tsx` gives each part of the UI the right computer.
 Requests that only concern the window or this computer, such as key bindings and the list of other computers, stay Tauri commands of the app, so another computer cannot send them.
 To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.

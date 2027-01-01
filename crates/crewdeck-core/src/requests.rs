@@ -9,7 +9,7 @@ use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, KeyState,
-    NotificationProblem, SetAppSwitch, SettingsView, TaskId,
+    NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId,
 };
 use tokio::sync::watch;
 
@@ -63,6 +63,7 @@ pub struct Core {
     pub host: Arc<dyn Host>,
     legacy_key: LegacyKey,
     crew: watch::Sender<Option<Crew>>,
+    run: RequestId,
     pub(crate) running: Arc<RunningRequests>,
 }
 
@@ -200,8 +201,13 @@ impl Core {
             host,
             legacy_key: LegacyKey::default(),
             crew: watch::Sender::new(None),
+            run: RequestId::new(),
             running: Arc::default(),
         }
+    }
+
+    pub(crate) fn mark(&self, changes: u64) -> String {
+        format!("{}-{changes}", self.run)
     }
 
     pub fn set_crew(&self, crew: Option<Crew>) {

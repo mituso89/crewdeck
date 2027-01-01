@@ -5,7 +5,9 @@ import type { Card, Conversation } from "@contract";
 import { SentAttachments } from "./AttachmentViewer";
 import { cardKindLabel } from "./CardDeck";
 import { cardTaskKeys, landsTogether } from "./cardTasks";
+import { AtItsComputer } from "./core";
 import { InlineText } from "./InlineText";
+import { OnComputer } from "./OnComputer";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { rowTime, threadItems } from "./thread";
 
@@ -159,11 +161,14 @@ export function DeckList({ waiting, aside, seen, keyOfTaskId, taskTitleOf, now, 
       <span className={!setAside && !seen.has(card.id) ? "row-new on" : "row-new"} aria-hidden="true" />
       <KindChip card={card} />
       <span className="key">{keyOfTaskId(card.taskId)}</span>
-      <span className="deck-row-title">
-        {card.title}{" "}
-        <span className="task">
-          {landsTogether(card) ? cardTaskKeys(card, keyOfTaskId) : taskTitleOf(card.taskId)}
+      <span className="deck-row-main">
+        <span className="deck-row-title">
+          {card.title}{" "}
+          <span className="task">
+            {landsTogether(card) ? cardTaskKeys(card, keyOfTaskId) : taskTitleOf(card.taskId)}
+          </span>
         </span>
+        <OnComputer id={card.taskId} now={now} />
       </span>
       <span className="when">{rowTime(card.createdAtMs, now)}</span>
     </button>
@@ -225,7 +230,10 @@ export function ConversationView({ conversation, openIds, keyOfTaskId, now, onOp
               return (
                 <div key={item.key} className="thread-said">
                   {item.text}
-                  <SentAttachments attachments={item.attachments ?? []} />
+                  <AtItsComputer id={item.from}>
+                    <SentAttachments attachments={item.attachments ?? []} />
+                  </AtItsComputer>
+                  <OnComputer id={item.from} now={now} />
                 </div>
               );
             case "replied":
@@ -237,6 +245,7 @@ export function ConversationView({ conversation, openIds, keyOfTaskId, now, onOp
                   </svg>
                   <span className="exchange-reply-text">
                     <InlineText text={item.text} />
+                    <OnComputer id={item.from} now={now} />
                   </span>
                 </div>
               );
@@ -254,6 +263,7 @@ export function ConversationView({ conversation, openIds, keyOfTaskId, now, onOp
                   <KindChip card={item.card} />
                   <span className="thread-card-title">{item.card.title}</span>
                   <span className="key">{cardTaskKeys(item.card, keyOfTaskId)}</span>
+                  <OnComputer id={item.card.taskId} now={now} />
                 </button>
               );
             }
@@ -261,6 +271,7 @@ export function ConversationView({ conversation, openIds, keyOfTaskId, now, onOp
               return (
                 <div key={item.key} className="thread-answered">
                   {item.text}
+                  <OnComputer id={item.from} now={now} />
                 </div>
               );
           }

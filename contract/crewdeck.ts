@@ -640,6 +640,11 @@ export interface NewAttachment {
   base64: string;
 }
 
+export interface NoticeMark {
+  cardId: CardId;
+  mark: CardId;
+}
+
 export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsFailed";
 
 export interface NotificationsChanged {
@@ -649,6 +654,19 @@ export interface NotificationsChanged {
 export interface OpenMovedTask {
   projectId: ProjectId;
   id: TaskId;
+}
+
+export interface OtherComputer {
+  id: ComputerId;
+  name: string;
+  reachable: boolean;
+  seenAtMs: number;
+  snapshot: Snapshot;
+}
+
+export interface OtherConversation {
+  computerId: ComputerId;
+  conversation: Conversation;
 }
 
 export type PictureSupport =
@@ -902,6 +920,7 @@ export interface Snapshot {
   tasks: TaskSummary[];
   taskKeys: TaskKey[];
   openCards: Card[];
+  noticeMarks?: NoticeMark[];
   activity: TaskEvent[];
   exchange?: Exchange | null;
 }

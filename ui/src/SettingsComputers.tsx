@@ -13,6 +13,7 @@ import {
   matchingNames,
   missingText,
   publicHostText,
+  removeComputerText,
 } from "./computers";
 import { SettingsRow, SwitchControl } from "./SettingsControls";
 import { useBusyAction } from "./useBusyAction";
@@ -76,7 +77,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
       }
       sentence={
         removing
-          ? "This closes the connection and takes the computer out of this list. Nothing changes on that computer."
+          ? removeComputerText
           : computerSentence(computer)
       }
       error={error}

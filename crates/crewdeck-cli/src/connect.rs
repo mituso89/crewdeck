@@ -1,32 +1,63 @@
-use std::io::Write as _;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use crewdeck_core::{
-    DOOR_LINK_PATH, LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest,
-    LinkResult,
+    DOOR_LINK_PATH, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello,
+    LinkRefusal, LinkRequest, LinkResult,
 };
 use serde::Serialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Stdin, Stdout};
+use tokio::sync::{Mutex, mpsc};
+use tokio::task::JoinSet;
 
+use crate::moving::MOVE_ANSWER_WAIT;
 use crate::{CONTROL_ANSWER_WAIT, NoCore, post_to_door, running_core};
 
+const LAST_ANSWERS_WAIT: Duration = Duration::from_secs(1);
+
 pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
-    send(&LinkHello::of_this_crewdeck())?;
-    let mut requests = BufReader::new(tokio::io::stdin());
-    while let Some(line) = next_line(&mut requests).await? {
-        let request: LinkRequest = serde_json::from_slice(&line)
-            .map_err(|error| format!("the other computer sent an unknown request: {error}"))?;
-        send(&LinkAnswer {
-            id: request.id,
-            result: result(data_dir, request.ask).await,
-        })?;
+    let output = Arc::new(Mutex::new(tokio::io::stdout()));
+    send(&output, line_of(&LinkHello::of_this_crewdeck())?).await?;
+    let (lines, mut requests) = mpsc::channel(1);
+    tokio::spawn(read_lines(BufReader::new(tokio::io::stdin()), lines));
+    let mut answering = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(answered) = answering.join_next() => {
+                answered.map_err(|error| error.to_string())??;
+            }
+            line = requests.recv() => {
+                let Some(line) = line else { break };
+                let LinkRequest { id, ask } = serde_json::from_slice(&line?).map_err(|error| {
+                    format!("the other computer sent an unknown request: {error}")
+                })?;
+                let output = Arc::clone(&output);
+                let data_dir = data_dir.to_path_buf();
+                answering.spawn(async move {
+                    let result = result(&data_dir, ask).await;
+                    send(&output, answer_line(id, result)?).await
+                });
+            }
+        }
     }
+    let rest = async { while answering.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(LAST_ANSWERS_WAIT, rest).await;
     Ok(())
 }
 
-async fn next_line(requests: &mut BufReader<tokio::io::Stdin>) -> Result<Option<Vec<u8>>, String> {
+async fn read_lines(mut requests: BufReader<Stdin>, lines: mpsc::Sender<Result<Vec<u8>, String>>) {
+    while let Some(line) = next_line(&mut requests).await.transpose() {
+        let failed = line.is_err();
+        if lines.send(line).await.is_err() || failed {
+            return;
+        }
+    }
+}
+
+async fn next_line(requests: &mut BufReader<Stdin>) -> Result<Option<Vec<u8>>, String> {
     let mut line = Vec::new();
-    let most = u64::try_from(LINK_LINE_MAX_BYTES).unwrap_or(u64::MAX);
+    let most = u64::try_from(LINK_REQUEST_MAX_BYTES).unwrap_or(u64::MAX);
     requests
         .take(most)
         .read_until(b'\n', &mut line)
@@ -45,17 +76,38 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> LinkResult {
         }
         Err(NoCore::Failed(message)) => return refused(LinkRefusal::Failed, message),
     };
-    post_to_door(&control, DOOR_LINK_PATH, &ask, CONTROL_ANSWER_WAIT)
+    let wait = match ask {
+        LinkAsk::Request { .. } => MOVE_ANSWER_WAIT,
+        LinkAsk::About | LinkAsk::Changed { .. } => CONTROL_ANSWER_WAIT,
+    };
+    post_to_door(&control, DOOR_LINK_PATH, &ask, wait)
         .await
         .unwrap_or_else(|message| refused(LinkRefusal::Failed, message))
 }
 
-fn send(message: &impl Serialize) -> Result<(), String> {
+fn answer_line(id: u64, result: LinkResult) -> Result<Vec<u8>, String> {
+    let line = line_of(&LinkAnswer { id, result })?;
+    if line.len() <= LINK_ANSWER_MAX_BYTES {
+        return Ok(line);
+    }
+    let result = LinkResult::Refused {
+        reason: LinkRefusal::Failed,
+        message: "the answer is too large to send to another computer".to_owned(),
+    };
+    line_of(&LinkAnswer { id, result })
+}
+
+fn line_of(message: &impl Serialize) -> Result<Vec<u8>, String> {
     let mut line = serde_json::to_vec(message).map_err(|error| error.to_string())?;
     line.push(b'\n');
-    let mut output = std::io::stdout();
+    Ok(line)
+}
+
+async fn send(output: &Mutex<Stdout>, line: Vec<u8>) -> Result<(), String> {
+    let mut output = output.lock().await;
     output
         .write_all(&line)
-        .and_then(|()| output.flush())
-        .map_err(|error| error.to_string())
+        .await
+        .map_err(|error| error.to_string())?;
+    output.flush().await.map_err(|error| error.to_string())
 }

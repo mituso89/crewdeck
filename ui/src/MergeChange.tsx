@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 
 import type { MergeFiles, MergeReview } from "@contract";
 
-import { mergeFiles, mergeReview } from "./ipc";
+import { useCore } from "./core";
 import { MergeFileDiff } from "./MergeFileDiff";
 import { filesCount, LineCounts, MergeFileList, secretSummary } from "./MergeFileList";
 import { FindingPlace, findingsSummary, MergeFindings } from "./MergeFindings";
@@ -86,6 +86,7 @@ export function MergeChange({
   onOpen: () => void;
   children: ReactNode;
 }) {
+  const { mergeFiles, mergeReview } = useCore();
   const review = useLoaded(mergeReview, cardId);
   const files = useLoaded(mergeFiles, cardId);
   const [openIndex, setOpenIndex] = useState<number | null>(null);

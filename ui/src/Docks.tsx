@@ -3,6 +3,7 @@ import type { TaskSummary, TaskEvent } from "@contract";
 import { eventDot, eventWords, foldedEvent, formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { InlineText } from "./InlineText";
+import { EventOnComputer, OnComputer } from "./OnComputer";
 import { KeyTip } from "./Shortcuts";
 import type { GlanceProps } from "./TaskGlance";
 
@@ -20,9 +21,10 @@ interface TasksDockProps {
   onToggle: (event: { detail: number }) => void;
   onOpen: (task: TaskSummary) => void;
   glance: (task: TaskSummary) => GlanceProps;
+  now: number;
 }
 
-export function TasksDock({ tasks, waiting, keyOf, expanded, onToggle, onOpen, glance }: TasksDockProps) {
+export function TasksDock({ tasks, waiting, keyOf, expanded, onToggle, onOpen, glance, now }: TasksDockProps) {
   const groups = groupTasks(tasks);
   const working = groups.working.length;
   return (
@@ -56,6 +58,7 @@ export function TasksDock({ tasks, waiting, keyOf, expanded, onToggle, onOpen, g
                       />
                       <span className="key">{keyOf(task)}</span>
                       <span className="title">{task.title}</span>
+                      <OnComputer id={task.id} now={now} />
                     </button>
                   </div>
                 ))}
@@ -109,12 +112,13 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
       {expanded && (
         <div className="dock-list left" role="list" aria-label="Activity">
           {rows.map((event) => (
-            <div className="dock-row" key={event.seq} role="listitem">
+            <div className="dock-row" key={`${event.seq} ${event.taskId ?? ""} ${event.atMs}`} role="listitem">
               <span className="dot" style={{ background: `var(--${eventDot(event)})` }} />
               <span className="key">{keyOfEvent(event)}</span>
               <span className="title">
                 <InlineText text={eventWords(event)} />
               </span>
+              <EventOnComputer event={event} now={now} />
               <span className="age">{formatAge(now - event.atMs)}</span>
             </div>
           ))}
@@ -140,6 +144,7 @@ export function ActivityDock({ activity, keyOfTask, expanded, onToggle, now }: A
               <span className="title">
                 <InlineText text={eventWords(newest)} />
               </span>
+              <EventOnComputer event={newest} now={now} brief />
               <span className="mono age">{formatAge(now - newest.atMs)}</span>
             </>
           ) : (

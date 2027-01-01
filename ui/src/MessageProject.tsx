@@ -1,7 +1,8 @@
-import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useContext, useEffect, useRef, useState } from "react";
 
 import type { Project } from "@contract";
 
+import { OthersContext } from "./others";
 import type { Announcement } from "./useMessageProject";
 import { type ProjectLabel, projectLabel } from "./projectLabel";
 import { ChevronDown } from "./SettingsControls";
@@ -28,6 +29,7 @@ interface PickerProps {
 }
 
 function ProjectPicker({ projects, project, label, field, onChoose }: PickerProps) {
+  const computerOf = useContext(OthersContext).of;
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -118,7 +120,7 @@ function ProjectPicker({ projects, project, label, field, onChoose }: PickerProp
           onMouseDown={(event) => event.preventDefault()}
         >
           {projects.map((entry) => {
-            const { full } = projectLabel(entry, projects);
+            const { full } = projectLabel(entry, projects, computerOf);
             return (
               <div
                 key={entry.id}

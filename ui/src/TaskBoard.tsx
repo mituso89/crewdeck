@@ -1,7 +1,11 @@
+import { useContext } from "react";
+
 import type { TaskSummary } from "@contract";
 
 import { formatAge } from "./events";
 import { groupTasks } from "./groups";
+import { OnComputer, OutOfReach } from "./OnComputer";
+import { OthersContext } from "./others";
 import { KeyTip } from "./Shortcuts";
 
 function markClass(state: TaskSummary["state"]): string {
@@ -39,6 +43,7 @@ function Row({ task, keyOf, projectNameOf, isWithTester, now, onOpen }: RowProps
           <span className="title" title={task.title}>{task.title}</span>
           <span className="board-facts">
             <span className="board-project">{projectNameOf(task)}</span>
+            <OnComputer id={task.id} now={now} />
             {(task.state === "failed" || task.state === "cancelled") && (
               <span className="board-outcome">{task.state}</span>
             )}
@@ -81,6 +86,7 @@ interface TaskBoardProps extends RowContext {
 
 export function TaskBoard({ tasks, keyOf, projectNameOf, isWithTester, now, onClose, onMoved, onOpen }: TaskBoardProps) {
   const groups = groupTasks(tasks);
+  const away = useContext(OthersContext).list.filter((computer) => !computer.reachable);
   const row = { keyOf, projectNameOf, isWithTester, now, onOpen };
   return (
     <div className="stack wide">
@@ -100,6 +106,9 @@ export function TaskBoard({ tasks, keyOf, projectNameOf, isWithTester, now, onCl
             </button>
           </div>
         </div>
+        {away.map((computer) => (
+          <OutOfReach key={computer.id} computer={computer} now={now} />
+        ))}
         {tasks.length === 0 ? (
           <div className="board-empty">No tasks yet.</div>
         ) : (

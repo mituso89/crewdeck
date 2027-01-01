@@ -14,11 +14,12 @@ use std::time::Duration;
 use crewdeck_core::{Computers, SshSetup};
 use crewdeck_store::Store;
 use crewdeck_types::{
-    AddComputer, AddedComputer, ComputerConnection, ComputerProblem, ComputerView,
+    AddComputer, AddedComputer, AnswerCard, CardId, ComputerConnection, ComputerProblem,
+    ComputerView, CoreCommand, DeviceId, OtherComputer,
 };
 use tempfile::TempDir;
 
-const HELLO: &str = r#"echo '{"crewdeckLink":1,"version":"0.7.0"}'"#;
+const HELLO: &str = r#"echo '{"crewdeckLink":2,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {
@@ -55,7 +56,7 @@ impl OtherSide {
         };
         let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
         Self {
-            computers: Computers::new(store, setup),
+            computers: Computers::new(store, setup, DeviceId::new()),
             dir,
         }
     }
@@ -89,6 +90,37 @@ impl OtherSide {
         }
     }
 
+    async fn when(&self, what: impl Fn(&OtherComputer) -> bool) -> OtherComputer {
+        let mut changes = self.computers.subscribe_views();
+        let seen = async {
+            loop {
+                if let Some(other) = self.computers.others().into_iter().find(&what) {
+                    return other;
+                }
+                changes.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), seen)
+            .await
+            .unwrap()
+    }
+
+    async fn error_of_an_answer(&self) -> String {
+        let id = self.computers.list()[0].id;
+        let answer = AnswerCard {
+            card_id: CardId::new(),
+            option_id: None,
+            note: None,
+        };
+        let answered = self.computers.request(id, CoreCommand::AnswerCard(answer));
+        answered.await.err().unwrap().message
+    }
+
+    fn answers_asked(&self) -> usize {
+        let asked = fs::read_to_string(self.dir.path().join("home/asked")).unwrap();
+        asked.matches("answerCard").count()
+    }
+
     async fn until(&self, what: impl Fn(&ComputerConnection) -> bool) -> ComputerView {
         let mut changes = self.computers.subscribe();
         let seen = async {
@@ -109,6 +141,35 @@ impl OtherSide {
 fn answers(result: &str) -> String {
     format!(
         "read -r line; id=${{line#*:}}; id=${{id%%,*}}; echo \"$line\" >> \"$HOME/asked\"; echo '{{\"id\":'$id',\"result\":{result}}}'"
+    )
+}
+
+fn a_side_with_a_view(card_answer: &str) -> String {
+    let done = |kind: &str, value: &str| {
+        format!(
+            r#"{{"kind":"reply","reply":{{"kind":"done","answer":{{"kind":"{kind}","value":{value}}}}}}}"#
+        )
+    };
+    let snapshot = done(
+        "snapshot",
+        r#"{"lastSeq":7,"projects":[],"tasks":[],"taskKeys":[],"openCards":[],"activity":[],"exchange":null}"#,
+    );
+    let conversation = done("conversation", r#"{"messages":[],"cards":[]}"#);
+    format!(
+        r#"{HELLO}
+while read -r line; do
+  echo "$line" >> "$HOME/asked"
+  id=${{line#*:}}; id=${{id%%,*}}
+  case "$line" in
+    *'"kind":"about"'*) result='{ABOUT}' ;;
+    *'"after":null'*) result='{{"kind":"changed","mark":"one"}}' ;;
+    *'"kind":"changed"'*) continue ;;
+    *'"kind":"snapshot"'*) result='{snapshot}' ;;
+    *'"kind":"conversation"'*) result='{conversation}' ;;
+    *) {card_answer} ;;
+  esac
+  echo '{{"id":'$id',"result":'"$result"'}}'
+done"#
     )
 }
 
@@ -342,4 +403,74 @@ async fn an_address_added_twice_at_once_is_kept_once() {
     };
     assert_eq!(refused.message, "mac-mini is already in the list");
     assert_eq!(side.computers.list().len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_that_may_have_arrived_is_not_sent_again_and_says_so() {
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 1"));
+    side.add().await;
+    let seen = side.when(|other| other.reachable).await;
+    assert_eq!(seen.snapshot.last_seq, 7);
+
+    let error = side.error_of_an_answer().await;
+    assert!(
+        error.contains("does not know whether this was done there"),
+        "{error}"
+    );
+    let away = side.when(|other| !other.reachable).await;
+    assert_eq!(away.snapshot, seen.snapshot);
+    let error = side.error_of_an_answer().await;
+    assert!(error.contains("Nothing was sent"), "{error}");
+    side.when(|other| other.reachable).await;
+    assert_eq!(side.answers_asked(), 1);
+}
+
+#[tokio::test]
+async fn a_view_that_cannot_be_read_after_a_reconnect_keeps_the_time_of_the_last_one() {
+    let works = a_side_with_a_view("exit 1");
+    let side = OtherSide::with_cli(&works);
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    side.computers.stop().await;
+
+    let fails = works.replace(
+        r#"*'"kind":"snapshot"'*) result="#,
+        r#"*'"kind":"snapshot"'*) touch "$HOME/failed"; exit 1; result="#,
+    );
+    assert_ne!(fails, works);
+    side.set_cli(&fails);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    side.computers.start().await.unwrap();
+    let saved_at = side.computers.others()[0].seen_at_ms;
+    side.until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+        .await;
+    assert!(side.dir.path().join("home/failed").exists());
+    assert_eq!(side.computers.others()[0].seen_at_ms, saved_at);
+    side.computers.stop().await;
+    side.computers.start().await.unwrap();
+    assert_eq!(side.computers.others()[0].seen_at_ms, saved_at);
+}
+
+#[tokio::test]
+async fn an_answer_that_was_not_done_gives_the_words_of_the_other_side() {
+    let not_done = r#"result='{"kind":"notDone","error":{"message":"card is already resolved"}}'"#;
+    let side = OtherSide::with_cli(&a_side_with_a_view(not_done));
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    assert_eq!(side.error_of_an_answer().await, "card is already resolved");
+    assert!(side.computers.others()[0].reachable);
+}
+
+#[tokio::test]
+async fn a_crewdeck_that_fails_in_the_middle_of_an_answer_leaves_it_open_whether_it_was_done() {
+    let failed = r#"result='{"kind":"refused","reason":"failed","message":"no answer came"}'"#;
+    let side = OtherSide::with_cli(&a_side_with_a_view(failed));
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    let error = side.error_of_an_answer().await;
+    assert!(
+        error.contains("no answer came")
+            && error.contains("does not know whether this was done there"),
+        "{error}"
+    );
 }

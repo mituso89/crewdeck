@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crewdeck_store::{Reader, Store};
 use crewdeck_types::{CommandError, Computer, ComputerId};
 
+use super::place::Seen;
 use crate::{command_error, read};
 
 pub(super) struct SavedComputers(Arc<Store>);
@@ -14,6 +16,21 @@ impl SavedComputers {
 
     pub async fn list(&self) -> Result<Vec<Computer>, CommandError> {
         read(&self.0, Reader::computers).await
+    }
+
+    pub async fn last_views(&self) -> Result<HashMap<ComputerId, Seen>, CommandError> {
+        let views = read(&self.0, Reader::last_views).await?;
+        Ok(views
+            .into_iter()
+            .map(|saved| {
+                let seen = Seen {
+                    view: Arc::new(saved.view),
+                    noticed: saved.noticed,
+                    at_ms: saved.at_ms,
+                };
+                (saved.computer_id, seen)
+            })
+            .collect())
     }
 
     pub async fn add(&self, address: &str) -> Result<Computer, CommandError> {

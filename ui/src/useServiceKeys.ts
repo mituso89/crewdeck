@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import type { ServiceKey } from "@contract";
 
-import { addServiceKey, deleteServiceKey, replaceServiceKey, serviceKeys } from "./ipc";
+import { useCore } from "./core";
 import { useStoreList } from "./useStoreList";
 
 export interface ServiceKeyActions {
@@ -14,16 +14,17 @@ export interface ServiceKeyActions {
 }
 
 export function useServiceKeys(): ServiceKeyActions {
-  const { list, error, change } = useStoreList(serviceKeys);
+  const core = useCore();
+  const { list, error, change } = useStoreList(core.serviceKeys);
   const add = useCallback(
-    (service: string, name: string, value: string) => change(addServiceKey({ service, name, value })),
-    [change],
+    (service: string, name: string, value: string) => change(core.addServiceKey({ service, name, value })),
+    [change, core],
   );
   const replace = useCallback(
-    (serviceKeyId: string, value: string) => change(replaceServiceKey({ serviceKeyId, value })),
-    [change],
+    (serviceKeyId: string, value: string) => change(core.replaceServiceKey({ serviceKeyId, value })),
+    [change, core],
   );
-  const remove = useCallback((serviceKeyId: string) => change(deleteServiceKey(serviceKeyId)), [change]);
+  const remove = useCallback((serviceKeyId: string) => change(core.deleteServiceKey(serviceKeyId)), [change, core]);
 
   return { list, error, add, replace, remove };
 }

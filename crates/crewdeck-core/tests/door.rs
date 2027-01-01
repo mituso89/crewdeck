@@ -141,7 +141,7 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
     let core = open_core(dir.path(), Arc::new(QuietHost));
     let door = open_door(&core, DeviceId::new()).await;
     let control = control(dir.path());
-    let wrong = post(&control, "/link", "wrong", &LinkAsk::Ping).await;
+    let wrong = post(&control, "/link", "wrong", &LinkAsk::About).await;
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
     for let_in in [false, true, false] {
         core.store
@@ -149,7 +149,12 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
             .set_let_computers_in(let_in)
             .await
             .unwrap();
-        for ask in [LinkAsk::Ping, LinkAsk::About] {
+        let snapshot = Box::new(numbered(DeviceId::new(), CoreCommand::Snapshot));
+        for ask in [
+            LinkAsk::About,
+            LinkAsk::Changed { after: None },
+            LinkAsk::Request { request: snapshot },
+        ] {
             let answer: LinkResult = post(&control, "/link", &control.token, &ask)
                 .await
                 .json()
@@ -164,8 +169,14 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
                         "{message}"
                     );
                 }
-                LinkResult::Pong => assert!(let_in && ask == LinkAsk::Ping),
                 LinkResult::About { .. } => assert!(let_in && ask == LinkAsk::About),
+                LinkResult::Changed { .. } => {
+                    assert!(let_in && matches!(ask, LinkAsk::Changed { .. }));
+                }
+                LinkResult::Reply { .. } => {
+                    assert!(let_in && matches!(ask, LinkAsk::Request { .. }));
+                }
+                LinkResult::NotDone { error } => panic!("{error:?}"),
             }
         }
     }
@@ -271,7 +282,7 @@ async fn a_program_asks_the_door() {
     let response = send(&control, &control.token, &request).await;
     println!("status {}", response.status().as_u16());
     println!("{}", response.text().await.unwrap());
-    let link = post(&control, "/link", &control.token, &LinkAsk::Ping).await;
+    let link = post(&control, "/link", &control.token, &LinkAsk::About).await;
     println!("link {}", link.status().as_u16());
 }
 

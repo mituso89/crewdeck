@@ -7,6 +7,7 @@ mod directions;
 mod error;
 mod hooks;
 mod migrations;
+mod notice_marks;
 mod picture;
 mod queries;
 mod reader;
@@ -30,6 +31,7 @@ pub use attachments::{
 };
 pub use batches::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 pub use checks::WaitingCheck;
+pub use computers::SavedView;
 pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use hooks::{

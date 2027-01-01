@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+mod one_window;
+
 use std::fs;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -13,6 +15,7 @@ use crewdeck_core::{Computers, SshSetup};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, AddComputer, AddedComputer, AgentKind, ComputerConnection, ComputerProblem,
+    DeviceId,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -159,9 +162,18 @@ impl FarSide {
     }
 
     fn start_crewdeck(&self) -> CoreRun {
-        let turns = json!([immediate_turn()]);
+        self.start_crewdeck_with(&json!([immediate_turn()]))
+    }
+
+    fn start_crewdeck_with(&self, assistant_turns: &Value) -> CoreRun {
         fs::create_dir_all(self.path("core")).unwrap();
-        start_core(&self.path("core"), &self.data_dir(), &turns, &turns)
+        let crew_turns = json!([immediate_turn()]);
+        start_core(
+            &self.path("core"),
+            &self.data_dir(),
+            assistant_turns,
+            &crew_turns,
+        )
     }
 
     fn reasons_of_refusals(&self) -> Vec<String> {
@@ -176,7 +188,7 @@ impl FarSide {
             .stdin
             .take()
             .unwrap()
-            .write_all(b"{\"id\":1,\"ask\":{\"kind\":\"ping\"}}\n{\"id\":2,\"ask\":{\"kind\":\"about\"}}\n")
+            .write_all(b"{\"id\":1,\"ask\":{\"kind\":\"changed\",\"after\":null}}\n{\"id\":2,\"ask\":{\"kind\":\"about\"}}\n")
             .unwrap();
         let output = connect.wait_with_output().unwrap();
         String::from_utf8(output.stdout)
@@ -206,7 +218,7 @@ impl FarSide {
             system_config: None,
             folder: here.join("computers"),
         };
-        Computers::new(store, setup)
+        Computers::new(store, setup, DeviceId::new())
     }
 }
 

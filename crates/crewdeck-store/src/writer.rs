@@ -26,6 +26,7 @@ pub use moving::NewMovedTask;
 pub use requests::RequestStart;
 pub use second_targets::OpenedPullRequest;
 
+use crate::notice_marks::needing_cards;
 use crate::queries::CardOrigin;
 use crate::{
     AssistantAction, Error, MessageContent, Result, StartText, WaitingCard, attachments, hooks,
@@ -195,6 +196,14 @@ impl Writer {
         F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
     {
         self.write_with_hook(op, |_| {}).await
+    }
+
+    pub(crate) async fn write_quietly<T, F>(&self, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
+    {
+        self.run(op, |_| {}).await
     }
 
     async fn write_with_hook<T, F, H>(&self, op: F, hook: H) -> Result<T>
@@ -3448,11 +3457,13 @@ fn insert_task_card_in_tx(
     }) = &merge_record
     {
         let noticed = noticed_at(
+            tx,
+            card.task_id,
             details.need,
             &details.head,
-            last_needing_card(tx, card.task_id, *on_second_target)?,
+            *on_second_target,
             now,
-        );
+        )?;
         tx.execute(
             "UPDATE cards SET noticed_at_ms = ?1 WHERE id = ?2",
             params![noticed, card.id.to_string()],
@@ -3501,56 +3512,27 @@ fn insert_task_card_in_tx(
     Ok(card)
 }
 
-struct NeedingCard {
-    need: PullRequestNeed,
-    head: String,
-    noticed_at_ms: Option<i64>,
-}
-
 fn noticed_at(
-    need: Option<PullRequestNeed>,
-    head: &str,
-    last: Option<NeedingCard>,
-    now: i64,
-) -> Option<i64> {
-    let Some(need) = need else {
-        return Some(now);
-    };
-    last.filter(|last| last.need == need && last.head == head)
-        .and_then(|last| last.noticed_at_ms)
-}
-
-fn last_needing_card(
     tx: &Transaction<'_>,
     task_id: TaskId,
+    need: Option<PullRequestNeed>,
+    head: &str,
     on_second_target: bool,
-) -> Result<Option<NeedingCard>> {
-    let mut events = queries::events(tx, task_id)?;
-    if on_second_target {
-        events = second_target_events(&events);
-    }
-    let last = events.into_iter().rev().find_map(|event| match event.kind {
-        TaskEventKind::PullRequestMergeCardPosted {
-            card_id,
-            head,
-            need: Some(need),
-            ..
-        } => Some((card_id, head, need)),
-        _ => None,
-    });
-    let Some((card_id, head, need)) = last else {
+    now: i64,
+) -> Result<Option<i64>> {
+    let Some(need) = need else {
+        return Ok(Some(now));
+    };
+    let events = queries::pull_request_card_events(tx, task_id)?;
+    let last = needing_cards(&events, on_second_target).pop();
+    let Some(last) = last.filter(|last| last.needs_the_same(need, head)) else {
         return Ok(None);
     };
-    let noticed_at_ms = tx.query_row(
+    Ok(tx.query_row(
         "SELECT noticed_at_ms FROM cards WHERE id = ?1",
-        [card_id.to_string()],
+        [last.card_id.to_string()],
         |row| row.get(0),
-    )?;
-    Ok(Some(NeedingCard {
-        need,
-        head,
-        noticed_at_ms,
-    }))
+    )?)
 }
 
 fn insert_card(tx: &Transaction<'_>, draft: CardDraft, now: i64) -> Result<Card> {

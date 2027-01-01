@@ -1,3 +1,4 @@
+mod others;
 mod system;
 mod wsl;
 
@@ -9,6 +10,7 @@ use crewdeck_store::{Store, WaitingCard};
 use crewdeck_types::{CardPurpose, CommandError, NotificationProblem};
 use tokio::sync::watch;
 
+pub use others::OtherCardWatch;
 pub use system::SystemNotices;
 pub use wsl::WslNotices;
 
@@ -136,17 +138,24 @@ pub fn notices_for(cards: &[WaitingCard], switched_on: bool, in_front: bool) -> 
     if !switched_on || in_front {
         return Vec::new();
     }
-    cards.iter().map(notice).collect()
+    cards.iter().map(|card| notice(card, None)).collect()
 }
 
-fn notice(card: &WaitingCard) -> Notice {
+fn notice(card: &WaitingCard, computer: Option<&str>) -> Notice {
     let kind = match card.purpose {
         CardPurpose::Permission => "Permission needed",
         CardPurpose::Merge => "Merge decision needed",
         CardPurpose::Decision | CardPurpose::Note => "Decision needed",
     };
     Notice {
-        title: format!("{}: {}", card.task_key, short_title(&card.title)),
+        title: match computer {
+            Some(name) => format!(
+                "{} on {name}: {}",
+                short_title(&card.task_key),
+                short_title(&card.title)
+            ),
+            None => format!("{}: {}", card.task_key, short_title(&card.title)),
+        },
         body: kind.to_owned(),
     }
 }
@@ -166,6 +175,18 @@ fn short_title(title: &str) -> String {
     short.truncate(short.trim_end().len());
     short.push_str("...");
     short
+}
+
+async fn is_in_front<F>(in_front: &Arc<F>) -> Result<bool, CommandError>
+where
+    F: Fn() -> bool + Send + Sync + 'static,
+{
+    let in_front = Arc::clone(in_front);
+    tokio::task::spawn_blocking(move || in_front())
+        .await
+        .map_err(|error| CommandError {
+            message: error.to_string(),
+        })
 }
 
 pub struct CardWatch {
@@ -219,12 +240,7 @@ impl CardWatch {
         if !new_cards {
             return Ok(());
         }
-        let in_front = Arc::clone(in_front);
-        let in_front = tokio::task::spawn_blocking(move || in_front())
-            .await
-            .map_err(|error| CommandError {
-                message: error.to_string(),
-            })?;
+        let in_front = is_in_front(in_front).await?;
         let cards = self
             .store
             .writer()

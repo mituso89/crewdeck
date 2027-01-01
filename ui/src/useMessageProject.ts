@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Project } from "@contract";
+import type { OtherComputer, Project } from "@contract";
 
 import { projectLabel } from "./projectLabel";
 
@@ -42,13 +42,17 @@ export interface Announcement {
 
 const NO_PROJECTS: Project[] = [];
 
-export function useMessageProject(loaded: Project[] | undefined, onRemoved: (notice: string) => void) {
+export function useMessageProject(
+  loaded: Project[] | undefined,
+  computerOf: (projectId: string) => OtherComputer | null,
+  onRemoved: (notice: string) => void,
+) {
   const projects = loaded ?? NO_PROJECTS;
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [lastSentId, setLastSentId] = useState(readLastProject);
   const [announcement, setAnnouncement] = useState<Announcement>({ count: 0, text: "" });
   const project = resolveProject(projects, chosenId, lastSentId);
-  const label = useMemo(() => project && projectLabel(project, projects), [project, projects]);
+  const label = useMemo(() => project && projectLabel(project, projects, computerOf), [project, projects, computerOf]);
   const previous = useRef<{ id: string; name: string } | null>(null);
 
   const announce = useCallback((text: string) => {

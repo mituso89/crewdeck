@@ -1,28 +1,46 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crewdeck_process::{KeptOutput, ProcessTree, read_kept};
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use super::locked;
 use super::problem::LinkProblem;
 use super::ssh::{SshSetup, says_not_found};
-use super::wire::{LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRequest, LinkResult};
+use super::wire::{
+    LINK_ANSWER_MAX_BYTES, LINK_HELLO_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
+    LinkHello, LinkRequest, LinkResult,
+};
 
 const OPEN_WAIT: Duration = Duration::from_secs(60);
-const ANSWER_WAIT: Duration = Duration::from_secs(45);
 const END_WAIT: Duration = Duration::from_secs(5);
 const ERRORS_MAX_BYTES: usize = 8 * 1024;
 const LINES_BEFORE_HELLO: usize = 200;
+const LINES_ON_THE_WAY: usize = 16;
+
+#[derive(Default)]
+struct Asked {
+    last_id: u64,
+    waiting: HashMap<u64, oneshot::Sender<LinkResult>>,
+}
 
 pub(super) struct Link {
     address: String,
-    tree: ProcessTree,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
-    errors: JoinHandle<KeptOutput>,
-    last_id: u64,
+    lines: mpsc::Sender<Vec<u8>>,
+    asked: Arc<Mutex<Asked>>,
+    ended: watch::Receiver<Option<LinkProblem>>,
+    running: JoinHandle<()>,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.running.abort();
+    }
 }
 
 impl Link {
@@ -34,33 +52,126 @@ impl Link {
         else {
             return Err(LinkProblem::lost(address));
         };
-        let mut link = Self {
-            address: address.to_owned(),
+        let mut opening = Opening {
+            address,
             tree,
-            input,
             output: BufReader::new(output),
             errors: tokio::spawn(read_kept(errors, ERRORS_MAX_BYTES)),
-            last_id: 0,
         };
-        tokio::time::timeout(OPEN_WAIT, link.greeting())
+        tokio::time::timeout(OPEN_WAIT, opening.greeting())
             .await
             .unwrap_or_else(|_| Err(LinkProblem::too_slow(address)))?;
-        Ok(link)
+        let Opening { tree, output, .. } = opening;
+        Ok(Self::running(address, tree, input, output))
     }
 
+    fn running(
+        address: &str,
+        tree: ProcessTree,
+        input: ChildStdin,
+        output: BufReader<ChildStdout>,
+    ) -> Self {
+        let asked = Arc::new(Mutex::new(Asked::default()));
+        let (lines, to_send) = mpsc::channel(LINES_ON_THE_WAY);
+        let (end, ended) = watch::channel(None);
+        let name = address.to_owned();
+        let answered = Arc::clone(&asked);
+        let running = tokio::spawn(async move {
+            let _tree = tree;
+            let problem = tokio::select! {
+                () = send_lines(input, to_send) => LinkProblem::lost(&name),
+                problem = take_answers(&name, output, &answered) => problem,
+            };
+            end.send_replace(Some(problem));
+            locked(&answered).waiting.clear();
+        });
+        Self {
+            address: address.to_owned(),
+            lines,
+            asked,
+            ended,
+            running,
+        }
+    }
+
+    pub async fn ask(&self, ask: LinkAsk) -> Result<LinkResult, LinkProblem> {
+        let (reply, answer) = oneshot::channel();
+        let id = {
+            let mut asked = locked(&self.asked);
+            asked.last_id += 1;
+            let id = asked.last_id;
+            asked.waiting.insert(id, reply);
+            id
+        };
+        let sent = self.send(&LinkRequest { id, ask }).await;
+        if let Err(problem) = sent {
+            locked(&self.asked).waiting.remove(&id);
+            return Err(problem);
+        }
+        tokio::select! {
+            biased;
+            answer = answer => match answer {
+                Ok(answer) => Ok(answer),
+                Err(_) => Err(self.ended().await),
+            },
+            problem = self.ended() => Err(problem),
+        }
+    }
+
+    pub async fn ask_within(
+        &self,
+        ask: LinkAsk,
+        wait: Duration,
+    ) -> Result<LinkResult, LinkProblem> {
+        tokio::time::timeout(wait, self.ask(ask))
+            .await
+            .unwrap_or_else(|_| Err(LinkProblem::too_slow(&self.address)))
+    }
+
+    async fn send(&self, request: &LinkRequest) -> Result<(), LinkProblem> {
+        let mut line = serde_json::to_vec(request)
+            .map_err(|error| LinkProblem::not_sent(&self.address, &error))?;
+        line.push(b'\n');
+        if line.len() > LINK_REQUEST_MAX_BYTES {
+            return Err(LinkProblem::too_large(&self.address));
+        }
+        match self.lines.send(line).await {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.ended().await),
+        }
+    }
+
+    pub async fn ended(&self) -> LinkProblem {
+        let mut ended = self.ended.clone();
+        match ended.wait_for(Option::is_some).await {
+            Ok(problem) => problem.clone(),
+            Err(_) => None,
+        }
+        .unwrap_or_else(|| LinkProblem::lost(&self.address))
+    }
+}
+
+struct Opening<'a> {
+    address: &'a str,
+    tree: ProcessTree,
+    output: BufReader<ChildStdout>,
+    errors: JoinHandle<KeptOutput>,
+}
+
+impl Opening<'_> {
     async fn greeting(&mut self) -> Result<(), LinkProblem> {
         for _ in 0..LINES_BEFORE_HELLO {
-            let Some(line) = self.line().await else {
+            let Some(line) = next_line(&mut self.output, LINK_HELLO_MAX_BYTES).await else {
                 return Err(self.ended().await);
             };
             if says_not_found(&String::from_utf8_lossy(&line)) {
-                return Err(LinkProblem::no_cli(&self.address));
+                return Err(LinkProblem::no_cli(self.address));
             }
             if let Some(hello) = parsed::<LinkHello>(&line) {
-                return LinkProblem::of_versions(&self.address, &hello).map_or(Ok(()), Err);
+                return LinkProblem::of_versions(self.address, &hello).map_or(Ok(()), Err);
             }
         }
-        Err(LinkProblem::broken(&self.address))
+        Err(LinkProblem::broken(self.address))
     }
 
     async fn ended(&mut self) -> LinkProblem {
@@ -70,49 +181,45 @@ impl Link {
             (status.and_then(|status| status.code()), errors.text())
         };
         match tokio::time::timeout(END_WAIT, ended).await {
-            Ok((exit, errors)) => LinkProblem::of_ended_ssh(&self.address, exit, &errors),
-            Err(_) => LinkProblem::lost(&self.address),
+            Ok((exit, errors)) => LinkProblem::of_ended_ssh(self.address, exit, &errors),
+            Err(_) => LinkProblem::lost(self.address),
         }
     }
+}
 
-    pub async fn ask(&mut self, ask: LinkAsk) -> Result<LinkResult, LinkProblem> {
-        self.last_id += 1;
-        let id = self.last_id;
-        let mut line = serde_json::to_vec(&LinkRequest { id, ask })
-            .map_err(|error| LinkProblem::not_sent(&self.address, &error))?;
-        line.push(b'\n');
-        let answer = async {
-            self.input.write_all(&line).await.ok()?;
-            self.input.flush().await.ok()?;
-            self.line().await
+async fn send_lines(mut input: ChildStdin, mut lines: mpsc::Receiver<Vec<u8>>) {
+    while let Some(line) = lines.recv().await {
+        if input.write_all(&line).await.is_err() || input.flush().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn take_answers(
+    address: &str,
+    mut output: BufReader<ChildStdout>,
+    asked: &Mutex<Asked>,
+) -> LinkProblem {
+    while let Some(line) = next_line(&mut output, LINK_ANSWER_MAX_BYTES).await {
+        let Some(LinkAnswer { id, result }) = parsed(&line) else {
+            return LinkProblem::broken(address);
         };
-        let Ok(answer) = tokio::time::timeout(ANSWER_WAIT, answer).await else {
-            return Err(LinkProblem::too_slow(&self.address));
+        let Some(reply) = locked(asked).waiting.remove(&id) else {
+            return LinkProblem::broken(address);
         };
-        let answer = answer.ok_or_else(|| LinkProblem::lost(&self.address))?;
-        match parsed::<LinkAnswer>(&answer) {
-            Some(answer) if answer.id == id => Ok(answer.result),
-            _ => Err(LinkProblem::broken(&self.address)),
-        }
+        let _ = reply.send(result);
     }
+    LinkProblem::lost(address)
+}
 
-    pub async fn broken_while_idle(&mut self) -> LinkProblem {
-        match self.output.fill_buf().await {
-            Ok(unasked) if !unasked.is_empty() => LinkProblem::broken(&self.address),
-            Ok(_) | Err(_) => LinkProblem::lost(&self.address),
-        }
-    }
-
-    async fn line(&mut self) -> Option<Vec<u8>> {
-        let mut line = Vec::new();
-        let most = u64::try_from(LINK_LINE_MAX_BYTES).unwrap_or(u64::MAX);
-        (&mut self.output)
-            .take(most)
-            .read_until(b'\n', &mut line)
-            .await
-            .ok()?;
-        (line.last() == Some(&b'\n')).then_some(line)
-    }
+async fn next_line(output: &mut BufReader<ChildStdout>, most: usize) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    output
+        .take(u64::try_from(most).unwrap_or(u64::MAX))
+        .read_until(b'\n', &mut line)
+        .await
+        .ok()?;
+    (line.last() == Some(&b'\n')).then_some(line)
 }
 
 fn parsed<T: DeserializeOwned>(line: &[u8]) -> Option<T> {

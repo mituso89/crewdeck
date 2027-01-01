@@ -15,7 +15,7 @@ const ADDRESS_MAX_CHARS: usize = 255;
 const RESOLVED_MAX_BYTES: usize = 64 * 1024;
 const NOT_FOUND_THERE: &str = "crewdeck-cli-not-found";
 
-const OWN_SSH_SETTINGS: [(&str, &str); 18] = [
+const OWN_SSH_SETTINGS: [(&str, &str); 19] = [
     ("BatchMode", "yes"),
     ("StrictHostKeyChecking", "yes"),
     ("VerifyHostKeyDNS", "no"),
@@ -34,6 +34,7 @@ const OWN_SSH_SETTINGS: [(&str, &str); 18] = [
     ("ConnectTimeout", "15"),
     ("ServerAliveInterval", "5"),
     ("ServerAliveCountMax", "3"),
+    ("Compression", "yes"),
 ];
 
 const START_THERE: &str = concat!(

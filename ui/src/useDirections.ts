@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import type { Direction } from "@contract";
 
-import { addDirection, deleteDirection, directions, updateDirection } from "./ipc";
+import { useCore } from "./core";
 import { useStoreList } from "./useStoreList";
 
 export interface DirectionActions {
@@ -14,17 +14,18 @@ export interface DirectionActions {
 }
 
 export function useDirections(): DirectionActions {
-  const { list, error, change } = useStoreList(directions);
+  const core = useCore();
+  const { list, error, change } = useStoreList(core.directions);
   const add = useCallback(
-    (projectId: string | null, text: string) => change(addDirection({ projectId, text })),
-    [change],
+    (projectId: string | null, text: string) => change(core.addDirection({ projectId, text })),
+    [change, core],
   );
   const update = useCallback(
     (directionId: string, projectId: string | null, text: string) =>
-      change(updateDirection({ directionId, projectId, text })),
-    [change],
+      change(core.updateDirection({ directionId, projectId, text })),
+    [change, core],
   );
-  const remove = useCallback((directionId: string) => change(deleteDirection(directionId)), [change]);
+  const remove = useCallback((directionId: string) => change(core.deleteDirection(directionId)), [change, core]);
 
   return { list, error, add, update, remove };
 }

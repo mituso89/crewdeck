@@ -1,4 +1,4 @@
-import type { Project } from "@contract";
+import type { OtherComputer, Project } from "@contract";
 
 export interface ProjectLabel {
   name: string;
@@ -29,8 +29,23 @@ function distinctDetail(project: NamedProject, namesakes: NamedProject[]): strin
   return project.repoPath;
 }
 
-export function projectLabel(project: NamedProject, projects: NamedProject[]): ProjectLabel {
-  const namesakes = projects.filter((other) => other.name === project.name);
+type ComputerOf = (projectId: string) => OtherComputer | null;
+
+const onThisComputer: ComputerOf = () => null;
+
+export function projectLabel(
+  project: NamedProject,
+  projects: NamedProject[],
+  computerOf: ComputerOf = onThisComputer,
+): ProjectLabel {
+  const computer = computerOf(project.id);
+  const namesakes = projects.filter(
+    (other) => other.name === project.name && computerOf(other.id)?.id === computer?.id,
+  );
+  if (computer !== null) {
+    const detail = namesakes.length < 2 ? computer.name : `${computer.name}, ${distinctDetail(project, namesakes)}`;
+    return { name: project.name, detail, full: `${project.name} (${detail})` };
+  }
   if (namesakes.length < 2) {
     return { name: project.name, detail: null, full: project.name };
   }

@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import type { Attachment } from "@contract";
 
 import { fromBase64, isPicture, kindLabel, pictureUrl, sizeLabel, textOf, toBase64 } from "./attachments";
-import { attachmentContent, errorText } from "./ipc";
+import { useCore } from "./core";
+import { errorText } from "./ipc";
 
 export type ViewedContent = { base64: string } | { problem: string } | null;
 
@@ -122,6 +123,7 @@ function PictureGlyph() {
 }
 
 export function SentAttachments({ attachments }: { attachments: Attachment[] }) {
+  const { attachmentContent } = useCore();
   const [open, setOpen] = useState<{ attachment: Attachment; content: ViewedContent } | null>(null);
   const show = (attachment: Attachment) => {
     setOpen({ attachment, content: null });
