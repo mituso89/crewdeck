@@ -14,11 +14,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_core::{Computers, SshSetup};
+use crewdeck_core::{Computers, RemoteAccess, SshSetup};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AddComputer, AddedComputer, AnswerCard, CardId, ComputerConnection, ComputerProblem,
-    ComputerView, CoreCommand, DeviceId, OtherComputer,
+    ComputerView, CoreCommand, DeviceId, OtherComputer, UpdateComputer, UpdatedComputer,
 };
 use tempfile::TempDir;
 
@@ -56,6 +56,7 @@ impl OtherSide {
             user_config: None,
             system_config: None,
             folder: dir.path().join("computers"),
+            remote_access: RemoteAccess::only_from(dir.path().join("policy.json")),
         };
         let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
         Self {
@@ -73,6 +74,14 @@ impl OtherSide {
     fn set_cli(&self, text: &str) {
         let cli = "home/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli";
         script(&self.dir.path().join(cli), text);
+    }
+
+    fn set_policy(&self, text: Option<&str>) {
+        let path = self.dir.path().join("policy.json");
+        match text {
+            Some(text) => fs::write(path, text).unwrap(),
+            None => fs::remove_file(path).unwrap(),
+        }
     }
 
     fn set_resolve(&self, text: &str) {
@@ -245,6 +254,56 @@ async fn a_saved_computer_that_does_not_connect_still_warns_about_a_public_addre
             assert_eq!(public_host.as_deref(), expected, "{says}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_policy_stops_every_connection_to_another_computer_before_ssh_starts() {
+    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+    side.set_policy(Some(r#"{ "remoteAccess": false }"#));
+    let problem = side.problem().await;
+    assert!(
+        problem.message.starts_with(
+            "crewdeck does not connect to mac-mini: remote access is turned off on this computer by "
+        ),
+        "{problem:?}"
+    );
+    let input = UpdateComputer {
+        address: "mac-mini".to_owned(),
+    };
+    let updated = side.computers.update_there(&input).await.unwrap();
+    assert!(
+        matches!(&updated, UpdatedComputer::NotUpdated { problem } if problem.message.contains("turned off")),
+        "{updated:?}"
+    );
+    assert!(!side.dir.path().join("args").exists());
+}
+
+#[tokio::test]
+async fn an_open_connection_ends_with_the_policy_and_comes_back_without_it() {
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 0"));
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    side.set_policy(Some("broken"));
+    let view = side
+        .until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+        .await;
+    let ComputerConnection::NotConnected {
+        problem,
+        trying_again,
+        ..
+    } = view.connection
+    else {
+        panic!("connected");
+    };
+    assert!(!trying_again);
+    assert!(
+        problem.message.contains("counts as turned off"),
+        "{problem:?}"
+    );
+    side.when(|other| !other.reachable).await;
+    side.set_policy(None);
+    side.when(|other| other.reachable).await;
+    side.computers.stop().await;
 }
 
 #[tokio::test]

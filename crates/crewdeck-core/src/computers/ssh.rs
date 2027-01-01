@@ -9,6 +9,7 @@ use crewdeck_types::ComputerId;
 use tokio::process::Command;
 
 use super::problem::{LinkProblem, ProblemKind};
+use crate::RemoteAccess;
 
 const CONFIG_FILE: &str = "ssh-config";
 const ADDRESS_MAX_CHARS: usize = 255;
@@ -74,26 +75,30 @@ pub(super) fn says_not_found(line: &str) -> bool {
     line.trim() == NOT_FOUND_THERE
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SshSetup {
     pub program: PathBuf,
     pub user_config: Option<PathBuf>,
     pub system_config: Option<PathBuf>,
     pub folder: PathBuf,
+    pub remote_access: RemoteAccess,
 }
 
 impl SshSetup {
     #[must_use]
-    pub fn of_this_computer(data_dir: &Path) -> Self {
+    pub fn of_this_computer(data_dir: &Path, remote_access: RemoteAccess) -> Self {
         Self {
             program: PathBuf::from("ssh"),
             user_config: dirs::home_dir().map(|home| home.join(".ssh").join("config")),
             system_config: system_config(),
             folder: data_dir.join("computers"),
+            remote_access,
         }
     }
 
-    pub(super) async fn ready(&self) -> Result<Ssh, LinkProblem> {
+    pub(super) async fn ready(&self, address: &str) -> Result<Ssh, LinkProblem> {
+        let allowed = self.remote_access.require().await;
+        allowed.map_err(|why| LinkProblem::off_by_policy(address, &why))?;
         let Ok(launch) = resolve_command(&self.program).await else {
             return Err(LinkProblem::new(
                 ProblemKind::NoSsh,
@@ -252,8 +257,15 @@ mod tests {
             user_config: Some(user),
             system_config: Some(system),
             folder: dir.path().join("computers"),
+            remote_access: crate::RemoteAccess::only_from(dir.path().join("policy.json")),
         };
-        let settings = setup.ready().await.unwrap().resolved("box").await.unwrap();
+        let settings = setup
+            .ready("box")
+            .await
+            .unwrap()
+            .resolved("box")
+            .await
+            .unwrap();
         let value = |name: &str| {
             let found = settings
                 .lines()

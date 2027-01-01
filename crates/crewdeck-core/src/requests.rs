@@ -17,14 +17,14 @@ use crate::agent_checks::{check_agent, check_agents, picture_support};
 use crate::legacy_key::{LegacyKey, LegacyKeyState};
 use crate::numbered::RunningRequests;
 use crate::{
-    AgentChecks, AgentProfiles, CodeHosts, Hooks, SecretStore, ServiceKeys, TaskMover,
-    add_project_check, answer_card, attachment_content, card_sharing, clean_check_folder,
-    command_error, conversation, create_schedule, crew_models, delete_project_check,
-    delete_schedule, merge_file_diff, merge_files, merge_review, open_forge, read,
-    remove_card_link, remove_second_target, remove_ticket_settings, schedules, set_builder_model,
-    set_care, set_check_minutes, set_reviewer_agent, set_reviewer_model, set_schedule_paused,
-    set_second_target, set_ticket_settings, settle_assistant_agent, share_card, snapshot,
-    start_task_again, steer_task, submit_text, task_record,
+    AgentChecks, AgentProfiles, CodeHosts, Hooks, RemoteAccess, SecretStore, ServiceKeys,
+    TaskMover, add_project_check, answer_card, attachment_content, card_sharing,
+    clean_check_folder, command_error, conversation, create_schedule, crew_models,
+    delete_project_check, delete_schedule, merge_file_diff, merge_files, merge_review, open_forge,
+    read, remove_card_link, remove_second_target, remove_ticket_settings, schedules,
+    set_builder_model, set_care, set_check_minutes, set_reviewer_agent, set_reviewer_model,
+    set_schedule_paused, set_second_target, set_ticket_settings, settle_assistant_agent,
+    share_card, snapshot, start_task_again, steer_task, submit_text, task_record,
 };
 
 pub type Crew = CrewSupervisor<AcpRuntime>;
@@ -46,6 +46,7 @@ pub struct CoreParts {
     pub profiles: AgentProfiles,
     pub check_profiles: HashMap<AgentKind, AgentProfile>,
     pub inside_wsl: bool,
+    pub remote_access: RemoteAccess,
     pub host: Arc<dyn Host>,
 }
 
@@ -63,6 +64,7 @@ pub struct Core {
     pub check_profiles: HashMap<AgentKind, AgentProfile>,
     pub checks: AgentChecks,
     pub inside_wsl: bool,
+    pub remote_access: RemoteAccess,
     pub host: Arc<dyn Host>,
     legacy_key: LegacyKey,
     crew: watch::Sender<Option<Crew>>,
@@ -164,6 +166,20 @@ impl Look {
     }
 }
 
+const fn needs_remote_access(command: &CoreCommand) -> bool {
+    matches!(
+        command,
+        CoreCommand::MovePreview { .. }
+            | CoreCommand::MoveTask(_)
+            | CoreCommand::MovedTasks
+            | CoreCommand::OpenMovedTask(_)
+            | CoreCommand::SetAppSwitch(SetAppSwitch {
+                switch: AppSwitch::LetComputersIn,
+                on: true,
+            })
+    )
+}
+
 fn refused(error: impl std::fmt::Display) -> CommandError {
     CommandError {
         message: error.to_string(),
@@ -186,6 +202,7 @@ impl Core {
             profiles,
             check_profiles,
             inside_wsl,
+            remote_access,
             host,
         } = parts;
         let service_keys = Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets));
@@ -203,6 +220,7 @@ impl Core {
             check_profiles,
             checks: AgentChecks::default(),
             inside_wsl,
+            remote_access,
             host,
             legacy_key: LegacyKey::default(),
             crew: watch::Sender::new(None),
@@ -250,6 +268,9 @@ impl Core {
     pub(crate) async fn act(&self, command: CoreCommand) -> Result<Outcome, CommandError> {
         let store = &self.store;
         let writer = store.writer();
+        if needs_remote_access(&command) {
+            self.remote_access.require().await?;
+        }
         let answer = match command {
             CoreCommand::Snapshot => return Ok(Outcome::Look(Look::Snapshot)),
             CoreCommand::Conversation => return Ok(Outcome::Look(Look::Conversation)),

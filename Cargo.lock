@@ -1058,6 +1058,7 @@ dependencies = [
  "tokio-util",
  "tower-http",
  "windows 0.62.2",
+ "windows-registry",
 ]
 
 [[package]]

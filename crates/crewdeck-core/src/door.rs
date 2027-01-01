@@ -230,6 +230,8 @@ async fn request(
 ) -> std::result::Result<Json<CoreReply>, Refusal> {
     let Json(request) = request.map_err(|error| Refusal::new(error.status(), error.body_text()))?;
     if request.device_id != state.device_id {
+        let allowed = state.core.remote_access.require().await;
+        allowed.map_err(|error| Refusal(StatusCode::FORBIDDEN, error))?;
         computers_are_let_in(&state.core)
             .await
             .map_err(|error| Refusal(StatusCode::FORBIDDEN, error))?;
@@ -270,35 +272,50 @@ async fn keep_door(core: Arc<Core>, device_id: DeviceId, mut quitting: watch::Re
     }
     let mut changes = core.store.subscribe_changes();
     let mut door = None;
-    let mut let_in = false;
+    let mut asked_for = false;
+    let mut was_wanted = false;
     loop {
         match read(&core.store, Reader::settings).await {
-            Ok(settings) if settings.let_computers_in != let_in => {
-                let_in = settings.let_computers_in;
-                if let Some(open) = door.take() {
-                    Door::close(open).await;
-                }
-                if let_in {
-                    door = Door::open(Arc::clone(&core), device_id)
-                        .await
-                        .inspect_err(|error| {
-                            eprintln!("crewdeck: other computers cannot be let in: {error}");
-                        })
-                        .ok();
-                }
-            }
-            Ok(_) => {}
+            Ok(settings) => asked_for = settings.let_computers_in,
             Err(error) => eprintln!(
                 "crewdeck: the setting for other computers could not be read: {}",
                 error.message
             ),
         }
+        let is_wanted = asked_for
+            && tokio::select! {
+                biased;
+                _ = quitting.wait_for(|quit| *quit) => break,
+                allowed = core.remote_access.require() => allowed.is_ok(),
+            };
+        if is_wanted != was_wanted {
+            was_wanted = is_wanted;
+            if let Some(open) = door.take() {
+                Door::close(open).await;
+            }
+            if is_wanted {
+                door = Door::open(Arc::clone(&core), device_id)
+                    .await
+                    .inspect_err(|error| {
+                        eprintln!("crewdeck: other computers cannot be let in: {error}");
+                    })
+                    .ok();
+            }
+        }
+        let policy_changed = async {
+            if is_wanted {
+                core.remote_access.until_turned_off().await;
+            } else {
+                core.remote_access.until_allowed().await;
+            }
+        };
         tokio::select! {
             biased;
             _ = quitting.wait_for(|quit| *quit) => break,
             changed = changes.changed() => if changed.is_err() || core.store.is_closed() {
                 break;
             },
+            () = policy_changed, if asked_for => {}
         }
     }
     if let Some(open) = door {

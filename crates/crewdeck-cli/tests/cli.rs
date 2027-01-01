@@ -456,6 +456,16 @@ fn a_data_folder_held_without_a_control_server_refuses_run_and_say_but_serves_re
         assert_eq!(stderr.lines().count(), 1, "{stderr}");
         assert!(stderr.contains(expected), "{stderr}");
     }
+    std::fs::write(data.join("policy.json"), r#"{ "remoteAccess": false }"#).unwrap();
+    let say = run_cli(&data, &["say", "hello"]);
+    let stderr = String::from_utf8_lossy(&say.stderr);
+    assert!(
+        !say.status.success()
+            && stderr
+                .contains("takes no commands: remote access is turned off on this computer by ")
+            && !stderr.contains("turn on Let my other computers in"),
+        "{stderr}"
+    );
     assert!(!data.join("cli-control.json").exists());
     assert!(
         tasks_json.status.success(),

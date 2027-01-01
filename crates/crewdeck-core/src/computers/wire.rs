@@ -147,6 +147,7 @@ pub enum LinkRefusal {
     NotRunning,
     CannotAnswerOthers,
     TurnedOff,
+    OffByPolicy,
     #[serde(other)]
     Failed,
 }

@@ -83,6 +83,7 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> Result<LinkResult, String> {
         Err(NoCore::WithoutControl(message)) => {
             return refused(LinkRefusal::CannotAnswerOthers, message);
         }
+        Err(NoCore::OffByPolicy(message)) => return refused(LinkRefusal::OffByPolicy, message),
         Err(NoCore::Failed(message)) => return refused(LinkRefusal::Failed, message),
     };
     if !matches!(ask, LinkAsk::Update { .. }) && !control.running.fits_this_crewdeck() {

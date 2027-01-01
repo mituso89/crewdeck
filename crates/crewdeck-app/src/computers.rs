@@ -143,3 +143,11 @@ pub(crate) async fn request_on_computer_command(
 ) -> Result<CoreAnswer, CommandError> {
     request_on_computer(&state, computer_id, command).await
 }
+
+#[tauri::command(rename = "remote_access_problem")]
+pub(crate) async fn remote_access_problem_command(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<String>, CommandError> {
+    let allowed = state.core.remote_access.require().await;
+    Ok(allowed.err().map(|error| error.message))
+}

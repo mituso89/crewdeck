@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crewdeck_app::{Notice, NoticeError, NoticeService, Notices, OtherCardWatch};
-use crewdeck_core::{Computers, SshSetup};
+use crewdeck_core::{Computers, RemoteAccess, SshSetup};
 use crewdeck_store::{PullRequestCardDetails, Store};
 use crewdeck_types::{
     AddComputer, AddedComputer, Card, CardShape, Conversation, DecisionOption, DeviceId,
@@ -210,6 +210,7 @@ impl Fixture {
             user_config: None,
             system_config: None,
             folder: self.dir.path().join("computers"),
+            remote_access: RemoteAccess::only_from(self.dir.path().join("policy.json")),
         };
         let computers = Arc::new(Computers::new(Arc::clone(&store), setup, DeviceId::new()));
         let service: Arc<dyn NoticeService> = Arc::<RecordingService>::clone(&self.service);

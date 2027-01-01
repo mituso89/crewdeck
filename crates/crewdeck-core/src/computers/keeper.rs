@@ -10,7 +10,7 @@ use super::about::CHANGE_WAIT;
 use super::link::Link;
 use super::network::public_host;
 use super::place::Place;
-use super::problem::{LinkProblem, plain};
+use super::problem::{LinkProblem, ProblemKind, plain};
 use super::ssh::SshSetup;
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
 
@@ -107,6 +107,11 @@ impl Keeper {
             if problem.trying_again_helps() {
                 tokio::select! {
                     () = tokio::time::sleep(retry) => retry = (retry * 2).min(LAST_RETRY),
+                    () = self.place.wake.notified() => {}
+                }
+            } else if problem.kind == ProblemKind::OffByPolicy {
+                tokio::select! {
+                    () = self.setup.remote_access.until_allowed() => {}
                     () = self.place.wake.notified() => {}
                 }
             } else {

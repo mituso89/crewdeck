@@ -1,4 +1,4 @@
-use crewdeck_types::{ComputerProblem, UpdateThere};
+use crewdeck_types::{CommandError, ComputerProblem, UpdateThere};
 
 use super::ssh::terminal_command;
 use super::wire::{LinkRefusal, Outdated};
@@ -18,6 +18,7 @@ pub(super) enum ProblemKind {
     NoCli,
     Versions,
     Refused,
+    OffByPolicy,
     Lost,
 }
 
@@ -51,11 +52,12 @@ impl LinkProblem {
                 | ProblemKind::UnknownHostKey
                 | ProblemKind::ChangedHostKey
                 | ProblemKind::SignInRefused
+                | ProblemKind::OffByPolicy
         )
     }
 
     pub fn may_have_arrived(&self) -> bool {
-        self.kind == ProblemKind::Lost
+        matches!(self.kind, ProblemKind::Lost | ProblemKind::OffByPolicy)
     }
 
     pub fn shown(&self, address: &str) -> ComputerProblem {
@@ -160,6 +162,13 @@ impl LinkProblem {
         )
     }
 
+    pub fn off_by_policy(address: &str, why: &CommandError) -> Self {
+        Self::new(
+            ProblemKind::OffByPolicy,
+            format!("crewdeck does not connect to {address}: {}.", why.message),
+        )
+    }
+
     pub fn lost(address: &str) -> Self {
         Self::new(
             ProblemKind::Lost,
@@ -217,6 +226,10 @@ impl LinkProblem {
             ),
             LinkRefusal::TurnedOff => format!(
                 "crewdeck on {address} does not let other computers in; {HOW_TO_LET_COMPUTERS_IN}."
+            ),
+            LinkRefusal::OffByPolicy => format!(
+                "crewdeck on {address} lets no other computer in. It says: {}.",
+                plain(message)
             ),
             LinkRefusal::Failed => {
                 format!("crewdeck on {address} could not answer: {}", plain(message))

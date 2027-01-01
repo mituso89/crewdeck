@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
     AgentProfiles, AwakeKeeper, Computers, Core, CoreParts, DataDirLock, DoorKeeper, HookDriver,
-    Host, KEYS_IN_MEMORY_NOTICE, SecretStore, SshSetup, SystemAwake, command_error, inside_wsl,
-    read, system_secret_store, watch_work,
+    Host, KEYS_IN_MEMORY_NOTICE, RemoteAccess, SecretStore, SshSetup, SystemAwake, command_error,
+    inside_wsl, read, system_secret_store, watch_work,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -69,6 +69,7 @@ struct StateParts {
     check_profiles: HashMap<AgentKind, AgentProfile>,
     check_root: PathBuf,
     inside_wsl: bool,
+    remote_access: RemoteAccess,
     notices: Arc<Notices>,
     follow_assistant: FollowAssistant,
     update: UpdateApp,
@@ -112,6 +113,7 @@ impl AppState {
                 check_profiles: default_agent_profiles(),
                 check_root,
                 inside_wsl,
+                remote_access: RemoteAccess::of_this_computer(inside_wsl),
                 notices: Arc::new(Notices::new(system_notices(inside_wsl))),
                 follow_assistant,
                 update,
@@ -146,6 +148,7 @@ impl AppState {
                 check_profiles,
                 check_root,
                 inside_wsl: inside_wsl(),
+                remote_access: only_policy_of(path),
                 notices,
                 follow_assistant: Box::new(|_| {}),
                 update: Box::new(|_| None),
@@ -162,6 +165,7 @@ impl AppState {
             check_profiles,
             check_root,
             inside_wsl,
+            remote_access,
             notices,
             follow_assistant,
             update,
@@ -183,18 +187,23 @@ impl AppState {
             profiles,
             check_profiles,
             inside_wsl,
+            remote_access: remote_access.clone(),
             host: Arc::new(host),
         });
         Ok(Self {
             computers: Arc::new(Computers::new(
                 Arc::clone(&core.store),
-                SshSetup::of_this_computer(&core.data_dir),
+                SshSetup::of_this_computer(&core.data_dir, remote_access),
                 device_id,
             )),
             core: Arc::new(core),
             notices,
         })
     }
+}
+
+fn only_policy_of(database: &Path) -> RemoteAccess {
+    RemoteAccess::only_from(database.with_file_name("policy.json"))
 }
 
 fn default_agent_profiles() -> HashMap<AgentKind, AgentProfile> {
@@ -843,6 +852,7 @@ pub fn run() -> Result<(), StartupError> {
             computers::other_computers_command,
             computers::other_conversations_command,
             computers::request_on_computer_command,
+            computers::remote_access_problem_command,
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,
@@ -956,6 +966,7 @@ mod tests {
                 check_profiles,
                 check_root: dir.to_path_buf(),
                 inside_wsl: false,
+                remote_access: only_policy_of(&dir.join("crewdeck.db")),
                 notices: Arc::new(Notices::new(system_notices(false))),
                 follow_assistant: Box::new(move |retry| {
                     follow_assistant_setting(follower.clone(), retry);
