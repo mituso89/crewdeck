@@ -212,6 +212,33 @@ impl FarSide {
             .collect()
     }
 
+    fn runs_a_newer_connection_version(&self) {
+        let control = self.data_dir().join(crewdeck_core::CONTROL_FILE);
+        let mut text: Value = serde_json::from_slice(&fs::read(&control).unwrap()).unwrap();
+        let newer = text["running"]["crewdeckLink"].as_u64().unwrap() + 1;
+        text["running"] = json!({ "crewdeckLink": newer, "version": "9.9.9" });
+        fs::write(&control, text.to_string()).unwrap();
+    }
+
+    fn answer_to(&self, ask: &Value) -> Option<Value> {
+        let mut connect = cli_command(&self.data_dir())
+            .arg("connect")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut input = connect.stdin.take().unwrap();
+        writeln!(input, "{}", json!({ "id": 1, "ask": ask })).unwrap();
+        let answer = BufReader::new(connect.stdout.take().unwrap())
+            .lines()
+            .nth(1)
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap());
+        drop(input);
+        connect.wait().unwrap();
+        answer
+    }
+
     fn pids(&self) -> Vec<String> {
         let pids = fs::read_to_string(self.path("pids")).unwrap_or_default();
         pids.lines().map(str::to_owned).collect()
@@ -557,6 +584,42 @@ async fn a_cli_with_an_older_connection_version_is_named_with_the_command_to_upd
         refused.message.contains("does not let other computers in"),
         "{refused:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_crewdeck_newer_than_its_cli_gets_no_question_but_the_one_about_an_update() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let about = json!({ "kind": "about" });
+    let update = json!({ "kind": "update", "start": false });
+    let kind = |ask| {
+        side.answer_to(ask)
+            .map(|answer| answer["result"]["kind"].clone())
+    };
+    assert_eq!(kind(&about), Some(json!("about")));
+    let computers = side.computers();
+    add(&computers, "box").await;
+    self::about(&computers).await;
+
+    side.runs_a_newer_connection_version();
+    assert_eq!(kind(&about), None);
+    assert_eq!(kind(&update), Some(json!("update")));
+    computers.check_again(computers.list()[0].id).unwrap();
+    let found = until(&computers, |connection| {
+        matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.versions_differ)
+    })
+    .await;
+    let ComputerConnection::NotConnected { problem, .. } = found else {
+        panic!("{found:?}");
+    };
+    assert!(
+        problem
+            .message
+            .contains("how to update crewdeck-cli on box"),
+        "{problem:?}"
+    );
+    assert!(!problem.message.contains("9.9.9"), "{problem:?}");
+    computers.stop().await;
 }
 
 #[test]

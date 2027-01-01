@@ -299,17 +299,53 @@ async fn an_update_that_fails_there_says_why_and_can_be_pressed_again() {
 }
 
 #[tokio::test]
-async fn an_app_without_a_newer_release_shows_how_to_update_its_separate_cli() {
+async fn a_cli_older_than_the_app_that_runs_there_is_named_with_its_command() {
+    let only_the_cli = r#"{"crewdeckLink":2,"version":"0.6.9","running":3}"#;
+    let side = side_that_answers(only_the_cli, &[app(r#"{"kind":"idle"}"#)]);
+    let problem = side.problem().await;
+    assert!(
+        problem
+            .message
+            .starts_with("crewdeck-cli 0.6.9 on mac-mini")
+            && problem
+                .message
+                .ends_with("Update crewdeck-cli on mac-mini."),
+        "{problem:?}"
+    );
+    let pressed = side.not_updated().await;
+    assert_eq!(pressed, (problem.message, problem.update.clone()));
+    assert!(!side.asked().contains(r#""start":true"#));
+    let (text, start_again) = command(problem.update);
+    assert!(text.contains("_linux_x64.tar.gz"), "{text}");
+    assert!(!text.contains("service"), "{text}");
+    assert!(!start_again);
+}
+
+#[tokio::test]
+async fn two_versions_there_that_this_computer_cannot_bring_together_get_words_only() {
+    for (running, says) in [
+        (4, "Update crewdeck on this computer first"),
+        (3, "Start crewdeck on mac-mini again"),
+    ] {
+        let hello = format!(r#"{{"crewdeckLink":3,"version":"0.7.0","running":{running}}}"#);
+        let side = side_that_answers(&hello, &[]);
+        let problem = side.problem().await;
+        assert!(
+            problem.message.contains("crewdeck-cli on mac-mini") && problem.message.contains(says),
+            "{problem:?}"
+        );
+        assert!(problem.versions_differ);
+        assert_eq!(problem.update, None);
+        assert_eq!(side.not_updated().await, (problem.message, None));
+        assert_eq!(side.asked(), "");
+    }
+}
+
+#[tokio::test]
+async fn an_app_without_a_newer_release_says_where_to_get_one() {
     let side = side_that_answers(OLDER, &[app(r#"{"kind":"upToDate"}"#)]);
     let (message, update) = side.not_updated().await;
     assert!(message.contains("found no newer release"), "{message}");
-    let (text, start_again) = command(update);
-    assert!(text.contains("_linux_x64.tar.gz"), "{text}");
-    assert!(!start_again);
-
-    let on_a_mac = app(r#"{"kind":"upToDate"}"#).replace("linuxX64", "macApp");
-    let side = side_that_answers(OLDER, &[on_a_mac]);
-    let (message, update) = side.not_updated().await;
     assert!(
         message.contains("github.com/mituso89/crewdeck/releases"),
         "{message}"

@@ -51,10 +51,20 @@ pub(super) async fn with_way_to_update(
     hello: &LinkHello,
     problem: LinkProblem,
 ) -> LinkProblem {
-    if hello.crewdeck_link > LINK_VERSION {
+    if hello.crewdeck_link >= LINK_VERSION {
         return problem;
     }
     match ask(link, false).await {
+        Ok((_, cli)) if hello.only_the_cli_is_older() => {
+            let program = cli.map(|cli| CliInstall {
+                runs_as_service: false,
+                ..cli
+            });
+            with_command(
+                problem,
+                program.and_then(command).map(|command| (command, false)),
+            )
+        }
         Ok((Some(app), _)) if app.block.is_none() => LinkProblem {
             update: Some(UpdateThere::Button),
             ..problem
@@ -102,8 +112,8 @@ async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, Link
     let Some(problem) = LinkProblem::of_versions(address, &hello) else {
         return Ok(UpdatedComputer::Fits);
     };
-    if hello.crewdeck_link > LINK_VERSION {
-        return Err(problem);
+    if hello.crewdeck_link >= LINK_VERSION || hello.only_the_cli_is_older() {
+        return Err(with_way_to_update(&link, &hello, problem).await);
     }
     let mut start = true;
     let mut coming = None;
@@ -148,7 +158,10 @@ async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, Link
                 }
             }
             UpdateStep::Checking | UpdateStep::Available { .. } => {}
-            UpdateStep::UpToDate => return Err(no_newer_release(problem, cli)),
+            UpdateStep::UpToDate => {
+                let problem = problem.and("The crewdeck app there found no newer release.");
+                return Err(with_command(problem, None));
+            }
             UpdateStep::Failed { message } => {
                 return Err(LinkProblem {
                     message: format!("crewdeck on {address} was not updated. {}", plain(&message)),
@@ -179,19 +192,6 @@ fn by_command(
         Some(_) => None,
     };
     with_command(problem, found)
-}
-
-fn no_newer_release(problem: LinkProblem, cli: Option<CliInstall>) -> LinkProblem {
-    let separate =
-        cli.filter(|cli| matches!(cli.package, CliPackage::LinuxX64 | CliPackage::LinuxArm64));
-    let problem = problem.and("The crewdeck app there found no newer release.");
-    match separate.and_then(command) {
-        Some(command) => with_command(
-            problem.and("Its crewdeck-cli is a file of its own, so update that one."),
-            Some((command, false)),
-        ),
-        None => with_command(problem, None),
-    }
 }
 
 fn with_command(problem: LinkProblem, found: Option<(String, bool)>) -> LinkProblem {

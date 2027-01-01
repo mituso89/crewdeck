@@ -8,6 +8,7 @@ use crate::door::HOW_TO_LET_COMPUTERS_IN;
 
 const OTHER_SIDE_MAX_CHARS: usize = 300;
 const TOO_OLD_EXIT: i32 = 2;
+const SETTINGS_PLACE: &str = "under Settings > General";
 const LOST_ON_THE_WAY: &str = "UNKNOWN port 65535";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,20 +180,36 @@ impl LinkProblem {
     }
 
     pub fn of_versions(address: &str, hello: &LinkHello) -> Option<Self> {
+        let program = if hello.only_the_cli_is_older() {
+            "crewdeck-cli"
+        } else {
+            "crewdeck"
+        };
         let place = match hello.crewdeck_link.cmp(&LINK_VERSION) {
-            Ordering::Equal => return None,
+            Ordering::Equal => {
+                let text = if hello.running? > LINK_VERSION {
+                    format!(
+                        "crewdeck-cli on {address} and crewdeck here are both older than the crewdeck that runs on {address}. Update crewdeck on this computer first, {SETTINGS_PLACE}. Then crewdeck shows here how to update crewdeck-cli on {address}."
+                    )
+                } else {
+                    format!(
+                        "crewdeck-cli on {address} is newer than the crewdeck that runs there and than crewdeck here. Start crewdeck on {address} again, and update crewdeck on this computer, {SETTINGS_PLACE}."
+                    )
+                };
+                return Some(Self::new(ProblemKind::Versions, text));
+            }
             Ordering::Less => format!("on {address}"),
-            Ordering::Greater => "on this computer, under Settings > General".to_owned(),
+            Ordering::Greater => format!("on this computer, {SETTINGS_PLACE}"),
         };
         let theirs = match plain(&hello.version) {
-            version if version.is_empty() => "An older crewdeck".to_owned(),
-            version => format!("crewdeck {version}"),
+            version if version.is_empty() => format!("An older {program}"),
+            version => format!("{program} {version}"),
         };
         let ours = env!("CARGO_PKG_VERSION");
         Some(Self::new(
             ProblemKind::Versions,
             format!(
-                "{theirs} on {address} and crewdeck {ours} here cannot talk to each other. Update crewdeck {place}."
+                "{theirs} on {address} and crewdeck {ours} here cannot talk to each other. Update {program} {place}."
             ),
         ))
     }
@@ -331,6 +348,7 @@ mod tests {
                 &LinkHello {
                     crewdeck_link,
                     version,
+                    running: None,
                 },
             )
         };

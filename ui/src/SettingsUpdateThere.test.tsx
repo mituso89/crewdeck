@@ -143,6 +143,25 @@ describe("a computer with an older crewdeck", () => {
     expect(pressed()).toHaveLength(2);
   });
 
+  it("shows the command of a press whose sign-in was refused, and only once", async () => {
+    const refused: ComputerProblem = {
+      message: "mac-mini refused the sign-in. Run the command below in a terminal.",
+      command: "ssh mac-mini",
+      update: null,
+      versionsDiffer: false,
+    };
+    const shown = () => [
+      text().split(refused.message).length - 1,
+      [...container.querySelectorAll(".command-pill")].map((pill) => pill.textContent),
+    ];
+    await render([row(older)]);
+    await act(async () => update()?.click());
+    await act(async () => finish({ kind: "notUpdated", problem: refused }));
+    expect(shown()).toEqual([1, ["ssh mac-mini"]]);
+    await change([row(refused)]);
+    expect(shown()).toEqual([1, ["ssh mac-mini"]]);
+  });
+
   it("shows the command to run there when only the CLI runs there", async () => {
     await render([row(byCommand)]);
     expect(update()).toBeNull();

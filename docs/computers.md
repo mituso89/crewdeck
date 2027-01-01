@@ -132,8 +132,10 @@ This computer writes the command itself and takes no text for it from the other 
 
 - crewdeck there must be running and must [let your other computers in](#let-your-other-computers-in), also for an update.
 - A `crewdeck-cli` that you took out of an AppImage is a file of its own, which `Update there` does not replace.
-  When the app there is up to date and only that file is older, the row shows the command for it.
-- After you put a new `crewdeck-cli` in place, the old crewdeck goes on until it is started again, and its version is the one that counts.
+  When the app there is up to date and only that file is older, the row names `crewdeck-cli` on that computer and shows the command for it.
+  When crewdeck on this computer is older than that app too, update this computer first; the row shows the command after that.
+- After you put a new `crewdeck-cli` in place, the old crewdeck goes on until it is started again.
+  When the two have different versions of the connection, this computer does not connect to them, and the row says what to do.
 - For any other kind of install, and for a crewdeck from before version 0.7, install the newer version there by hand; see [Install](install.md).
 
 ### Data from a newer crewdeck

@@ -36,7 +36,7 @@ pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
                 let output = Arc::clone(&output);
                 let data_dir = data_dir.to_path_buf();
                 answering.spawn(async move {
-                    let result = result(&data_dir, ask).await;
+                    let result = result(&data_dir, ask).await?;
                     send(&output, answer_line(id, result)?).await
                 });
             }
@@ -75,8 +75,8 @@ async fn next_line(requests: &mut BufReader<Stdin>) -> Result<Option<Vec<u8>>, S
     Ok((line.last() == Some(&b'\n')).then_some(line))
 }
 
-async fn result(data_dir: &Path, ask: LinkAsk) -> LinkResult {
-    let refused = |reason, message| LinkResult::Refused { reason, message };
+async fn result(data_dir: &Path, ask: LinkAsk) -> Result<LinkResult, String> {
+    let refused = |reason, message| Ok(LinkResult::Refused { reason, message });
     let control = match running_core(data_dir).await {
         Ok(control) => control,
         Err(NoCore::NotRunning(message)) => return refused(LinkRefusal::NotRunning, message),
@@ -85,16 +85,22 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> LinkResult {
         }
         Err(NoCore::Failed(message)) => return refused(LinkRefusal::Failed, message),
     };
+    if !matches!(ask, LinkAsk::Update { .. }) && !control.running.fits_this_crewdeck() {
+        return Err(
+            "the crewdeck that runs here and this crewdeck-cli have different connection versions"
+                .to_owned(),
+        );
+    }
     let wait = match ask {
         LinkAsk::Request { .. } => MOVE_ANSWER_WAIT,
         LinkAsk::About | LinkAsk::Changed { .. } | LinkAsk::Update { .. } => CONTROL_ANSWER_WAIT,
     };
     match post_to_door(&control, DOOR_LINK_PATH, &ask, wait).await {
-        Ok(LinkResult::Update { app, .. }) => LinkResult::Update {
+        Ok(LinkResult::Update { app, .. }) => Ok(LinkResult::Update {
             app,
             cli: Some(cli_install(data_dir).await),
-        },
-        Ok(result) => result,
+        }),
+        Ok(result) => Ok(result),
         Err(message) => refused(LinkRefusal::Failed, message),
     }
 }

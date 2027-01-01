@@ -41,11 +41,12 @@ export function UpdateThere({ address, name, problem, isNew = false }: UpdateThe
   return (
     <>
       {error && <div className="settings-error">{error}</div>}
-      {notUpdated && (
+      {notUpdated && notUpdated.message !== problem?.message && (
         <div className="settings-error" role="alert">
           {notUpdated.message}
         </div>
       )}
+      {notUpdated?.command && notUpdated.command !== problem?.command && <CommandToRun command={notUpdated.command} />}
       {(busy || way?.kind === "button") && (
         <div className="update-there">
           <button

@@ -13,6 +13,8 @@ pub const LINK_ANSWER_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub struct LinkHello {
     pub crewdeck_link: u32,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<u32>,
 }
 
 impl LinkHello {
@@ -21,14 +23,30 @@ impl LinkHello {
         Self {
             crewdeck_link: LINK_VERSION,
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            running: None,
         }
     }
 
     #[must_use]
     pub fn of_the_older(running: Option<Self>) -> Self {
-        running
-            .filter(|running| running.crewdeck_link < LINK_VERSION)
-            .unwrap_or_else(Self::of_this_crewdeck)
+        let own = Self::of_this_crewdeck();
+        let Some(running) = running.filter(|running| !running.fits_this_crewdeck()) else {
+            return own;
+        };
+        let link = running.crewdeck_link;
+        Self {
+            running: Some(link),
+            ..if link < LINK_VERSION { running } else { own }
+        }
+    }
+
+    #[must_use]
+    pub fn fits_this_crewdeck(&self) -> bool {
+        self.crewdeck_link == LINK_VERSION
+    }
+
+    pub(super) fn only_the_cli_is_older(&self) -> bool {
+        self.crewdeck_link < LINK_VERSION && self.running == Some(LINK_VERSION)
     }
 }
 
@@ -199,13 +217,22 @@ mod tests {
         let hello = |crewdeck_link| LinkHello {
             crewdeck_link,
             version: "0.1.0".to_owned(),
+            running: None,
         };
         let own = LinkHello::of_this_crewdeck();
         assert_eq!(LinkHello::of_the_older(None), own);
-        for same_or_newer in [LINK_VERSION, LINK_VERSION + 1] {
-            assert_eq!(LinkHello::of_the_older(Some(hello(same_or_newer))), own);
+        assert_eq!(LinkHello::of_the_older(Some(hello(LINK_VERSION))), own);
+        for (running, older) in [
+            (LINK_VERSION + 1, own),
+            (LINK_VERSION - 1, hello(LINK_VERSION - 1)),
+        ] {
+            assert_eq!(
+                LinkHello::of_the_older(Some(hello(running))),
+                LinkHello {
+                    running: Some(running),
+                    ..older
+                }
+            );
         }
-        let older = hello(LINK_VERSION - 1);
-        assert_eq!(LinkHello::of_the_older(Some(older.clone())), older);
     }
 }
