@@ -14,6 +14,7 @@ import {
   missedTitle,
   openTasksText,
   type PlainCopy,
+  stillRunsText,
   stoppedText,
   takenOverChip,
   type TakenOverCopy,
@@ -38,7 +39,9 @@ export function LiveCopy({ computer, copy, actions }: LiveCopyProps) {
   const now = Date.now();
   const status = copyStatus(copy, now);
   const problem = copyProblem(copy);
-  const canTakeOver = connection.kind === "notConnected" && copy.kind === "from";
+  const isAway = connection.kind === "notConnected" && copy.kind === "from";
+  const stillRuns = isAway && connection.problem.stillRuns;
+  const canTakeOver = isAway && !stillRuns;
   const leave = () => {
     setError(null);
     setAsking(false);
@@ -64,6 +67,7 @@ export function LiveCopy({ computer, copy, actions }: LiveCopyProps) {
           onChange={(on) => run(() => actions.setCopy(id, on), leave)}
         />
       </div>
+      {stillRuns && <div className="settings-status detail">{stillRunsText(name)}</div>}
       {problem && <div className="agent-warning">{problem}</div>}
       {leftOut(copy).map((text) => (
         <div key={text} className="agent-warning">

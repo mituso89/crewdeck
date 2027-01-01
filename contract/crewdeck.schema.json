@@ -965,6 +965,12 @@
             "told": {
               "type": "boolean"
             },
+            "notToldBecause": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "there": {
               "anyOf": [
                 {
@@ -1013,11 +1019,15 @@
         },
         "versionsDiffer": {
           "type": "boolean"
+        },
+        "stillRuns": {
+          "type": "boolean"
         }
       },
       "required": [
         "message",
-        "versionsDiffer"
+        "versionsDiffer",
+        "stillRuns"
       ]
     },
     "ComputerTool": {

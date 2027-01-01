@@ -38,6 +38,10 @@ export function leftOut(copy: PlainCopy): string[] {
   return copy.kind === "inSync" || copy.kind === "from" ? copy.leftOut : [];
 }
 
+export function stillRunsText(name: string): string {
+  return `crewdeck still runs on ${name}, so its work cannot be taken over now.`;
+}
+
 export function takeOverText(name: string, copiedAtMs: number, now: number): string {
   return `The tasks, cards and conversation of ${name} open here, as they were at ${seenText(copiedAtMs, now)}, and the work goes on here. When ${name} hears of this, it stops. Keys and sign-ins do not come along.`;
 }
@@ -46,10 +50,11 @@ export function takenOverChip({ working }: TakenOverCopy): StatusChipView {
   return working ? { label: "Works here now", tone: "accent" } : { label: "Needs a folder", tone: "hot" };
 }
 
-export function takenOverSentence({ copiedAtMs, told }: TakenOverCopy, address: string, now: number): string {
+export function takenOverSentence({ copiedAtMs, told, notToldBecause }: TakenOverCopy, address: string, now: number): string {
   const from = typeof copiedAtMs === "number" ? `Taken over from the copy of ${seenText(copiedAtMs, now)}.` : "Taken over from its copy.";
   if (!told) {
-    return `${from} The old crewdeck at ${address} has not heard of this yet; crewdeck keeps trying to tell it.`;
+    const why = notToldBecause ? ` The last try failed: ${notToldBecause}` : "";
+    return `${from} The old crewdeck at ${address} has not heard of this yet; crewdeck keeps trying to tell it.${why}`;
   }
   return `${from} ${address} knows and has stopped.`;
 }

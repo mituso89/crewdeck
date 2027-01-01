@@ -76,6 +76,7 @@ pub enum ComputerCopy {
         projects: Vec<TakenOverProject>,
         working: bool,
         told: bool,
+        not_told_because: Option<String>,
         there: Option<TakenOver>,
     },
 }

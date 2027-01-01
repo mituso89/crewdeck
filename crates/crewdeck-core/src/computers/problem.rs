@@ -18,7 +18,14 @@ pub(crate) enum ProblemKind {
     NoCli,
     Versions,
     Refused,
+    TurnedAway,
     Lost,
+}
+
+impl ProblemKind {
+    fn comes_from_a_running_crewdeck(self) -> bool {
+        matches!(self, Self::Versions | Self::TurnedAway)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +76,7 @@ impl LinkProblem {
             command,
             update: self.update.clone(),
             versions_differ: self.kind == ProblemKind::Versions,
+            still_runs: self.kind.comes_from_a_running_crewdeck(),
         }
     }
 
@@ -222,7 +230,11 @@ impl LinkProblem {
                 format!("crewdeck on {address} could not answer: {}", plain(message))
             }
         };
-        Self::new(ProblemKind::Refused, text)
+        let kind = match reason {
+            LinkRefusal::CannotAnswerOthers | LinkRefusal::TurnedOff => ProblemKind::TurnedAway,
+            LinkRefusal::NotRunning | LinkRefusal::Failed => ProblemKind::Refused,
+        };
+        Self::new(kind, text)
     }
 }
 

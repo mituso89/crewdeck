@@ -190,7 +190,7 @@ export type ComputerCopy =
   | { kind: "notYet"; problem?: string | null }
   | { kind: "inSync"; copiedAtMs: number; leftOut: string[] }
   | { kind: "from"; copiedAtMs: number; problem?: string | null; leftOut: string[] }
-  | { kind: "takenOver"; copiedAtMs?: number | null; projects: TakenOverProject[]; working: boolean; told: boolean; there?: TakenOver | null };
+  | { kind: "takenOver"; copiedAtMs?: number | null; projects: TakenOverProject[]; working: boolean; told: boolean; notToldBecause?: string | null; there?: TakenOver | null };
 
 export type ComputerId = string;
 
@@ -199,6 +199,7 @@ export interface ComputerProblem {
   command?: string | null;
   update?: UpdateThere | null;
   versionsDiffer: boolean;
+  stillRuns: boolean;
 }
 
 export type ComputerTool = "git" | "gh";

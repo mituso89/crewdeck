@@ -28,7 +28,7 @@ const connected: ComputerConnection = {
 };
 const away: ComputerConnection = {
   kind: "notConnected",
-  problem: { message: "mac-mini cannot be reached.", command: null, update: null, versionsDiffer: false },
+  problem: { message: "mac-mini cannot be reached.", command: null, update: null, versionsDiffer: false, stillRuns: false },
   tryingAgain: true,
   publicHost: null,
 };
@@ -158,6 +158,20 @@ describe("a live copy of another computer", () => {
     await click("Take over");
     expect(invokeMock).toHaveBeenLastCalledWith("take_over_computer", { computerId: "c1" });
   });
+
+  it("offers no take over while the last answer shows that crewdeck still runs there", async () => {
+    const copy: ComputerCopy = { kind: "from", copiedAtMs: at("14:05"), problem: null, leftOut: [] };
+    const message = "crewdeck on mac-mini does not let other computers in.";
+    const turnedOff: ComputerConnection = { ...away, problem: { ...away.problem, message, stillRuns: true } };
+    await render(copy, turnedOff);
+    expect(text()).toContain(message);
+    expect(text()).toContain("crewdeck still runs on mac-mini, so its work cannot be taken over now.");
+    expect(button("Take over mac-mini")).toBeUndefined();
+    await act(async () => root.render(null));
+    await render(copy, away);
+    expect(text()).not.toContain("still runs");
+    expect(button("Take over mac-mini")).toBeDefined();
+  });
 });
 
 describe("work that was taken over", () => {
@@ -194,6 +208,15 @@ describe("work that was taken over", () => {
     expect(text()).toContain("1 thing never reached the copy");
     expect(text()).toContain("14:07 HA-3 Newer commits in Add a flag");
     expect(button("Choose the folder of harbor")).toBeUndefined();
+  });
+
+  it("says why the old computer could not be told until it was told", async () => {
+    const why = "crewdeck 0.7.0 on mac-mini and crewdeck 0.8.0 here cannot talk to each other.";
+    await render(takenOver({ notToldBecause: why }));
+    expect(text()).toContain(`crewdeck keeps trying to tell it. The last try failed: ${why}`);
+    await act(async () => root.render(null));
+    await render(takenOver({ told: true }));
+    expect(text()).not.toContain("The last try failed");
   });
 
   it("does not say that the old crewdeck is gone when it stopped without a list", async () => {

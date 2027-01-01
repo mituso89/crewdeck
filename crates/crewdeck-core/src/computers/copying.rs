@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 
 use super::link::Link;
 use super::place::{Place, Signals};
+use super::problem::LinkProblem;
 use super::ssh::SshSetup;
 use super::{Taken, locked};
 use crate::copies::{
@@ -273,6 +274,26 @@ fn took_over(taken: &Taken) -> CopyAsk {
     }
 }
 
+async fn tell_once(setup: &SshSetup, device_id: DeviceId, taken: &Taken) -> Result<(), String> {
+    let address = taken.told().address;
+    let link = Link::open(setup, &address)
+        .await
+        .map_err(|problem| problem.message)?;
+    let answer = ask_copy(&link, device_id, took_over(taken))
+        .await
+        .map_err(|error| error.message)?;
+    match answer {
+        CopyAnswer::Stopped { there } => taken.note_told(there).map_err(|error| {
+            format!(
+                "The answer of {address} could not be saved: {}",
+                error.message
+            )
+        }),
+        CopyAnswer::OtherComputer => Err(format!("Another crewdeck answered at {address}.")),
+        _ => Err(LinkProblem::broken(&address).message),
+    }
+}
+
 pub(super) async fn tell_the_old_one(
     setup: SshSetup,
     device_id: DeviceId,
@@ -281,20 +302,15 @@ pub(super) async fn tell_the_old_one(
 ) {
     let mut again = FIRST_TELL_AGAIN;
     while !taken.told().done {
-        if let Ok(link) = Link::open(&setup, &taken.told().address).await {
-            let answer = ask_copy(&link, device_id, took_over(&taken)).await;
-            if let Ok(CopyAnswer::Stopped { there }) = answer {
-                match taken.note_told(there) {
-                    Ok(()) => {
-                        Signals::tell(&signals.connections);
-                        return;
-                    }
-                    Err(error) => eprintln!(
-                        "crewdeck: the answer of the old computer could not be saved: {}",
-                        error.message
-                    ),
-                }
-            }
+        let changed = match tell_once(&setup, device_id, &taken).await {
+            Ok(()) => true,
+            Err(why) => taken.note_not_told(why),
+        };
+        if changed {
+            Signals::tell(&signals.connections);
+        }
+        if taken.told().done {
+            return;
         }
         tokio::time::sleep(again).await;
         again = (again * 2).min(LAST_TELL_AGAIN);

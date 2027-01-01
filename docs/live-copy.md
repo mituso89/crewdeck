@@ -61,6 +61,9 @@ A computer that keeps no copy never makes it wait.
 ## Take over
 
 The `Take over` button is there when the computer is not connected and there is a whole copy.
+It is not there while the last answer of that computer shows that its crewdeck still runs: the two connection versions differ, or it does not let other computers in.
+The row then says so, and names what to do: update the crewdeck that is too old, or turn on `Let my other computers in` there.
+When the computer stops answering, or crewdeck no longer runs there, the button is there again.
 
 1. Press `Take over`, read the sentence, and press it again.
    The tasks, cards and conversation of that computer open here under its name with `(taken over)`.
@@ -79,7 +82,8 @@ Sign in to the agents and add the keys on this computer that the work needs; see
 ### Before you take over while only the network is down
 
 This computer cannot tell a broken computer from a broken network: both show `Not connected`.
-So check first whether the other computer still runs:
+Only a computer that answers with another version, or that refuses this one, is known to run, and then there is no `Take over`.
+In every other case, check first whether the other computer still runs:
 
 1. If the network will be back soon, wait.
    The other computer goes on with its work, and nothing is lost.
@@ -108,6 +112,7 @@ When this crewdeck is older, it says so, and you update it first.
 
 Each take over has a number that is higher than the one before.
 This computer keeps trying to reach the old one at its address, and tells it the number.
+Until that worked, the row says why the last try failed.
 When another crewdeck answers at that address, for example on a new machine with the same name, the old one still counts as not told.
 If the old computer comes back under another address, add it there: crewdeck tells it the number first.
 
@@ -155,6 +160,9 @@ You also need it when you switched the copy off, or removed the computer, while 
   See [Before you take over while only the network is down](#before-you-take-over-while-only-the-network-is-down).
 - A command that you allow for a crewmate yourself is not held back; see [Permission cards](guide.md#permission-cards).
 - You cannot take over a computer that is connected.
+- A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
+- Right after crewdeck stops there, its last answer can still say that it runs: `Take over` comes back by itself after about 20 seconds, or press `Check again`.
+- When an older crewdeck runs there but does not answer the question about its update, this computer does not count it as running, so check that yourself before you take over.
 - A task whose crewmate runs in Devin's cloud comes along, but not the session in the cloud.
 - Holding back a crewmate in the cloud was tested with a scripted agent, not with Devin's cloud itself.
 - When a task gets another target branch before its first commit, the copy can still name the old one, so check the target branch of such a task after a take over.

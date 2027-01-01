@@ -72,6 +72,7 @@ pub struct ComputerProblem {
     pub command: Option<String>,
     pub update: Option<UpdateThere>,
     pub versions_differ: bool,
+    pub still_runs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

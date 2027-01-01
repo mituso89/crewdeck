@@ -147,6 +147,7 @@ pub(crate) struct Taken {
     list: CopyList,
     copied_at_ms: Option<i64>,
     told: Mutex<Told>,
+    not_told_because: Mutex<Option<String>>,
     tried: Mutex<HashMap<ProjectId, Tried>>,
     shown: Mutex<(Vec<TakenOverProject>, bool)>,
     follow: Mutex<Option<mpsc::UnboundedReceiver<bool>>>,
@@ -188,6 +189,7 @@ impl Taken {
             list,
             copied_at_ms,
             told: Mutex::new(told),
+            not_told_because: Mutex::default(),
             tried: Mutex::default(),
             shown: Mutex::default(),
             follow: Mutex::new(Some(follow)),
@@ -206,6 +208,9 @@ impl Taken {
             projects,
             working,
             told: told.done,
+            not_told_because: locked(&self.not_told_because)
+                .clone()
+                .filter(|_| !told.done),
             there: told.there.clone(),
         }
     }
@@ -227,6 +232,14 @@ impl Taken {
         self.folder.save_told(&told).map_err(failed)?;
         *locked(&self.told) = told;
         Ok(())
+    }
+
+    pub fn note_not_told(&self, why: String) -> bool {
+        let why = Some(why);
+        let mut shown = locked(&self.not_told_because);
+        let changed = *shown != why;
+        *shown = why;
+        changed
     }
 
     fn is_without_folder(&self, repo_path: &str) -> bool {

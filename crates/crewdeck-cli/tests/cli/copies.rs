@@ -210,8 +210,35 @@ impl TwoComputers {
     }
 
     async fn when_out_of_reach(&self) -> ComputerView {
-        self.when(|computer| matches!(computer.connection, ComputerConnection::NotConnected { .. }))
-            .await
+        let lost = self
+            .when(|computer| matches!(computer.connection, ComputerConnection::NotConnected { .. }))
+            .await;
+        if matches!(&lost.connection, ComputerConnection::NotConnected { problem, .. } if problem.still_runs)
+        {
+            self.here.check_again(self.id).unwrap();
+        }
+        self.when(|computer| {
+            matches!(&computer.connection, ComputerConnection::NotConnected { problem, .. } if !problem.still_runs)
+        })
+        .await
+    }
+
+    async fn when_still_running(&self) -> ComputerView {
+        self.when(|computer| {
+            matches!(&computer.connection, ComputerConnection::NotConnected { problem, .. } if problem.still_runs)
+                && matches!(computer.copy, ComputerCopy::From { .. })
+        })
+        .await
+    }
+
+    async fn when_not_told_because(&self, why: &str) {
+        self.when(|computer| {
+            matches!(
+                &computer.copy,
+                ComputerCopy::TakenOver { not_told_because: Some(reason), .. } if reason.contains(why)
+            )
+        })
+        .await;
     }
 
     async fn when_told(&self) -> Option<TakenOver> {
@@ -1342,5 +1369,70 @@ async fn the_old_computer_hears_of_the_take_over_first_also_at_another_address()
     add(&two.here, "attic").await;
     let there = two.when_told().await.unwrap();
     assert_eq!(there.number, 1);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crewdeck_that_still_runs_is_not_taken_over_and_the_row_says_why_it_was_not_told() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.side.let_computers_in("off");
+    two.when_still_running().await;
+    let refused = two.here.take_over(two.id).await.unwrap_err().message;
+    assert!(
+        refused.contains("still runs on box")
+            && refused.contains("turn on Let my other computers in"),
+        "{refused}"
+    );
+
+    two.here.stop().await;
+    two.side.let_computers_in("on");
+    let cli = two.side.path("bin/crewdeck-cli");
+    let fitting = fs::read(&cli).unwrap();
+    two.side.says_an_older_connection_version();
+    two.start_here_again().await;
+    two.when_still_running().await;
+    let refused = two.here.take_over(two.id).await.unwrap_err().message;
+    assert!(
+        refused.contains("still runs on box") && refused.contains("Update crewdeck on box."),
+        "{refused}"
+    );
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    two.when_not_told_because("crewdeck is not running on box")
+        .await;
+    two.start_there_again();
+    two.when_not_told_because("cannot talk to each other").await;
+    fs::write(&cli, fitting).unwrap();
+    assert_eq!(two.when_told().await.unwrap().number, 1);
+    let copy = two.here.list().remove(0).copy;
+    assert!(
+        matches!(
+            copy,
+            ComputerCopy::TakenOver {
+                not_told_because: None,
+                ..
+            }
+        ),
+        "{copy:?}"
+    );
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_stops_answering_after_a_version_difference_can_be_taken_over() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.here.stop().await;
+    two.side.says_an_older_connection_version();
+    two.start_here_again().await;
+    two.when_still_running().await;
+    assert!(two.here.take_over(two.id).await.is_err());
+
+    two.side.server.kill().unwrap();
+    two.side.server.wait().unwrap();
+    two.when_out_of_reach().await;
+    let taken = two.here.take_over(two.id).await.unwrap();
+    assert_eq!(taken[0].name, "box (taken over)");
     two.here.stop().await;
 }

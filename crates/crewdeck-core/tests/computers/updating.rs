@@ -1,8 +1,11 @@
 use std::fs;
 
-use crewdeck_types::{AddedComputer, UpdateComputer, UpdateThere, UpdatedComputer};
+use crewdeck_types::{
+    AddedComputer, ComputerConnection, UpdateComputer, UpdateThere, UpdatedComputer,
+};
+use tokio::task::JoinSet;
 
-use super::OtherSide;
+use super::{OtherSide, a_side_with_a_view};
 
 const OLDER: &str = r#"{"crewdeckLink":1,"version":"0.6.9"}"#;
 const CLI: &str = r#"{"package":"linuxX64","needsAdmin":true,"runsAsService":true}"#;
@@ -30,8 +33,15 @@ fn only_cli(cli: &str) -> String {
 }
 
 fn side_that_answers(hello: &str, answers: &[String]) -> OtherSide {
-    let side = OtherSide::with_cli(&format!(
-        r#"echo '{hello}'
+    let side = OtherSide::new();
+    side.now_answers(hello, answers);
+    side
+}
+
+impl OtherSide {
+    fn now_answers(&self, hello: &str, answers: &[String]) {
+        self.set_cli(&format!(
+            r#"echo '{hello}'
 n=0
 while read -r line; do
   echo "$line" >> "$HOME/asked"
@@ -41,12 +51,10 @@ while read -r line; do
   id=${{line#*:}}; id=${{id%%,*}}
   echo '{{"id":'$id',"result":'"$result"'}}'
 done"#
-    ));
-    fs::write(side.dir.path().join("home/answers"), answers.join("\n")).unwrap();
-    side
-}
+        ));
+        fs::write(self.dir.path().join("home/answers"), answers.join("\n")).unwrap();
+    }
 
-impl OtherSide {
     fn asked(&self) -> String {
         fs::read_to_string(self.dir.path().join("home/asked")).unwrap_or_default()
     }
@@ -382,6 +390,69 @@ async fn the_three_versions_decide_together_which_side_to_update() {
                 command(problem.update);
             }
         }
+    }
+}
+
+const UPDATE_THERE: &str = "Update crewdeck on mac-mini.";
+
+async fn tries_to_take_over(hello: &'static str, answer: String, what_to_do: Option<&'static str>) {
+    let case = format!("{hello} {answer}");
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 1"));
+    side.add().await;
+    let id = side.computers.list()[0].id;
+    side.computers.set_copy(id, true).await.unwrap();
+    side.computers.stop().await;
+    side.now_answers(hello, &vec![answer; 9]);
+    side.computers.start().await.unwrap();
+    let away =
+        side.until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }));
+    let ComputerConnection::NotConnected { problem, .. } = away.await.connection else {
+        panic!("{case}");
+    };
+    assert_eq!(problem.still_runs, what_to_do.is_some(), "{case}");
+
+    side.computers.check_again(id).unwrap();
+    let error = side.computers.take_over(id).await.unwrap_err().message;
+    if let Some(what_to_do) = what_to_do {
+        assert!(
+            error.starts_with("crewdeck still runs on mac-mini") && error.contains(what_to_do),
+            "{case}: {error}"
+        );
+        assert_eq!(
+            error.contains(UPDATE_THERE),
+            hello == OLDER,
+            "{case}: {error}"
+        );
+    } else {
+        assert_eq!(
+            error, "there is no whole copy of this computer yet",
+            "{case}"
+        );
+    }
+    side.computers.stop().await;
+}
+
+#[tokio::test]
+async fn work_is_taken_over_only_when_the_last_answer_does_not_show_a_running_crewdeck() {
+    const SAME: &str = r#"{"crewdeckLink":4,"version":"0.7.0"}"#;
+    const NEWER: &str = r#"{"crewdeckLink":99,"version":"9.9.9"}"#;
+    let let_in = Some("turn on Let my other computers in");
+    let update_here = Some("Update crewdeck on this computer");
+    let mut cases = JoinSet::new();
+    for (hello, answer, what_to_do) in [
+        (OLDER, app(r#"{"kind":"idle"}"#), Some(UPDATE_THERE)),
+        (NEWER, refused("failed"), update_here),
+        (OLDER, refused("turnedOff"), let_in),
+        (SAME, refused("turnedOff"), let_in),
+        (SAME, refused("cannotAnswerOthers"), let_in),
+        (OLDER, refused("notRunning"), None),
+        (SAME, refused("notRunning"), None),
+        (SAME, refused("failed"), None),
+    ] {
+        cases.spawn(tries_to_take_over(hello, answer, what_to_do));
+    }
+    while let Some(tried) = cases.join_next().await {
+        tried.unwrap();
     }
 }
 

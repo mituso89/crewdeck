@@ -20,12 +20,14 @@ const older: ComputerProblem = {
   command: null,
   update: { kind: "button" },
   versionsDiffer: true,
+  stillRuns: true,
 };
 const notRunning: ComputerProblem = {
   message: "crewdeck is not running on mac-mini.",
   command: null,
   update: null,
   versionsDiffer: false,
+  stillRuns: false,
 };
 const byCommand: ComputerProblem = {
   ...older,
@@ -153,6 +155,7 @@ describe("a computer with an older crewdeck", () => {
       command: "ssh mac-mini",
       update: null,
       versionsDiffer: false,
+      stillRuns: false,
     };
     const shown = () => [
       text().split(refused.message).length - 1,
@@ -176,9 +179,10 @@ describe("a computer with an older crewdeck", () => {
     expect(text()).not.toContain("start it again");
   });
 
-  it("is updated or taken over from the same row while a copy of it is kept", async () => {
+  it("is updated and not taken over while a copy of it is kept", async () => {
     await render([{ ...row(older), copy: { kind: "from", copiedAtMs: Date.now(), problem: null, leftOut: [] } }]);
-    expect(container.querySelector('button[aria-label="Take over mac-mini"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Take over mac-mini"]')).toBeNull();
+    expect(text()).toContain("crewdeck still runs on mac-mini, so its work cannot be taken over now.");
     await act(async () => update()?.click());
     expect(pressed()).toHaveLength(1);
   });

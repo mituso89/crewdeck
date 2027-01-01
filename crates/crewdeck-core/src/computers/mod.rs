@@ -35,6 +35,7 @@ use names::ssh_names;
 use network::public_host;
 pub use noticed::NewCards;
 use place::{KeptPart, Place, Seen, Signals};
+pub(crate) use problem::LinkProblem;
 use saved::SavedComputers;
 pub use ssh::SshSetup;
 use ssh::computer_address;
@@ -226,7 +227,7 @@ impl Computers {
         let (link, about) = match first {
             Ok(first) => first,
             Err(problem) => {
-                let problem: problem::LinkProblem = problem;
+                let problem: LinkProblem = problem;
                 return Ok(AddedComputer::NotAdded {
                     problem: problem.shown(&address),
                     public_host,
@@ -359,6 +360,11 @@ impl Computers {
                 "{name} is connected, so its work can go on there. Take over is for a computer that is out of reach"
             )));
         }
+        if let Some(answer) = place.still_runs() {
+            return Err(refused(format!(
+                "crewdeck still runs on {name}, so its work cannot be taken over now. {answer}"
+            )));
+        }
         let copied_at_ms = place.copy.copied_at_ms();
         if let Some(mut kept) = self.take_out(id) {
             kept.end().await;
@@ -470,6 +476,7 @@ impl Computers {
                         command: None,
                         update: None,
                         versions_differ: false,
+                        still_runs: false,
                     },
                     trying_again: false,
                     public_host: None,

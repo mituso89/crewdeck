@@ -68,6 +68,7 @@ impl Seen {
 
 struct Shown {
     connection: ComputerConnection,
+    still_runs: Option<String>,
     live: Option<Arc<Link>>,
     seen: Option<Seen>,
     saved: Option<Seen>,
@@ -110,6 +111,7 @@ impl Place {
             signals,
             shown: Mutex::new(Shown {
                 connection,
+                still_runs: None,
                 live: None,
                 saved: seen.clone(),
                 seen,
@@ -161,6 +163,13 @@ impl Place {
 
     pub fn show(&self, connection: ComputerConnection) {
         let mut shown = self.shown();
+        match &connection {
+            ComputerConnection::Connecting => {}
+            ComputerConnection::Connected { .. } => shown.still_runs = None,
+            ComputerConnection::NotConnected { problem, .. } => {
+                shown.still_runs = problem.still_runs.then(|| problem.message.clone());
+            }
+        }
         if shown.connection != connection {
             shown.connection = connection;
             drop(shown);
@@ -224,6 +233,10 @@ impl Place {
 
     pub fn is_live(&self) -> bool {
         self.shown().live.is_some()
+    }
+
+    pub fn still_runs(&self) -> Option<String> {
+        self.shown().still_runs.clone()
     }
 
     pub async fn save_when_due(&self) {

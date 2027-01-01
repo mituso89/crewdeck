@@ -11,7 +11,7 @@ use super::folder::{CopyFolder, CopyList, KeptCommits, KeptWork};
 use super::pages::{NewPages, Pages, in_parts};
 use super::wire::{CommitsPart, CopiedWork, CopyAnswer, CopyAsk, CopyPlan};
 use super::{PART_MAX_BYTES, name_of_this_computer};
-use crate::computers::{Link, LinkAsk, LinkResult};
+use crate::computers::{Link, LinkAsk, LinkProblem, LinkResult};
 
 const COPY_ANSWER_WAIT: Duration = Duration::from_secs(300);
 const PLACES_OF_A_COMMIT: [usize; 2] = [40, 64];
@@ -48,7 +48,9 @@ pub(crate) async fn ask_copy(
             answer => Ok(answer),
         },
         Ok(LinkResult::NotDone { error }) => Err(error),
-        Ok(LinkResult::Refused { message, .. }) => Err(failed(message)),
+        Ok(LinkResult::Refused { reason, message }) => Err(failed(
+            LinkProblem::of_refusal(link.address(), reason, &message).message,
+        )),
         Ok(
             LinkResult::About { .. }
             | LinkResult::Changed { .. }
