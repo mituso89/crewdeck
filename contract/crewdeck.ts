@@ -185,6 +185,13 @@ export type ComputerConnection =
   | { kind: "connected"; about: AboutComputer; publicHost?: string | null }
   | { kind: "notConnected"; problem: ComputerProblem; tryingAgain: boolean; publicHost?: string | null };
 
+export type ComputerCopy =
+  | { kind: "off" }
+  | { kind: "notYet"; problem?: string | null }
+  | { kind: "inSync"; copiedAtMs: number; leftOut: string[] }
+  | { kind: "from"; copiedAtMs: number; problem?: string | null; leftOut: string[] }
+  | { kind: "takenOver"; copiedAtMs?: number | null; projects: TakenOverProject[]; working: boolean; told: boolean; there?: TakenOver | null };
+
 export type ComputerId = string;
 
 export interface ComputerProblem {
@@ -201,11 +208,25 @@ export interface ComputerView {
   name: string;
   address: string;
   connection: ComputerConnection;
+  copy: ComputerCopy;
 }
 
 export interface Conversation {
   messages: Exchange[];
   cards: Card[];
+}
+
+export interface CopiesView {
+  holders: CopyHolder[];
+  nothingLeaves?: string | null;
+  takenOver?: TakenOver | null;
+}
+
+export interface CopyHolder {
+  deviceId: DeviceId;
+  name: string;
+  copiedAtMs?: number | null;
+  heard: boolean;
 }
 
 export type CoreAnswer =
@@ -237,7 +258,8 @@ export type CoreAnswer =
   | { kind: "codeHosts"; value: CodeHostView[] }
   | { kind: "hooks"; value: Hook[] }
   | { kind: "addedHook"; value: AddedHook }
-  | { kind: "serviceKeys"; value: ServiceKey[] };
+  | { kind: "serviceKeys"; value: ServiceKey[] }
+  | { kind: "copies"; value: CopiesView };
 
 export type CoreCommand =
   | { kind: "snapshot" }
@@ -304,7 +326,10 @@ export type CoreCommand =
   | { kind: "serviceKeys" }
   | { kind: "addServiceKey"; input: AddServiceKey }
   | { kind: "replaceServiceKey"; input: ReplaceServiceKey }
-  | { kind: "deleteServiceKey"; input: { serviceKeyId: ServiceKeyId } };
+  | { kind: "deleteServiceKey"; input: { serviceKeyId: ServiceKeyId } }
+  | { kind: "copies" }
+  | { kind: "forgetCopy"; input: { deviceId: DeviceId } }
+  | { kind: "closeTakenOver" };
 
 export type CoreReply =
   | { kind: "done"; answer: CoreAnswer }
@@ -554,6 +579,15 @@ export interface MergeReview {
   reviewed: boolean;
   findings: ReviewFinding[];
 }
+
+export interface Missed {
+  atMs: number;
+  kind: MissedKind;
+  taskKey?: string | null;
+  text: string;
+}
+
+export type MissedKind = "commits" | "card" | "message" | "task";
 
 export interface MovePreview {
   version: string;
@@ -945,6 +979,28 @@ export interface SubmitText {
   projectId: ProjectId;
   text: string;
   attachments?: NewAttachment[];
+}
+
+export interface TakenOver {
+  number: number;
+  by: string;
+  heardAtMs: number;
+  copiedAtMs?: number | null;
+  stopped: boolean;
+  folder?: string | null;
+  missed: Missed[];
+  moreMissed: number;
+}
+
+export interface TakenOverProject {
+  id: ProjectId;
+  name: string;
+  wasAt: string;
+  origin?: string | null;
+  folder?: string | null;
+  openTasks: number;
+  tried?: string | null;
+  problems: string[];
 }
 
 export interface Task {

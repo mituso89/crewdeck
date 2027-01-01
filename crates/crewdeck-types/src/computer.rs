@@ -2,7 +2,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentKind, AgentStatus, CardId, CardPurpose, ComputerId, Conversation, Snapshot, TaskId,
+    AgentKind, AgentStatus, CardId, CardPurpose, ComputerCopy, ComputerId, Conversation, Snapshot,
+    TaskId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub struct ComputerView {
     pub name: String,
     pub address: String,
     pub connection: ComputerConnection,
+    pub copy: ComputerCopy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

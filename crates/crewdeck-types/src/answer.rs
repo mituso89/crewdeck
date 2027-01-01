@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AddedHook, AgentStatusView, AttachmentContent, Card, CardId, CardSharing, CodeHostView,
-    Conversation, Direction, Hook, InboxMessage, MergeFileDiff, MergeFiles, MergeReview,
-    MoveResult, MoveView, MovedTasks, PictureSupport, Schedule, ServiceKey, SettingsView,
-    SharedCard, Snapshot, TaskRecord, TaskStartedAgain,
+    Conversation, CopiesView, Direction, Hook, InboxMessage, MergeFileDiff, MergeFiles,
+    MergeReview, MoveResult, MoveView, MovedTasks, PictureSupport, Schedule, ServiceKey,
+    SettingsView, SharedCard, Snapshot, TaskRecord, TaskStartedAgain,
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -48,4 +48,5 @@ pub enum CoreAnswer {
     Hooks(Vec<Hook>),
     AddedHook(AddedHook),
     ServiceKeys(Vec<ServiceKey>),
+    Copies(CopiesView),
 }

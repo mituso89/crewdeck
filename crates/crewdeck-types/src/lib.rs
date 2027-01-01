@@ -7,6 +7,7 @@ mod clock;
 mod code_host;
 mod commit;
 mod computer;
+mod copies;
 mod direction;
 mod event;
 mod hook;
@@ -54,6 +55,9 @@ pub use computer::{
     AboutComputer, AddComputer, AddedComputer, Computer, ComputerAgent, ComputerConnection,
     ComputerProblem, ComputerTool, ComputerView, LastView, NoticedCard, OtherComputer,
     OtherConversation, UpdateComputer, UpdateThere, UpdatedComputer,
+};
+pub use copies::{
+    ComputerCopy, CopiesView, CopyHolder, Missed, MissedKind, TakenOver, TakenOverProject,
 };
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
