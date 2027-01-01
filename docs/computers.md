@@ -97,9 +97,49 @@ No warning is no proof: a router can still forward a port from the internet to a
 | `crewdeck-cli` was not found there | Install crewdeck there; see [Headless CLI](install.md#headless-cli). |
 | crewdeck is not running there | Start the crewdeck app or `crewdeck-cli run` there. |
 | crewdeck there does not let other computers in | Turn on [`Let my other computers in`](#let-your-other-computers-in) there. |
-| The two versions cannot talk to each other | Update crewdeck on the computer it names. |
+| The two versions cannot talk to each other | Update crewdeck on the computer it names; see [Versions and updates](#versions-and-updates). |
 
 After a problem with a host key or a sign-in, or when the `ssh` program is missing on this computer, crewdeck does not try again until you press `Check again`.
+
+## Versions and updates
+
+Both sides compare one number, the version of the connection, before they send anything else.
+It changes only when two crewdecks could misunderstand each other, so most updates do not need the same version on all computers.
+
+When the numbers do not fit, crewdeck does not connect, and the row of the computer names the one to update.
+That is always the computer with the older crewdeck.
+
+| What is older | What you do |
+|---|---|
+| crewdeck on this computer | Update it in Settings > General; see [Updating crewdeck](guide.md#updating-crewdeck). |
+| The desktop app there, as an AppImage or a macOS app | Press `Update there`. |
+| The desktop app there, from the Debian package | Run the command that the row shows in a terminal there, then stop crewdeck there and start it again. |
+| Only `crewdeck-cli` there | Run the command that the row shows in a terminal there. |
+
+The same is shown under `Add a computer` when a computer could not be added for this reason.
+
+`Update there` uses [the updater of the app](guide.md#updating-crewdeck) on that computer, with the same checks as a press there.
+The app there downloads its newest release, closes and opens again, and this computer then connects by itself.
+Crewmates there stop with it and go on after the restart.
+When that release is newer than crewdeck here, the row can then name this computer as the one to update.
+Nothing is ever updated without a press.
+
+The command downloads the version that runs on this computer from crewdeck's releases on GitHub and puts it in the place of the old one.
+It fits how crewdeck was installed there: the Linux download with only the CLI, the Debian package, or the macOS app in one of the two Applications folders.
+When crewdeck runs there as [a service](no-screen.md), the command also starts it again; otherwise the row tells you to do it.
+This computer writes the command itself and takes no text for it from the other computer.
+
+- crewdeck there must be running and must [let your other computers in](#let-your-other-computers-in), also for an update.
+- A `crewdeck-cli` that you took out of an AppImage is a file of its own, which `Update there` does not replace.
+  When the app there is up to date and only that file is older, the row shows the command for it.
+- After you put a new `crewdeck-cli` in place, the old crewdeck goes on until it is started again, and its version is the one that counts.
+- For any other kind of install, and for a crewdeck from before version 0.7, install the newer version there by hand; see [Install](install.md).
+
+### Data from a newer crewdeck
+
+crewdeck's data can be opened by the version that wrote it or a newer one, never by an older one.
+This is also true for a copy of the data on another computer.
+An older crewdeck opens nothing and changes nothing: the desktop app says so in its window and offers the update, and `crewdeck-cli` says so in one line.
 
 ## Security
 
@@ -134,6 +174,8 @@ restrict,command="/usr/bin/crewdeck-cli connect" ssh-ed25519 ...
 
 - This was tested on Linux only, with an SSH server on the same computer, also through a hop, and with scripted agents.
   It was not tried by hand between two real computers, on macOS, on Windows, or over Tailscale.
+- `Update there` was tried on Linux only.
+  It was not tried with the macOS app, and the commands for macOS and the Debian package were not run.
 - A computer that runs Windows without WSL cannot be added.
 - `crewdeck-cli` cannot add a computer; use the desktop app.
 - For Claude and Codex, crewdeck shows whether the programs they need are installed, but not whether you are signed in, because that check starts an agent.

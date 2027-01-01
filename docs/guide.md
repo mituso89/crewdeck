@@ -550,6 +550,8 @@ If there is no connection, the download is cut off, the signature is wrong or th
 crewdeck accepts an update only over HTTPS and only with crewdeck's signature, and neither check can be turned off.
 It never updates to an older version.
 
+From another computer, you can start the same update with `Update there`; see [Versions and updates](computers.md#versions-and-updates).
+
 ### Which installs can update themselves
 
 | Install | In-app update |
