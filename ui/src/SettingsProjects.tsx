@@ -2,7 +2,7 @@ import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Pro
 
 import { ProjectChecks, type ProjectChecksProps } from "./SettingsChecks";
 import { ModelPicker, SettingsRow, SettingsSelect, SwitchControl } from "./SettingsControls";
-import { AddProjectRow, type PlaceProjectAt, ProjectRunsOn, type RunsOnProps } from "./SettingsRunsOn";
+import { AddProjectRow, type AddProjectProps, ProjectRunsOn, type RunsOnProps } from "./SettingsRunsOn";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import { ProjectSecondTarget, type SecondTargetProps } from "./SettingsSecondTarget";
 import { SharedCardsList, type SharedCardsProps } from "./SettingsSharedCards";
@@ -276,7 +276,7 @@ export interface ProjectsSectionProps {
   onConfirmRemove: (project: Project) => void;
   onCancelRemove: () => void;
   onRemoveProject: (project: Project) => void;
-  onAddProject: PlaceProjectAt;
+  adding: AddProjectProps;
   runsOnNotice: string | null;
   onWorkerLocationChange: (project: Project, location: string) => void;
   runsOn: RunsOnProps;
@@ -295,7 +295,7 @@ export function ProjectsSection({
   onConfirmRemove,
   onCancelRemove,
   onRemoveProject,
-  onAddProject,
+  adding,
   runsOnNotice,
   onWorkerLocationChange,
   runsOn,
@@ -327,7 +327,7 @@ export function ProjectsSection({
       )) : (
         <div className="settings-row quiet-row">No projects yet</div>
       )}
-      <AddProjectRow computer={runsOn.computer} onAdd={onAddProject} />
+      <AddProjectRow {...adding} />
       <SharedCardsList {...shared} />
     </>
   );

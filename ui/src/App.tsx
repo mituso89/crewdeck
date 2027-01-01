@@ -1,6 +1,6 @@
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, CreateSchedule, MovePreview, OpenMovedTask, Project, Schedule, Snapshot, TaskSummary, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, MessageSent, MovePreview, OpenMovedTask, OtherComputer, Schedule, Snapshot, SubmitText, TaskSummary, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -42,13 +42,13 @@ import {
   snapshot,
 } from "./ipc";
 import { chordFromEvent, isTextField } from "./keymap";
-import { isRecordOf, keyWithComputer, noOthers, OthersContext, withOtherConversations, withOthers } from "./others";
+import { isRecordOf, keyWithComputer, noOthers, OthersContext, type PlacedProject, withOtherConversations, withOthers, withPlaced } from "./others";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { projectLabel } from "./projectLabel";
 import { decisionReceipt, movedReceipt, noteReceipt, openedReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
-import { waitsText } from "./runsOn";
+import { sendingText, stillSending, waitsText } from "./runsOn";
 import { sendMessage } from "./sendMessage";
 import { useAttachments } from "./useAttachments";
 import { useFirstStart } from "./useFirstStart";
@@ -64,7 +64,10 @@ export function App() {
   const computers = useOtherComputers();
   const waiting = useWaitingMessages();
   const [answeredThere, setAnsweredThere] = useState(NO_CARDS);
-  const everything = useMemo(() => here && withOthers(here, computers, answeredThere), [here, computers, answeredThere]);
+  const listed = useMemo(() => here && withOthers(here, computers, answeredThere), [here, computers, answeredThere]);
+  const [placed, setPlaced] = useState<PlacedProject[]>([]);
+  const [lastPlaced, setLastPlaced] = useState<PlacedProject | null>(null);
+  const everything = useMemo(() => listed && withPlaced(listed, placed), [listed, placed]);
   const snap = everything?.snap ?? null;
   const others = everything?.others ?? noOthers;
   const [deck, dispatchDeck] = useReducer(deckReducer, emptyDeck);
@@ -503,11 +506,33 @@ export function App() {
     [openRecord],
   );
 
+  const inFlight = useRef<SubmitText | null>(null);
+  const [sending, setSending] = useState(false);
+  const send = useCallback((computer: OtherComputer | null, message: SubmitText): Promise<MessageSent> | null => {
+    const earlier = inFlight.current;
+    if (earlier !== null) {
+      if (earlier.text !== message.text || earlier.projectId !== message.projectId) {
+        setReceipt({ text: stillSending, error: true, atMs: Date.now(), untilSent: true });
+      }
+      return null;
+    }
+    inFlight.current = message;
+    if (computer !== null) {
+      setSending(true);
+      setReceipt({ text: sendingText(computer.name), error: false, atMs: Date.now(), untilSent: true });
+    }
+    return sendMessage(computer, message).finally(() => {
+      inFlight.current = null;
+      setSending(false);
+      setReceipt((current) => (current?.untilSent ? null : current));
+    });
+  }, []);
+
   const requestTask = useCallback(
     (request: TaskRequest, task: TaskSummary) => {
       const key = keyOfTask(task);
-      sendMessage(others.of(task.projectId), { projectId: task.projectId, text: taskRequest(request, task, key) })
-        .then((sent) => {
+      send(others.of(task.projectId), { projectId: task.projectId, text: taskRequest(request, task, key) })
+        ?.then((sent) => {
           const computer = others.of(task.projectId);
           const text =
             sent === "waits" && computer ? waitsText(computer.name) : taskRequestReceipt(request, fullKeyOfTask(task));
@@ -521,7 +546,7 @@ export function App() {
           });
         });
     },
-    [keyOfTask, fullKeyOfTask, others],
+    [keyOfTask, fullKeyOfTask, others, send],
   );
 
   const steer = useCallback((taskId: string, text: string): Promise<void> => {
@@ -720,26 +745,45 @@ export function App() {
     [],
   );
   const messageProject = useMessageProject(snap?.projects, others.of, showRemoved);
-  const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent } = messageProject;
+  const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent, announce } = messageProject;
 
   const targetComputer = targetProject ? others.of(targetProject.id) : null;
   const attachments = useAttachments(targetProject, targetComputer);
   const { items: attached, blocked, sent: attachmentsSent } = attachments;
-  const sendingFiles = useRef(false);
 
   const startDraft = () => {
-    if (input.length === 0 && attached.length === 0) {
-      messageProject.keepShown();
+    if (input.length === 0 && attached.length === 0 && targetProject) {
+      chooseProject(targetProject.id);
     }
   };
 
-  const projectPlaced = (notice: string, project: Project, movedId?: string) => {
-    if ((input.length === 0 && attached.length === 0) || targetProject?.id === movedId) {
+  const projectPlaced = useCallback((project: PlacedProject) => {
+    setPlaced((current) => [...current, project]);
+    setLastPlaced(project);
+  }, []);
+
+  const takePlaced = useEffectEvent(({ project, notice, movedId }: PlacedProject) => {
+    const isWriting = input.length > 0 || attached.length > 0;
+    const goesAlong = isWriting && messageProject.wasFor(movedId);
+    if (!isWriting || goesAlong) {
       chooseProject(project.id);
     }
-    messageProject.announce(notice);
-    setReceipt({ text: notice, error: false, atMs: Date.now() });
-  };
+    const text = goesAlong ? `${notice} The message you are writing goes there too.` : notice;
+    announce(text);
+    setReceipt({ text, error: false, atMs: Date.now() });
+  });
+  useEffect(() => {
+    if (lastPlaced) {
+      takePlaced(lastPlaced);
+    }
+  }, [lastPlaced]);
+
+  const isListed = useCallback((id: string) => listed?.snap.projects.some((project) => project.id === id) ?? false, [listed]);
+  useEffect(() => {
+    setPlaced((current) =>
+      current.some(({ project }) => isListed(project.id)) ? current.filter(({ project }) => !isListed(project.id)) : current,
+    );
+  }, [placed, isListed]);
 
   const changeInput = (text: string) => {
     startDraft();
@@ -748,25 +792,27 @@ export function App() {
 
   const submit = useCallback(() => {
     const text = input.trim();
-    if ((!text && attached.length === 0) || !targetProject || !targetLabel || sendingFiles.current) {
+    if ((!text && attached.length === 0) || !targetProject || !targetLabel) {
       return;
     }
     if (blocked !== null) {
       setReceipt({ text: blocked, error: true, atMs: Date.now() });
       return;
     }
-    sendingFiles.current = attached.length > 0;
     const files = attached.length > 0 ? { attachments: toNewAttachments(attached) } : {};
-    sendMessage(targetComputer, { projectId: targetProject.id, text, ...files })
-      .then((sent) => {
+    const answer = send(targetComputer, { projectId: targetProject.id, text, ...files });
+    if (answer && targetComputer) {
+      announce(sendingText(targetComputer.name));
+    }
+    answer
+      ?.then((sent) => {
         const waits = sent === "waits" && targetComputer ? waitsText(targetComputer.name) : null;
         projectSent(targetProject.id, waits ?? `Sent to ${targetLabel.full}`);
         if (waits) {
           setReceipt({ text: waits, error: false, atMs: Date.now() });
         }
-        setInput("");
+        setInput((current) => (current === input ? "" : current));
         attachmentsSent(attached);
-        setTyping(false);
       })
       .catch((cause: unknown) => {
         setReceipt({
@@ -774,11 +820,8 @@ export function App() {
           error: true,
           atMs: Date.now(),
         });
-      })
-      .finally(() => {
-        sendingFiles.current = false;
       });
-  }, [input, attached, blocked, targetProject, targetComputer, targetLabel, projectSent, attachmentsSent]);
+  }, [input, attached, blocked, targetProject, targetComputer, targetLabel, send, announce, projectSent, attachmentsSent]);
 
   const deckVisible =
     !coversDeck(overlay) && (deck.order.length > 0 || deck.aside.length > 0 || view !== "stack");
@@ -817,6 +860,7 @@ export function App() {
           onClose={closeSettings}
           onProjectAdded={settingsSection === "projects" ? closeSettings : undefined}
           onProjectPlaced={projectPlaced}
+          onPlacingFailed={showError}
         />
         {search}
         {teaching}
@@ -919,7 +963,7 @@ export function App() {
       <div className="center">
         <Figure
           tasks={snap.tasks}
-          typing={typing}
+          typing={typing && input.length > 0}
           dimmed={figureDimmed || showSteps}
           covered={figureCovered || showSteps}
           pulseKey={pulseKey}
@@ -1072,6 +1116,8 @@ export function App() {
         projects={messageProject.projects}
         project={targetProject}
         projectLabel={targetLabel}
+        projectWaits={targetProject !== null && !isListed(targetProject.id)}
+        sending={sending}
         announcement={messageProject.announcement}
         onChange={changeInput}
         onSubmit={submit}

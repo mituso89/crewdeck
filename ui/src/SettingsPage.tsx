@@ -20,7 +20,7 @@ import { addCodeHostRowId, codeHostKindList, codeHostRowSpecs } from "./codeHost
 import { computerRowSpecs } from "./computers";
 import { CoreOf, useCore } from "./core";
 import { errorText } from "./ipc";
-import { OthersContext } from "./others";
+import { OthersContext, type PlacedProject } from "./others";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
@@ -75,7 +75,8 @@ interface SettingsPageProps {
   initialSection: SettingsSection;
   onClose: () => void;
   onProjectAdded?: () => void;
-  onProjectPlaced?: (notice: string, project: Project, movedId?: string) => void;
+  onProjectPlaced?: (placed: PlacedProject) => void;
+  onPlacingFailed?: (text: string) => void;
 }
 
 export function SettingsPage({ initialSection, ...page }: SettingsPageProps) {
@@ -104,7 +105,7 @@ interface SettingsOfProps extends SettingsPageProps {
   place: ReactNode;
 }
 
-function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, onSection, computer, place }: SettingsOfProps) {
+function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, onPlacingFailed, onSection, computer, place }: SettingsOfProps) {
   const others = useContext(OthersContext);
   const { checkAgents } = useCore();
   const isHere = computer === null;
@@ -156,7 +157,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     cancelRemoveProject,
     removeKey,
     copySignInCommand,
-  } = useSettingsActions(computer?.id ?? null, onProjectAdded);
+  } = useSettingsActions(computer?.id ?? null);
 
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
@@ -194,17 +195,27 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
 
   const [runsOnNotice, setRunsOnNotice] = useState<string | null>(null);
   const computerChanged = useCallback(
-    (notice: string, project: Project, movedId?: string) => {
-      setRunsOnNotice(notice);
-      onProjectPlaced?.(notice, project, movedId);
+    (placed: PlacedProject) => {
+      setRunsOnNotice(placed.notice);
+      onProjectPlaced?.(placed);
       void reload();
     },
     [reload, onProjectPlaced],
   );
+  const placingFailed = useCallback(
+    (text: string) => {
+      setRunsOnNotice(text);
+      onPlacingFailed?.(text);
+    },
+    [onPlacingFailed],
+  );
   const addProjectAt: PlaceProjectAt = async (computerId, source) => {
     const project = await placeProject(computerId, source);
-    if (project && computerId !== (computer?.id ?? null)) {
-      computerChanged(`${project.name} was added. It runs on ${placeInText(others.list, computerId)}.`, project);
+    if (project) {
+      const added = `${project.name} was added.`;
+      const isElsewhere = computerId !== (computer?.id ?? null);
+      const notice = isElsewhere ? `${added} It runs on ${placeInText(others.list, computerId)}.` : added;
+      computerChanged({ project, computerId, notice, movedId: null });
     }
   };
 
@@ -303,7 +314,8 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     onRemove: turnOffSecondTarget,
   };
 
-  const runsOn = { computer, onChanged: computerChanged };
+  const runsOn = { computer, onChanged: computerChanged, onFailedLater: placingFailed };
+  const adding = { computer, onAdd: addProjectAt, onAdded: onProjectAdded, onFailedLater: placingFailed };
 
   const projectRowProps = {
     review,
@@ -356,7 +368,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     }
     if (id === "add-project") {
       return (
-        <AddProjectRow key={id} computer={computer} onAdd={addProjectAt} />
+        <AddProjectRow key={id} {...adding} />
       );
     }
     if (id === "add-direction") {
@@ -522,7 +534,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
                   onConfirmRemove={startRemoveProject}
                   onCancelRemove={cancelRemoveProject}
                   onRemoveProject={confirmRemoveProject}
-                  onAddProject={addProjectAt}
+                  adding={adding}
                   runsOnNotice={runsOnNotice}
                   onWorkerLocationChange={changeWorkerLocation}
                   runsOn={runsOn}

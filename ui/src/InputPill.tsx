@@ -35,6 +35,8 @@ interface InputPillProps {
   projects: Project[];
   project: Project | null;
   projectLabel: ProjectLabel | null;
+  projectWaits: boolean;
+  sending: boolean;
   announcement: Announcement;
   onChange: (value: string) => void;
   onAttach: () => void;
@@ -52,6 +54,8 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     projects,
     project,
     projectLabel,
+    projectWaits,
+    sending,
     announcement,
     onChange,
     onAttach,
@@ -85,7 +89,7 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, [value, projectLabel?.full, projects.length, items, problems, notice, onGrow]);
+  }, [value, projectLabel?.full, projectWaits, projects.length, items, problems, notice, onGrow]);
 
   const onDrag = useEffectEvent((drag: FileDrag) => {
     setDropping(drag.type === "over");
@@ -206,11 +210,17 @@ export const InputPill = forwardRef<HTMLTextAreaElement, InputPillProps>(functio
         projects={projects}
         project={project}
         label={projectLabel}
+        waits={projectWaits}
         announcement={announcement}
         field={field}
         onChoose={onChooseProject}
       />
-      <button className={value.trim() || items.length > 0 ? "send ready" : "send"} type="submit" aria-label="Send">
+      <button
+        className={!sending && (value.trim() || items.length > 0) ? "send ready" : "send"}
+        type="submit"
+        aria-label="Send"
+        aria-busy={sending}
+      >
         <svg
           width="14"
           height="14"

@@ -1,14 +1,15 @@
-import { type FormEvent, useCallback, useContext, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import type { ComputerSignIns, LeavingProject, OtherComputer, Project, ProjectSource, SignInThere } from "@contract";
 
 import { codeHostSentence } from "./codeHosts";
 import { useCore } from "./core";
 import { changeComputer, chooseProjectFolder, computerSignIns, errorText } from "./ipc";
-import { OthersContext } from "./others";
+import { OthersContext, type PlacedProject } from "./others";
 import {
   computerName,
   goesAlong,
+  laterProblemText,
   onItsOwnScreenText,
   openTasksText,
   placeInText,
@@ -31,8 +32,11 @@ interface PlaceFormProps {
   start: string | null;
   submit: string;
   submitting: string;
+  doing: (place: string) => string;
   sendsChosenFolder?: boolean;
   onSubmit: PlaceProjectAt;
+  onSubmitted?: () => void;
+  onFailedLater: (text: string) => void;
   onCancel?: () => void;
 }
 
@@ -43,8 +47,11 @@ export function PlaceForm({
   start,
   submit,
   submitting,
+  doing,
   sendsChosenFolder = false,
   onSubmit,
+  onSubmitted,
+  onFailedLater,
   onCancel,
 }: PlaceFormProps) {
   const [computerId, setComputerId] = useState(start);
@@ -58,13 +65,29 @@ export function PlaceForm({
       ? { kind, path: path.trim() }
       : { kind, address: address.trim(), folder: folder.trim() || null };
   const ready = !busy && (source.kind === "folder" ? source.path : source.address) !== "";
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
   const send = (chosen: ProjectSource) =>
     run(
-      () => onSubmit(computerId, chosen),
+      () =>
+        onSubmit(computerId, chosen).catch((cause: unknown) => {
+          if (!isShown.current) {
+            onFailedLater(laterProblemText(doing(placeInText(computers, computerId)), errorText(cause)));
+          }
+          throw cause;
+        }),
       () => {
-        setPath("");
-        setAddress("");
-        setFolder("");
+        if (isShown.current) {
+          setPath("");
+          setAddress("");
+          setFolder("");
+          onSubmitted?.();
+        }
       },
     );
   const choose = () => {
@@ -176,7 +199,14 @@ export function PlaceForm({
   );
 }
 
-export function AddProjectRow({ computer, onAdd }: { computer: OtherComputer | null; onAdd: PlaceProjectAt }) {
+export interface AddProjectProps {
+  computer: OtherComputer | null;
+  onAdd: PlaceProjectAt;
+  onAdded?: () => void;
+  onFailedLater: (text: string) => void;
+}
+
+export function AddProjectRow({ computer, onAdd, onAdded, onFailedLater }: AddProjectProps) {
   const computers = useContext(OthersContext).list;
   return (
     <SettingsRow {...addProjectCopy}>
@@ -187,8 +217,11 @@ export function AddProjectRow({ computer, onAdd }: { computer: OtherComputer | n
         start={computer?.id ?? null}
         submit="Add"
         submitting="Adding..."
+        doing={(place) => `adding a project on ${place}`}
         sendsChosenFolder
         onSubmit={onAdd}
+        onSubmitted={onAdded}
+        onFailedLater={onFailedLater}
       />
     </SettingsRow>
   );
@@ -196,7 +229,8 @@ export function AddProjectRow({ computer, onAdd }: { computer: OtherComputer | n
 
 export interface RunsOnProps {
   computer: OtherComputer | null;
-  onChanged: (notice: string, project: Project, movedId: string) => void;
+  onChanged: (placed: PlacedProject) => void;
+  onFailedLater: (text: string) => void;
 }
 
 function ChangeComputerForm({
@@ -204,12 +238,14 @@ function ChangeComputerForm({
   computer,
   computers,
   onDone,
+  onFailedLater,
   onCancel,
 }: {
   project: Project;
   computer: OtherComputer | null;
   computers: OtherComputer[];
-  onDone: (notice: string, project: Project) => void;
+  onDone: (placed: PlacedProject) => void;
+  onFailedLater: (text: string) => void;
   onCancel: () => void;
 }) {
   const { leavingProject } = useCore();
@@ -249,14 +285,13 @@ function ChangeComputerForm({
   const change: PlaceProjectAt = async (to, source) => {
     const changed = await changeComputer({ projectId: project.id, from, to, source });
     const now = placeInText(computers, to);
-    onDone(
+    const notice =
       changed.kind === "changed"
         ? `${project.name} now runs on ${now}.`
         : `${project.name} was added on ${now}, but it could not be removed from ${
             computer?.name ?? "this computer"
-          }: ${changed.reason} Remove it there, so that it does not run in two places.`,
-      changed.project,
-    );
+          }: ${changed.reason} Remove it there, so that it does not run in two places.`;
+    onDone({ project: changed.project, computerId: to, notice, movedId: project.id });
   };
   return (
     <>
@@ -269,14 +304,16 @@ function ChangeComputerForm({
         start={start ?? places[0]}
         submit="Change computer"
         submitting="Changing..."
+        doing={(place) => `changing the computer of ${project.name} to ${place}`}
         onSubmit={change}
+        onFailedLater={onFailedLater}
         onCancel={onCancel}
       />
     </>
   );
 }
 
-export function ProjectRunsOn({ project, computer, onChanged }: RunsOnProps & { project: Project }) {
+export function ProjectRunsOn({ project, computer, onChanged, onFailedLater }: RunsOnProps & { project: Project }) {
   const computers = useContext(OthersContext).list;
   const [changing, setChanging] = useState(false);
   if (computers.length === 0) {
@@ -305,10 +342,11 @@ export function ProjectRunsOn({ project, computer, onChanged }: RunsOnProps & { 
           project={project}
           computer={computer}
           computers={computers}
-          onDone={(notice, moved) => {
+          onDone={(placed) => {
             setChanging(false);
-            onChanged(notice, moved, project.id);
+            onChanged(placed);
           }}
+          onFailedLater={onFailedLater}
           onCancel={() => setChanging(false)}
         />
       )}

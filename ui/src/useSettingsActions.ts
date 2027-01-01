@@ -6,7 +6,7 @@ import { useCore } from "./core";
 import { addProjectOn, errorText } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError, type SharedCardError } from "./settingsState";
 
-export function useSettingsActions(here: string | null, onProjectAdded?: () => void) {
+export function useSettingsActions(here: string | null) {
   const core = useCore();
   const [loadedView, setView] = useState<SettingsView | null>(null);
   const [notificationChange, setNotificationChange] = useState<NotificationsChanged | null>(null);
@@ -141,10 +141,9 @@ export function useSettingsActions(here: string | null, onProjectAdded?: () => v
         placed = await addProjectOn({ computerId, source });
         void reload();
       }
-      onProjectAdded?.();
       return placed;
     },
-    [applyView, onProjectAdded, reload, core, here],
+    [applyView, reload, core, here],
   );
 
   const confirmRemoveProject = useCallback(

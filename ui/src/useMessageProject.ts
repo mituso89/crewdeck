@@ -54,6 +54,7 @@ export function useMessageProject(
   const project = resolveProject(projects, chosenId, lastSentId);
   const label = useMemo(() => project && projectLabel(project, projects, computerOf), [project, projects, computerOf]);
   const previous = useRef<{ id: string; name: string } | null>(null);
+  const removedId = useRef<string | null>(null);
 
   const announce = useCallback((text: string) => {
     setAnnouncement((current) => ({ count: current.count + 1, text }));
@@ -65,6 +66,7 @@ export function useMessageProject(
     const hasOtherChoice = chosenId !== null && chosenId !== before?.id;
     if (before && !hasOtherChoice && project && label && !projects.some((candidate) => candidate.id === before.id)) {
       const notice = removedNotice(before.name, label.full);
+      removedId.current = before.id;
       setChosenId(project.id);
       onRemoved(notice);
       announce(notice);
@@ -80,11 +82,13 @@ export function useMessageProject(
     [announce],
   );
 
-  const keepShown = () => {
-    if (project && (chosenId === null || projects.some((candidate) => candidate.id === chosenId))) {
-      setChosenId(project.id);
-    }
-  };
+  const choose = useCallback((projectId: string) => {
+    removedId.current = null;
+    setChosenId(projectId);
+  }, []);
 
-  return { projects, project, label, announcement, announce, choose: setChosenId, keepShown, sent };
+  const wasFor = (projectId: string | null) =>
+    projectId !== null && (project?.id === projectId || removedId.current === projectId);
+
+  return { projects, project, label, announcement, announce, choose, wasFor, sent };
 }

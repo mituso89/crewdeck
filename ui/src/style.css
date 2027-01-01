@@ -457,6 +457,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   display: flex;
   gap: 4px;
 }
+.message-project:has(.project-waits) { max-width: 320px; }
+.project-waits { flex: none; color: var(--faint); }
 .input:has(.project-menu) { z-index: 8; }
 .project-menu {
   position: absolute;

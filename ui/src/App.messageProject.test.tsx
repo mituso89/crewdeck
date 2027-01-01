@@ -129,6 +129,24 @@ describe("project in the message box", () => {
     expect(named()).toBe("beta");
   });
 
+  it("sends a text once when Enter is pressed again before it was taken", async () => {
+    let taken: () => void = () => {};
+    vi.mocked(submitText).mockReturnValue(
+      new Promise((resolve) => {
+        taken = () => resolve({} as Awaited<ReturnType<typeof submitText>>);
+      }),
+    );
+    await start(snap([alpha]));
+    await write("Fix it");
+    await press(field(), "Enter");
+    await press(field(), "Enter");
+    await write("Fix it, then test it");
+    await act(async () => taken());
+    await flush();
+    expect(submitText).toHaveBeenCalledExactlyOnceWith({ projectId: "alpha", text: "Fix it" });
+    expect(field().value).toBe("Fix it, then test it");
+  });
+
   it("says that a message waits when the computer of its project is out of reach", async () => {
     const mini = { id: "mini", name: "mac-mini", reachable: false, seenAtMs: 1, snapshot: snap([beta]) };
     vi.mocked(otherComputers).mockResolvedValue([mini]);
@@ -299,9 +317,11 @@ describe("project in the message box", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".board .row-open")?.click());
     await flush();
     const retry = [...container.querySelectorAll<HTMLButtonElement>(".record-acts button")].find((button) => !button.disabled);
+    vi.mocked(submitText).mockReturnValue(new Promise(() => {}));
+    await act(async () => retry?.click());
     await act(async () => retry?.click());
     await flush();
-    expect(submitText).toHaveBeenCalledWith(expect.objectContaining({ projectId: "alpha" }));
+    expect(submitText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectId: "alpha" }));
     expect(named()).toBe("beta");
     expect(window.localStorage.getItem(LAST_PROJECT_KEY)).toBeNull();
   });

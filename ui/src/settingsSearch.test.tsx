@@ -84,9 +84,9 @@ function renderAll(keyState: KeyState | null): string {
         onCancelRemove={noop}
         onRemoveProject={noop}
         onWorkerLocationChange={noop}
-        onAddProject={async () => {}}
+        adding={{ computer: null, onAdd: async () => {}, onFailedLater: noop }}
         runsOnNotice={null}
-        runsOn={{ computer: null, onChanged: noop }}
+        runsOn={{ computer: null, onChanged: noop, onFailedLater: noop }}
       />
       <AgentsSection
         seats={{ assistantAgent: "devin", reviewerAgent: null, onAssistantChange: noop, onReviewerChange: noop }}

@@ -36,6 +36,7 @@ let changed: ChangedComputer;
 let signIns: ComputerSignIns;
 let container: HTMLElement;
 let root: Root;
+const failedLater = vi.fn();
 
 const calls = (command: string) => invokeMock.mock.calls.filter(([name]) => name === command).map(([, sent]) => sent);
 
@@ -118,18 +119,19 @@ afterEach(() => {
   container.remove();
   invokeMock.mockReset();
   listenMock.mockReset();
+  failedLater.mockReset();
 });
 
 describe("adding a project", () => {
   it("asks for no computer while there is only this one", async () => {
-    await render(<AddProjectRow computer={null} onAdd={async () => undefined} />, []);
+    await render(<AddProjectRow computer={null} onAdd={async () => undefined} onFailedLater={failedLater} />, []);
     expect(container.querySelector('select[aria-label="Runs on"]')).toBeNull();
     expect(labelled("Choose folder")).toBeDefined();
   });
 
   it("clones a repository on the chosen computer and cannot choose one out of reach", async () => {
     const onAdd = vi.fn().mockResolvedValue(undefined);
-    await render(<AddProjectRow computer={null} onAdd={onAdd} />, [mini, dell]);
+    await render(<AddProjectRow computer={null} onAdd={onAdd} onFailedLater={failedLater} />, [mini, dell]);
     const options = [...labelled<HTMLSelectElement>("Runs on").options].map((item) => [item.textContent, item.disabled]);
     expect(options).toEqual([
       ["This computer", false],
@@ -152,14 +154,14 @@ describe("adding a project", () => {
 
   it("adds a folder of this computer as soon as it is picked", async () => {
     const onAdd = vi.fn().mockResolvedValue(undefined);
-    await render(<AddProjectRow computer={null} onAdd={onAdd} />, []);
+    await render(<AddProjectRow computer={null} onAdd={onAdd} onFailedLater={failedLater} />, []);
     await click("Choose folder");
     expect(onAdd).toHaveBeenCalledExactlyOnceWith(null, { kind: "folder", path: "/repos/chosen" });
   });
 
   it("keeps what was typed when it fails", async () => {
     const onAdd = vi.fn().mockRejectedValue(new Error("not a git repository"));
-    await render(<AddProjectRow computer={mini} onAdd={onAdd} />, [mini]);
+    await render(<AddProjectRow computer={mini} onAdd={onAdd} onFailedLater={failedLater} />, [mini]);
     await put("Project path", "/srv/app");
     await click("Add");
     expect(onAdd).toHaveBeenCalledWith("mini", { kind: "folder", path: "/srv/app" });
@@ -173,7 +175,7 @@ describe("changing the computer of a project", () => {
 
   it("says what stays behind and then adds the project there", async () => {
     const onChanged = vi.fn();
-    await render(<ProjectRunsOn project={project} computer={null} onChanged={onChanged} />, [dell, mini]);
+    await render(<ProjectRunsOn project={project} computer={null} onChanged={onChanged} onFailedLater={failedLater} />, [dell, mini]);
     expect(container.textContent).toContain("Runs onThis computer");
     await click(change);
     expect(container.textContent).toContain("Its 1 hook and 2 schedules do not go along");
@@ -184,13 +186,18 @@ describe("changing the computer of a project", () => {
     expect(calls("change_computer")).toEqual([
       { input: { projectId: "project-1", from: null, to: "mini", source: { kind: "folder", path: "/srv/harbor" } } },
     ]);
-    expect(onChanged).toHaveBeenCalledExactlyOnceWith("harbor now runs on mac-mini.", changed.project, "project-1");
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith({
+      notice: "harbor now runs on mac-mini.",
+      project: changed.project,
+      computerId: "mini",
+      movedId: "project-1",
+    });
   });
 
   it("brings a project back and says when it is on both computers", async () => {
     changed = { kind: "onBoth", project, reason: "The connection was lost." };
     const onChanged = vi.fn();
-    await render(<ProjectRunsOn project={project} computer={mini} onChanged={onChanged} />, [mini], mini);
+    await render(<ProjectRunsOn project={project} computer={mini} onChanged={onChanged} onFailedLater={failedLater} />, [mini], mini);
     await click(change);
     expect(calls("request_on_computer")).toEqual([
       { computerId: "mini", command: { kind: "leavingProject", input: { projectId: "project-1" } } },
@@ -200,15 +207,17 @@ describe("changing the computer of a project", () => {
     expect(calls("change_computer")).toEqual([
       { input: { projectId: "project-1", from: "mini", to: null, source: { kind: "folder", path: "/repos/harbor" } } },
     ]);
-    expect(onChanged).toHaveBeenCalledExactlyOnceWith(
-      "harbor was added on this computer, but it could not be removed from mac-mini: The connection was lost. Remove it there, so that it does not run in two places.",
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith({
+      notice:
+        "harbor was added on this computer, but it could not be removed from mac-mini: The connection was lost. Remove it there, so that it does not run in two places.",
       project,
-      "project-1",
-    );
+      computerId: null,
+      movedId: "project-1",
+    });
   });
 
   it("only fills in a picked folder and changes nothing until the button is pressed", async () => {
-    await render(<ProjectRunsOn project={project} computer={mini} onChanged={() => undefined} />, [mini], mini);
+    await render(<ProjectRunsOn project={project} computer={mini} onChanged={() => undefined} onFailedLater={failedLater} />, [mini], mini);
     await click(change);
     await click("Choose folder");
     expect(labelled<HTMLInputElement>("Project path").value).toBe("/repos/chosen");
@@ -221,7 +230,7 @@ describe("changing the computer of a project", () => {
 
   it("waits for open tasks", async () => {
     leaving = { ...leaving, openTasks: 2 };
-    await render(<ProjectRunsOn project={project} computer={null} onChanged={() => undefined} />, [mini]);
+    await render(<ProjectRunsOn project={project} computer={null} onChanged={() => undefined} onFailedLater={failedLater} />, [mini]);
     await click(change);
     expect(container.textContent).toContain("This project still has 2 open tasks.");
     expect(container.querySelector("form")).toBeNull();
@@ -230,7 +239,7 @@ describe("changing the computer of a project", () => {
   });
 
   it("is not offered without another computer", async () => {
-    await render(<ProjectRunsOn project={project} computer={null} onChanged={() => undefined} />, []);
+    await render(<ProjectRunsOn project={project} computer={null} onChanged={() => undefined} onFailedLater={failedLater} />, []);
     expect(container.textContent).toBe("");
   });
 });

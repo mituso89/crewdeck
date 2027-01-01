@@ -60,6 +60,8 @@ let pictures: () => unknown;
 let sent: { computerId: string | null; command: CoreCommand }[];
 let messages: MessageTo[];
 let waiting: WaitingMessage[];
+let sending: () => Promise<unknown>;
+let placing: () => Promise<unknown>;
 
 const settingsView: SettingsView = {
   anthropicKey: null,
@@ -133,6 +135,8 @@ beforeEach(async () => {
   sent = [];
   messages = [];
   waiting = [];
+  sending = async () => (others[0].reachable ? "arrived" : "waits");
+  placing = async () => ({ kind: "changed", project: project("moved", "harbor") });
   others = [mini()];
   here = local;
   pictures = () => ({ kind: "pictureSupport", value: { type: "accepted" } });
@@ -150,9 +154,10 @@ beforeEach(async () => {
         return waiting;
       case "send_to_computer":
         messages.push(args.input);
-        return others[0].reachable ? "arrived" : "waits";
+        return sending();
       case "change_computer":
-        return { kind: "changed", project: project("moved", "harbor") };
+      case "add_project_on":
+        return placing();
       default:
         return null;
     }
@@ -223,14 +228,50 @@ async function showHere(next: Snapshot) {
   await flush();
 }
 
+function late() {
+  let end: { resolve: (value: unknown) => void; reject: (cause: unknown) => void };
+  const answer = new Promise((resolve, reject) => {
+    end = { resolve, reject };
+  });
+  const settle = async (by: () => void) => {
+    await act(async () => by());
+    await flush();
+  };
+  return {
+    answer: () => answer,
+    resolve: (value: unknown) => settle(() => end.resolve(value)),
+    reject: (message: string) => settle(() => end.reject({ message })),
+  };
+}
+
+async function leaveSettings() {
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  await flush();
+}
+
+async function pickProject(name: string) {
+  await click("Project for this message");
+  const option = [...container.querySelectorAll<HTMLElement>('.input [role="option"]')].find(
+    (entry) => entry.textContent === name,
+  );
+  await act(async () => option!.click());
+}
+
+async function select(label: string, value: string) {
+  const list = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  await act(async () => {
+    list.value = value;
+    list.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 async function moveHarborToMacMini() {
   await click("Settings");
   await click("Projects");
   await click("Change the computer of harbor");
   await type(container.querySelector<HTMLInputElement>('form[aria-label="Change the computer of harbor"] .project-path')!, "/srv/harbor");
   await click("Change computer");
-  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
-  await flush();
+  await leaveSettings();
 }
 
 const goesTo = () => container.querySelector("#message-project")?.textContent;
@@ -240,53 +281,143 @@ const withoutHarbor: Snapshot = { ...empty, projects: [project("alpha", "alpha")
 const withHarbor: Snapshot = { ...empty, projects: [project("here", "harbor"), project("alpha", "alpha")] };
 const moved = mini({ snapshot: { ...empty, projects: [project("moved", "harbor")] } });
 
+const notice = "harbor now runs on mac-mini.";
+const waitsForHarbor = "Goes to project harbor (mac-mini), waiting for it to appear";
+const changedToMoved = { kind: "changed", project: project("moved", "harbor") };
+
 describe("a project that moved to another computer", () => {
   beforeEach(async () => {
     await show([mini({ snapshot: empty })]);
     await showHere(withHarbor);
   });
 
-  it.each([
-    ["", ""],
-    [" and text typed meanwhile", "Fix it"],
-  ])("stays chosen while it is in no list yet%s", async (_case, text) => {
+  it("is named while it is in no list yet and stays the target of what is typed then", async () => {
     await moveHarborToMacMini();
+    expect(goesTo()).toBe(waitsForHarbor);
     await showHere(withoutHarbor);
-    expect(goesTo()).toBe("Goes to project alpha");
-    if (text) {
-      await type(field(), text);
-    }
-    const notice = "harbor now runs on mac-mini.";
+    await type(field(), "Fix it");
+    expect(goesTo()).toBe(waitsForHarbor);
     expect([receipt(), spoken()]).toEqual([notice, notice]);
     await show([moved]);
     expect(goesTo()).toBe("Goes to project harbor (mac-mini)");
-    expect([receipt(), spoken()]).toEqual([notice, notice]);
-    await write("Fix it");
-    expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "moved", text: "Fix it" } }]);
+    await show([mini({ snapshot: empty })]);
+    expect(goesTo()).toBe("Goes to project alpha");
   });
 
-  it("takes a message along that was being written for it", async () => {
+  it.each([true, false])("gets a message on its computer before it is in a list, in reach: %s", async (reachable) => {
+    await moveHarborToMacMini();
+    await showHere(withoutHarbor);
+    await show([mini({ snapshot: empty, reachable })]);
+    await write("Fix it");
+    expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "moved", text: "Fix it" } }]);
+    expect(sent.some((entry) => entry.command.kind === "submitText")).toBe(false);
+    expect(field().value).toBe("");
+  });
+
+  it("takes a message along that was being written for it and says so", async () => {
     await type(field(), "For harbor");
     await moveHarborToMacMini();
     await showHere(withoutHarbor);
-    expect(goesTo()).toBe("Goes to project alpha");
-    expect(receipt()).toBe("harbor now runs on mac-mini.");
+    expect(receipt()).toBe(`${notice} The message you are writing goes there too.`);
+    expect(goesTo()).toBe(waitsForHarbor);
     await show([moved]);
     expect(goesTo()).toBe("Goes to project harbor (mac-mini)");
     expect(field().value).toBe("For harbor");
   });
 
-  it("leaves a message for another project where it is", async () => {
-    await click("Project for this message");
-    const alpha = [...container.querySelectorAll<HTMLElement>('.input [role="option"]')].find(
-      (entry) => entry.textContent === "alpha",
-    );
-    await act(async () => alpha!.click());
-    await type(field(), "For alpha");
+  it.each(["before", "after"])("takes along a message begun during the change when the old one goes %s the end", async (order) => {
+    const change = late();
+    placing = change.answer;
     await moveHarborToMacMini();
+    await type(field(), "For harbor");
+    if (order === "before") {
+      await showHere(withoutHarbor);
+      expect(receipt()).toBe("harbor was removed. Messages now go to alpha.");
+    }
+    await change.resolve(changedToMoved);
+    await showHere(withoutHarbor);
+    expect(goesTo()).toBe(waitsForHarbor);
+    expect(receipt()).toBe(`${notice} The message you are writing goes there too.`);
+  });
+
+  it("leaves a message for another project where it is, also when it was begun during the change", async () => {
+    const change = late();
+    placing = change.answer;
+    await moveHarborToMacMini();
+    await pickProject("alpha");
+    await type(field(), "For alpha");
+    await change.resolve(changedToMoved);
     await showHere(withoutHarbor);
     await show([moved]);
+    expect(receipt()).toBe(notice);
     expect(goesTo()).toBe("Goes to project alpha");
+  });
+
+  it("says that the change failed after Settings was closed", async () => {
+    const change = late();
+    placing = change.answer;
+    await moveHarborToMacMini();
+    await change.reject("The connection was lost.");
+    expect(container.querySelector(".receipt.error")?.textContent).toBe(
+      "There was a problem while changing the computer of harbor to mac-mini: The connection was lost.",
+    );
+  });
+});
+
+describe("a clone that ends after Settings was closed", () => {
+  let clone: ReturnType<typeof late>;
+
+  beforeEach(async () => {
+    await show([mini({ snapshot: empty })]);
+    await showHere(empty);
+    clone = late();
+    placing = clone.answer;
+    await click("Add a project to start");
+    await select("Runs on", "mini-id");
+    await select("Where the files come from", "clone");
+    await type(container.querySelector<HTMLInputElement>('input[aria-label="Repository address"]')!, "work:harbor");
+    await click("Add");
+    await leaveSettings();
+  });
+
+  it("leaves Settings open that were opened again", async () => {
+    await click("Add a project to start");
+    await clone.resolve(project("moved", "harbor"));
+    expect(container.querySelector(".settings-page")).not.toBeNull();
+    await leaveSettings();
+    expect(receipt()).toBe("harbor was added. It runs on mac-mini.");
+    expect(goesTo()).toBe(waitsForHarbor);
+  });
+
+  it("says that it failed", async () => {
+    await clone.reject("Permission denied (publickey).");
+    expect(container.querySelector(".receipt.error")?.textContent).toBe(
+      "There was a problem while adding a project on mac-mini: Permission denied (publickey).",
+    );
+  });
+});
+
+describe("a message that is still being sent", () => {
+  it("is sent once and leaves alone what was typed meanwhile", async () => {
+    const slow = late();
+    sending = slow.answer;
+    await pickTheFarProject();
+    await write("Fix it");
+    await pressEnter();
+    expect(messages).toHaveLength(1);
+    expect(receipt()).toBe("Sending to mac-mini...");
+    expect(container.querySelector(".send")?.getAttribute("aria-busy")).toBe("true");
+
+    await write("Then test it");
+    expect(messages).toHaveLength(1);
+    expect(receipt()).toContain("Not sent yet");
+    await slow.resolve("arrived");
+    expect(field().value).toBe("Then test it");
+    expect(receipt()).not.toContain("Not sent yet");
+    expect(container.querySelector(".send")?.getAttribute("aria-busy")).toBe("false");
+    await pressEnter();
+    expect(messages.map(({ message }) => message.text)).toEqual(["Fix it", "Then test it"]);
+    expect(field().value).toBe("");
   });
 });
 

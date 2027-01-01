@@ -70,6 +70,16 @@ export function waitsText(name: string): string {
   return `Your message waits here. It is sent as soon as ${name} can take it.`;
 }
 
+export const stillSending = "Not sent yet: the message before it is still being sent. Try again when it is done.";
+
+export function sendingText(name: string): string {
+  return `Sending to ${name}...`;
+}
+
+export function laterProblemText(what: string, problem: string): string {
+  return `There was a problem while ${what}: ${problem}`;
+}
+
 export function waitingNote({ problem, mayHaveArrived }: WaitingMessage, name: string): string | null {
   if (problem) {
     return `Not delivered: ${problem}`;

@@ -100,8 +100,12 @@ impl Messages {
         place: &Place,
         message: SubmitText,
     ) -> Result<MessageSent, CommandError> {
-        let _turn = place.sending.lock().await;
         let id = RequestId::new();
+        if self.next(place.computer.id).await?.is_some() {
+            self.keep(place.computer.id, id, message).await?;
+            return Ok(MessageSent::Waits);
+        }
+        let _turn = place.sending.lock().await;
         if place.is_live() && self.next(place.computer.id).await?.is_none() {
             match self.ask(place, id, message.clone()).await {
                 Ok(CoreReply::Done { .. } | CoreReply::AlreadyDone { .. }) => {
@@ -340,6 +344,16 @@ mod tests {
             .map(|request| request["id"].as_str().unwrap().to_owned());
         let first = waiting[0].id.to_string();
         assert_eq!(ids.collect::<Vec<_>>(), [first.clone(), first]);
+
+        let patient = Messages::new(Arc::clone(&store), device_id, LONG * 3);
+        tokio::select! {
+            _ = patient.deliver(&place) => panic!("the other side answered"),
+            third = async {
+                tokio::time::sleep(SHORT).await;
+                tokio::time::timeout(LONG, patient.send(&place, text("third"))).await
+            } => assert_eq!(third.unwrap().unwrap(), MessageSent::Waits),
+        }
+        assert_eq!(messages.list().await.unwrap().len(), 3);
 
         messages.forget(ComputerId::new());
         assert!(messages.list().await.unwrap()[0].may_have_arrived);

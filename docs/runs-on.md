@@ -25,11 +25,14 @@ git on the chosen computer does the clone with its own sign-in.
 It asks no question, so sign git in there first when the repository is private.
 crewdeck refuses an address with a password or a token in it.
 A clone that takes longer than 30 minutes is stopped, and a clone that fails leaves no folder behind.
+You can close Settings while it runs; the main window then says how it ended.
 
 ## Send a message
 
 Choose the project next to the message box, as for a project on this computer.
 The message goes to the assistant of the computer that the project runs on.
+Right after you add or move a project, the message box can say that it is waiting for the project to appear.
+You can already write to it: the message goes to that project.
 
 ### When that computer is out of reach
 
@@ -40,8 +43,9 @@ Press that line to see the messages.
 - `Cancel` takes a message out of the list before it is sent.
 - Messages to one computer arrive in the order you wrote them, each one once.
 - They keep waiting when you close crewdeck, and are sent while it is open.
-- When no answer comes, because the connection breaks in the middle or crewdeck there does not answer within a minute, the list says that the message may have arrived already.
-  crewdeck sends it again with the same number, so the other computer does not take it twice.
+- When no answer comes, because the connection breaks in the middle or crewdeck there does not answer within a minute after the whole message was sent, the list says that the message may have arrived already.
+  A large file on a slow connection has more time: crewdeck gives up only when nothing was sent for a minute.
+  It then sends the message again with the same number, so the other computer does not take it twice.
 - A message that the other computer refuses stays in the list with the reason, for example when its project was removed there.
   The messages after it still go on.
 - When you remove a computer from Settings > Computers, the messages that wait for it are deleted.
