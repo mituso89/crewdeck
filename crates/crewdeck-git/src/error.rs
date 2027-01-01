@@ -231,7 +231,7 @@ pub enum Error {
         "the work lands on `{base}`, which is not a local branch on this computer; create it first, for example with `git branch {base} origin/{base}`, then try again"
     )]
     MovedTaskBaseMissing { base: String },
-    #[error("the moved task on origin cannot be read: {reason}")]
+    #[error("the moved task cannot be read: {reason}")]
     MovedTaskUnreadable { reason: String },
     #[error("HEAD is detached")]
     DetachedHead,
