@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use crewdeck_store::{NewAgentSession, SCHEMA_VERSION, Store, schema_version_of};
+use crewdeck_store::{AttachmentFile, NewAgentSession, SCHEMA_VERSION, Store, schema_version_of};
 use crewdeck_types::{
     AgentKind, AgentSessionId, CardShape, DecisionOption, InboxMessageBody, InboxRecipient,
-    ManualClock, MissedKind, SessionRole, SessionState, WorkerLocation,
+    ManualClock, MissedKind, ProjectId, RequestId, SessionRole, SessionState, WorkerLocation,
 };
 
 #[tokio::test]
@@ -89,6 +89,47 @@ async fn only_what_came_after_the_copy_counts_as_missed() {
     assert_eq!(missed[0].task_key, Some(project.task_key(known.number)));
     assert_eq!(missed[1].text, "An old card - answer: Yes (soon)");
     assert!(missed[2].text.starts_with("after xxx") && missed[2].text.len() < 250);
+}
+
+#[tokio::test]
+async fn a_message_that_still_waits_for_another_computer_is_named_as_missed_whatever_its_age() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("crewdeck.db")).unwrap();
+    let writer = store.writer();
+    let studio = writer.add_computer("studio".into(), "studio".into());
+    let studio = studio.await.unwrap().id;
+    let file = AttachmentFile {
+        name: "log.txt".to_owned(),
+        content: b"line".to_vec(),
+    };
+    let sent = RequestId::new();
+    for (id, text, files) in [
+        (RequestId::new(), "fix ticket 4312", vec![]),
+        (RequestId::new(), "", vec![file]),
+        (sent, "this one arrives", vec![]),
+    ] {
+        writer
+            .keep_waiting_message(id, studio, ProjectId::new(), text.to_owned(), files)
+            .await
+            .unwrap();
+    }
+    writer.remove_waiting_message(sent).await.unwrap();
+
+    let missed = store.reader().unwrap().missed_since(i64::MAX).unwrap();
+    let named: Vec<_> = missed
+        .iter()
+        .map(|missed| (missed.kind, missed.text.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (
+                MissedKind::Message,
+                "Still waited for studio: fix ticket 4312"
+            ),
+            (MissedKind::Message, "Still waited for studio: log.txt"),
+        ]
+    );
 }
 
 #[tokio::test]

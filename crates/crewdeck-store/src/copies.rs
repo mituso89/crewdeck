@@ -252,6 +252,24 @@ impl Reader {
                 said(handled, reply);
             }
         }
+        let computers = self.computers()?;
+        for waiting in self.waiting_messages()? {
+            let name = computers
+                .iter()
+                .find(|computer| computer.id == waiting.computer_id)
+                .map_or("another computer", |computer| computer.name.as_str());
+            let text = if waiting.text.is_empty() {
+                waiting.files.join(", ")
+            } else {
+                waiting.text
+            };
+            missed.push(Missed {
+                at_ms: waiting.created_at_ms,
+                kind: MissedKind::Message,
+                task_key: None,
+                text: format!("Still waited for {name}: {}", short(&text)),
+            });
+        }
         missed.sort_by_key(|missed| missed.at_ms);
         Ok(missed)
     }

@@ -126,6 +126,7 @@ Nothing there is deleted:
 
 The row here then shows what never reached the copy: newer commits, edits that were not committed, cards, answers, messages and tasks.
 It also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
+A message that [still waited there for another computer](runs-on.md#when-that-computer-is-out-of-reach) is named too: after the next start of the old computer nothing sends it any more, so write it again.
 The same list is there on the old computer, in Settings > Computers or with [`crewdeck-cli copies list`](cli.md#copies).
 
 After that start you can add the old computer again as a new one.
