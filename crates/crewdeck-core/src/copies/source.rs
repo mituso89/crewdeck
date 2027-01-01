@@ -289,7 +289,7 @@ impl CopySource {
             .schedule_timer(
                 InboxRecipient::Assistant,
                 self.store.clock().now_ms(),
-                "Work can leave this computer again. If crewdeck refused a push, a pull request, a shared card or a crewmate in the cloud because it had not heard from the computer that keeps a copy, try that again now. Use recover_crewmate for a crewmate in the cloud that stopped for this reason, and then send it what was refused.",
+                "Work can leave this computer again. If crewdeck refused a push, a pull request, a shared card, a write to a ticket or a crewmate in the cloud because it had not heard from the computer that keeps a copy, try that again now. Use recover_crewmate for a crewmate in the cloud that stopped for this reason, and then send it what was refused. Send a refused comment again with comment_on_ticket; crewdeck shows a card where it needs one. Ask again for a refused state change with change_ticket_state and for a refused new ticket with create_ticket, so that the user gets a new card; this message counts as the user's request for it.",
             )
             .await
             .map_err(|error| command_error(&error))?;

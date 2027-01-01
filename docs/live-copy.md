@@ -139,7 +139,8 @@ Until it has heard from that computer once, it works but nothing leaves it:
 - No push, pull request, merge, shared card, moved task or hook goes out.
   A merge card that you answer comes back with the reason.
 - No comment, state change or new work item goes to a ticket on Azure DevOps.
-  A write that is asked for in this time ends with the reason, and you can ask for it again later.
+  A write that is asked for in this time ends with the reason.
+  Afterwards the assistant sends a refused comment again, and what needs your yes, such as a state change or a new work item, comes back as a new card.
   A comment that was saved before crewdeck stopped, but never tried, waits and goes out by itself afterwards.
   Reading a ticket still works, and crewdeck still looks whether an earlier write arrived.
 - No crewmate in Devin's cloud is started, resumed or sent a message, because its work goes to `origin`.
@@ -167,6 +168,8 @@ You also need it when you switched the copy off, or removed the computer, while 
 - Work that a computer took over from another one is not in its live copy, so finish it before you rely on that copy.
 - Work that the old computer took over earlier from another one goes on there until crewdeck is started again: finish it before that start, because its rows are then gone from crewdeck and its files stay in the folder `taken-over` of its data folder.
 - `crewdeck-cli run` does not go on with work that was taken over, so when it hears that its own work was taken over, the earlier work can no longer be finished in crewdeck there.
+- Delete the service keys of taken over work in its settings before you press `Remove`, because crewdeck does not delete them from the key store of this computer and no longer lists them afterwards.
+  The keys of the old computer also stay in its key store after it begins empty.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
 - Right after crewdeck stops there, its last answer can still say that it runs: `Take over` comes back by itself after about 20 seconds, or press `Check again`.

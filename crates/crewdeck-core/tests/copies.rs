@@ -135,7 +135,15 @@ async fn after_a_restart_nothing_leaves_until_the_laptop_was_heard_and_then_the_
     tokio::time::timeout(Duration::from_secs(10), told)
         .await
         .unwrap();
-    assert!(messages_to_the_assistant(&core.store)[0].contains("can leave this computer again"));
+    let message = &messages_to_the_assistant(&core.store)[0];
+    for named in [
+        "can leave this computer again",
+        "comment_on_ticket",
+        "change_ticket_state",
+        "create_ticket",
+    ] {
+        assert!(message.contains(named), "{named}: {message}");
+    }
     timers.shutdown().await.unwrap();
 }
 

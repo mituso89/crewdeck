@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::backend::{ActionKind, TurnAction};
 
 const LOOKS_AGAIN: &str = "It is not known yet whether this reached Azure DevOps. crewdeck looks at the ticket again by itself and writes the result into the task's history. Do not ask for it a second time.";
+pub(crate) const WHEN_TO_TRY_AGAIN: &str = "If it was refused because nothing may leave this computer yet, crewdeck tells you when to try again; for any other reason the user can ask for it again";
 const NOT_SENT_AGAIN: &str = "already sent earlier for this message, not sent again";
 const CARD_GUIDANCE: &str = "crewdeck shows the user a card with exactly what would be sent. Nothing is sent before they say yes. A message brings you the answer; do not settle the task before that, because settling ends the open card.";
 
@@ -149,7 +150,7 @@ fn told(write: &TicketWrite, is_repeat: bool) -> Result<Value, AssistantToolErro
         (Some(TicketWriteResult::Refused | TicketWriteResult::Failed), _) => {
             let detail = write.detail.as_deref().unwrap_or_default();
             Err(AssistantToolError::Refused(format!(
-                "the comment is not on the ticket: {detail}. crewdeck does not send it again for this message; tell the user, who can ask for it again"
+                "the comment is not on the ticket: {detail}. crewdeck does not send it again for this message. Tell the user. {WHEN_TO_TRY_AGAIN}"
             )))
         }
     }
