@@ -1,6 +1,7 @@
 mod about;
 mod keeper;
 mod link;
+mod messages;
 mod names;
 mod network;
 mod noticed;
@@ -16,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, Computer, ComputerConnection, ComputerId,
-    ComputerView, CoreAnswer, CoreCommand, DeviceId, OtherComputer, OtherConversation,
-    UpdateComputer, UpdatedComputer,
+    ComputerView, CoreAnswer, CoreCommand, DeviceId, MessageSent, MessageTo, OtherComputer,
+    OtherConversation, ProjectId, RequestId, UpdateComputer, UpdatedComputer, WaitingMessage,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -25,6 +26,7 @@ use tokio::task::JoinHandle;
 pub(crate) use about::answer_link;
 use keeper::{FirstLook, Keeper, ask_about};
 use link::Link;
+use messages::Messages;
 use names::ssh_names;
 use network::public_host;
 pub use noticed::NewCards;
@@ -43,6 +45,7 @@ pub struct Computers {
     device_id: DeviceId,
     store: Arc<Store>,
     saved: SavedComputers,
+    messages: Arc<Messages>,
     changing: tokio::sync::Mutex<()>,
     kept: Mutex<Vec<Kept>>,
     signals: Signals,
@@ -51,11 +54,13 @@ pub struct Computers {
 struct Kept {
     place: Arc<Place>,
     keeping: JoinHandle<()>,
+    delivering: JoinHandle<()>,
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
         self.keeping.abort();
+        self.delivering.abort();
     }
 }
 
@@ -66,6 +71,7 @@ impl Computers {
             setup,
             device_id,
             saved: SavedComputers::new(Arc::clone(&store)),
+            messages: Arc::new(Messages::new(Arc::clone(&store), device_id)),
             store,
             changing: tokio::sync::Mutex::default(),
             kept: Mutex::default(),
@@ -142,6 +148,41 @@ impl Computers {
     ) -> Result<CoreAnswer, CommandError> {
         let place = self.place(id)?;
         place.request(self.device_id, command).await
+    }
+
+    pub fn subscribe_messages(&self) -> watch::Receiver<u64> {
+        self.messages.subscribe()
+    }
+
+    pub async fn send_message(&self, input: MessageTo) -> Result<MessageSent, CommandError> {
+        let place = self.place(input.computer_id)?;
+        self.messages.send(&place, input.message).await
+    }
+
+    pub async fn waiting_messages(&self) -> Result<Vec<WaitingMessage>, CommandError> {
+        self.messages.list().await
+    }
+
+    pub async fn cancel_message(
+        &self,
+        computer_id: ComputerId,
+        id: RequestId,
+    ) -> Result<Vec<WaitingMessage>, CommandError> {
+        let place = self.place(computer_id)?;
+        self.messages.cancel(&place, id).await?;
+        self.messages.list().await
+    }
+
+    pub(crate) async fn messages_for(
+        &self,
+        computer_id: ComputerId,
+        project_id: ProjectId,
+    ) -> Result<usize, CommandError> {
+        self.messages.count_for(computer_id, project_id).await
+    }
+
+    pub(crate) fn address(&self, id: ComputerId) -> Result<String, CommandError> {
+        Ok(self.place(id)?.computer.address.clone())
     }
 
     pub async fn suggestions(&self) -> Result<Vec<String>, CommandError> {
@@ -246,7 +287,9 @@ impl Computers {
         let ending: Vec<Kept> = std::mem::take(&mut *self.kept());
         for mut kept in ending {
             kept.keeping.abort();
+            kept.delivering.abort();
             let _ = (&mut kept.keeping).await;
+            let _ = (&mut kept.delivering).await;
             kept.place.save().await;
         }
     }
@@ -270,9 +313,13 @@ impl Computers {
             device_id: self.device_id,
             place: Arc::clone(&place),
         };
+        let messages = Arc::clone(&self.messages);
+        let delivering =
+            messages.deliver_when_in_reach(Arc::clone(&place), self.signals.views.subscribe());
         Kept {
             place,
             keeping: tokio::spawn(keeper.keep_connected(first)),
+            delivering: tokio::spawn(delivering),
         }
     }
 

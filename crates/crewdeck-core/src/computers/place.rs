@@ -10,9 +10,16 @@ use tokio::sync::{Notify, watch};
 use super::link::Link;
 use super::locked;
 use super::noticed::{NewCards, is_noticed, needing_notice, noticed_after, waiting_card};
-use super::problem::LinkProblem;
+use super::problem::{LinkProblem, ProblemKind};
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
 use crate::requests::Look;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AskProblem {
+    OutOfReach(CommandError),
+    NoAnswer(CommandError),
+    Refused(CommandError),
+}
 
 const SAVE_EVERY_MS: i64 = 30_000;
 
@@ -76,6 +83,7 @@ pub(super) struct Place {
     pub computer: Computer,
     pub wake: Notify,
     pub look_again: Notify,
+    pub sending: tokio::sync::Mutex<()>,
     store: Arc<Store>,
     signals: Signals,
     shown: Mutex<Shown>,
@@ -94,6 +102,7 @@ impl Place {
             computer,
             wake: Notify::new(),
             look_again: Notify::new(),
+            sending: tokio::sync::Mutex::default(),
             store,
             signals,
             shown: Mutex::new(Shown {
@@ -274,22 +283,23 @@ impl Place {
         })
     }
 
-    pub async fn request(
+    pub async fn ask(
         &self,
         device_id: DeviceId,
+        id: RequestId,
         command: CoreCommand,
-    ) -> Result<CoreAnswer, CommandError> {
-        let name = &self.computer.name;
+    ) -> Result<CoreReply, AskProblem> {
         let address = &self.computer.address;
-        let refused = |message: String| CommandError { message };
+        let said = |message: String| CommandError { message };
         let link = self.shown().live.clone().ok_or_else(|| {
-            refused(format!(
-                "{name} is out of reach, so this cannot be done there now. Nothing was sent."
-            ))
+            AskProblem::OutOfReach(said(format!(
+                "{} is out of reach, so this cannot be done there now. Nothing was sent.",
+                self.computer.name
+            )))
         })?;
         let changes_something = Look::after(&command).is_some();
         let request = Box::new(CoreRequest {
-            id: RequestId::new(),
+            id,
             device_id,
             command,
         });
@@ -298,27 +308,48 @@ impl Place {
             self.look_again.notify_one();
         }
         match asked {
-            Ok(LinkResult::Reply { reply }) => match *reply {
-                CoreReply::Done { answer } | CoreReply::AlreadyDone { now: answer } => Ok(answer),
-                CoreReply::Unfinished { .. } => Err(refused(format!(
-                    "crewdeck on {name} stopped in the middle of this. Look at what is there before you try again."
-                ))),
-            },
-            Ok(LinkResult::NotDone { error }) => Err(error),
+            Ok(LinkResult::Reply { reply }) => Ok(*reply),
+            Ok(LinkResult::NotDone { error }) => Err(AskProblem::Refused(error)),
             Ok(LinkResult::Refused { reason, message }) => {
-                let problem = LinkProblem::of_refusal(address, reason, &message);
-                if changes_something && reason == LinkRefusal::Failed {
-                    return Err(refused(not_known(&problem.message)));
-                }
-                Err(refused(problem.message))
+                let error = said(LinkProblem::of_refusal(address, reason, &message).message);
+                Err(match reason {
+                    LinkRefusal::Failed => AskProblem::NoAnswer(error),
+                    LinkRefusal::NotRunning
+                    | LinkRefusal::CannotAnswerOthers
+                    | LinkRefusal::TurnedOff => AskProblem::OutOfReach(error),
+                })
             }
             Ok(
                 LinkResult::About { .. } | LinkResult::Changed { .. } | LinkResult::Update { .. },
-            ) => Err(refused(LinkProblem::broken(address).message)),
-            Err(problem) if changes_something && problem.may_have_arrived() => {
-                Err(refused(not_known(&problem.message)))
+            ) => Err(AskProblem::NoAnswer(said(
+                LinkProblem::broken(address).message,
+            ))),
+            Err(problem) if problem.kind == ProblemKind::Refused => {
+                Err(AskProblem::Refused(said(problem.message)))
             }
-            Err(problem) => Err(refused(problem.message)),
+            Err(problem) => Err(AskProblem::NoAnswer(said(problem.message))),
+        }
+    }
+
+    pub async fn request(
+        &self,
+        device_id: DeviceId,
+        command: CoreCommand,
+    ) -> Result<CoreAnswer, CommandError> {
+        let name = &self.computer.name;
+        let changes_something = Look::after(&command).is_some();
+        match self.ask(device_id, RequestId::new(), command).await {
+            Ok(CoreReply::Done { answer } | CoreReply::AlreadyDone { now: answer }) => Ok(answer),
+            Ok(CoreReply::Unfinished { .. }) => Err(CommandError {
+                message: format!(
+                    "crewdeck on {name} stopped in the middle of this. Look at what is there before you try again."
+                ),
+            }),
+            Err(AskProblem::OutOfReach(error) | AskProblem::Refused(error)) => Err(error),
+            Err(AskProblem::NoAnswer(error)) if changes_something => Err(CommandError {
+                message: not_known(&error.message),
+            }),
+            Err(AskProblem::NoAnswer(error)) => Err(error),
         }
     }
 }

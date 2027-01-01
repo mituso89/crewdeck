@@ -11,6 +11,7 @@ mod merge_change;
 mod moving;
 mod numbered;
 mod requests;
+mod runs_on;
 mod second_targets;
 mod secrets;
 mod service_keys;
@@ -64,6 +65,7 @@ pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
 pub use requests::{Core, CoreParts, Crew, Host};
+pub use runs_on::{AllComputers, command_there};
 pub use second_targets::{remove_second_target, set_second_target};
 pub use secrets::{
     KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
@@ -831,7 +833,7 @@ pub async fn submit_text(
         .map_err(|error| command_error(&error))
 }
 
-fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
+pub(crate) fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
     let content = BASE64
         .decode(&attachment.base64)
         .map_err(|error| CommandError {

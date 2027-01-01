@@ -146,6 +146,27 @@
         "minutes"
       ]
     },
+    "AddProjectOn": {
+      "type": "object",
+      "properties": {
+        "computerId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ProjectSource"
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
     "AddServiceKey": {
       "type": "object",
       "properties": {
@@ -665,6 +686,81 @@
         "default"
       ]
     },
+    "ChangeComputer": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/ProjectSource"
+        }
+      },
+      "required": [
+        "projectId",
+        "source"
+      ]
+    },
+    "ChangedComputer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed"
+            },
+            "project": {
+              "$ref": "#/$defs/Project"
+            }
+          },
+          "required": [
+            "kind",
+            "project"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "onBoth"
+            },
+            "project": {
+              "$ref": "#/$defs/Project"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "project",
+            "reason"
+          ]
+        }
+      ]
+    },
     "CheckId": {
       "type": "string",
       "format": "uuid"
@@ -888,6 +984,36 @@
         "versionsDiffer"
       ]
     },
+    "ComputerSignIns": {
+      "type": "object",
+      "properties": {
+        "signIns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignInThere"
+          }
+        },
+        "codeHosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CodeHostView"
+          }
+        }
+      },
+      "required": [
+        "signIns",
+        "codeHosts"
+      ]
+    },
+    "ComputerSystem": {
+      "type": "string",
+      "enum": [
+        "linux",
+        "macOs",
+        "windows",
+        "other"
+      ]
+    },
     "ComputerTool": {
       "type": "string",
       "enum": [
@@ -937,6 +1063,50 @@
       "required": [
         "messages",
         "cards"
+      ]
+    },
+    "CopiedCheck": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "command",
+        "minutes"
+      ]
+    },
+    "CopiedSecondTarget": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "firstDraft": {
+          "type": "boolean"
+        },
+        "firstLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firstAssignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "branch",
+        "firstDraft"
       ]
     },
     "CoreAnswer": {
@@ -1313,6 +1483,54 @@
             },
             "value": {
               "$ref": "#/$defs/SettingsView"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "project"
+            },
+            "value": {
+              "$ref": "#/$defs/Project"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "leavingProject"
+            },
+            "value": {
+              "$ref": "#/$defs/LeavingProject"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "signIns"
+            },
+            "value": {
+              "$ref": "#/$defs/SignIns"
             }
           },
           "required": [
@@ -2110,6 +2328,58 @@
           "required": [
             "kind",
             "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "placeProject"
+            },
+            "input": {
+              "$ref": "#/$defs/PlaceProject"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "leavingProject"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "projectId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "signIns"
+            }
+          },
+          "required": [
+            "kind"
           ]
         },
         {
@@ -3771,6 +4041,35 @@
         "shown"
       ]
     },
+    "LeavingProject": {
+      "type": "object",
+      "properties": {
+        "copy": {
+          "$ref": "#/$defs/ProjectCopy"
+        },
+        "openTasks": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hooks": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "schedules": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "copy",
+        "openTasks",
+        "hooks",
+        "schedules"
+      ]
+    },
     "LocalMergeAction": {
       "type": "string",
       "enum": [
@@ -3936,6 +4235,28 @@
         "head",
         "reviewed",
         "findings"
+      ]
+    },
+    "MessageSent": {
+      "type": "string",
+      "enum": [
+        "arrived",
+        "waits"
+      ]
+    },
+    "MessageTo": {
+      "type": "object",
+      "properties": {
+        "computerId": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "message": {
+          "$ref": "#/$defs/SubmitText"
+        }
+      },
+      "required": [
+        "computerId",
+        "message"
       ]
     },
     "MovePreview": {
@@ -4468,6 +4789,27 @@
         }
       ]
     },
+    "PlaceProject": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ProjectSource"
+        },
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCopy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source"
+      ]
+    },
     "Project": {
       "type": "object",
       "properties": {
@@ -4564,9 +4906,125 @@
         "command"
       ]
     },
+    "ProjectCopy": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "care": {
+          "$ref": "#/$defs/CareLevel"
+        },
+        "workerLocation": {
+          "$ref": "#/$defs/WorkerLocation"
+        },
+        "reviewerModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "claudeBuilderModel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "crewAgent": {
+          "$ref": "#/$defs/AgentKind"
+        },
+        "finishMode": {
+          "$ref": "#/$defs/FinishMode"
+        },
+        "shareCards": {
+          "type": "boolean"
+        },
+        "secondTarget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CopiedSecondTarget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CopiedCheck"
+          }
+        },
+        "rememberedCommands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "directions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "care",
+        "workerLocation",
+        "crewAgent",
+        "finishMode",
+        "shareCards",
+        "checks",
+        "rememberedCommands",
+        "directions"
+      ]
+    },
     "ProjectId": {
       "type": "string",
       "format": "uuid"
+    },
+    "ProjectSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "folder"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clone"
+            },
+            "address": {
+              "type": "string"
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "address"
+          ]
+        }
+      ]
     },
     "PullRequestEnd": {
       "type": "string",
@@ -5357,6 +5815,66 @@
         "projectName",
         "account",
         "sharedAtMs"
+      ]
+    },
+    "SignInThere": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/AgentStatus"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "onItsOwnScreen": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "onItsOwnScreen"
+      ]
+    },
+    "SignIns": {
+      "type": "object",
+      "properties": {
+        "system": {
+          "$ref": "#/$defs/ComputerSystem"
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentStatusView"
+          }
+        },
+        "github": {
+          "$ref": "#/$defs/AgentStatus"
+        },
+        "codeHosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CodeHostView"
+          }
+        }
+      },
+      "required": [
+        "system",
+        "agents",
+        "github",
+        "codeHosts"
       ]
     },
     "Snapshot": {
@@ -7023,6 +7541,51 @@
             "problem"
           ]
         }
+      ]
+    },
+    "WaitingMessage": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "computerId": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mayHaveArrived": {
+          "type": "boolean"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "computerId",
+        "projectId",
+        "text",
+        "files",
+        "mayHaveArrived",
+        "createdAtMs"
       ]
     },
     "Weekday": {

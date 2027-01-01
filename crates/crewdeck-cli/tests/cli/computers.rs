@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 mod one_window;
+mod runs_on;
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
