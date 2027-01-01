@@ -715,6 +715,7 @@ async fn a_finished_task_says_how_it_ended() {
                     task_id,
                     "me/free-qr".to_owned(),
                     "refs/kept".to_owned(),
+                    None,
                     "Moved".to_owned(),
                     "body".to_owned(),
                 )

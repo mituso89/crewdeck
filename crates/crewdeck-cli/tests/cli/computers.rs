@@ -1,5 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+mod moving;
 mod one_window;
 mod runs_on;
 

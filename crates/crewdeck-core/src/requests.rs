@@ -100,6 +100,7 @@ impl Look {
             | CoreCommand::TaskRecord { .. }
             | CoreCommand::MovePreview { .. }
             | CoreCommand::MovedTasks
+            | CoreCommand::DirectMove(_)
             | CoreCommand::Schedules
             | CoreCommand::Directions
             | CoreCommand::MergeReview { .. }
@@ -193,11 +194,13 @@ impl Core {
             host,
         } = parts;
         let service_keys = Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets));
+        let mover = TaskMover::new(Arc::clone(&store), &data_dir);
+        mover.clear_parcels();
         Self {
             code_hosts: CodeHosts::new(Arc::clone(&store), Arc::clone(&service_keys)),
             hooks: Hooks::new(Arc::clone(&store), Arc::clone(&service_keys), &data_dir),
             forge: open_forge(Arc::clone(&store), &data_dir),
-            mover: TaskMover::new(Arc::clone(&store), &data_dir),
+            mover,
             service_keys,
             store,
             data_dir,
@@ -294,6 +297,10 @@ impl Core {
                 CoreAnswer::MoveResult(self.mover.move_task(crew, &input).await?)
             }
             CoreCommand::MovedTasks => CoreAnswer::MovedTasks(self.mover.moved_tasks().await?),
+            CoreCommand::DirectMove(step) => {
+                let crew = self.crew.borrow().clone();
+                CoreAnswer::DirectMove(self.mover.direct(crew, step).await?)
+            }
             CoreCommand::OpenMovedTask(input) => {
                 CoreAnswer::TaskStarted(self.mover.open(input).await?)
             }

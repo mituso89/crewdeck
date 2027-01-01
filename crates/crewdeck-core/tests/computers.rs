@@ -22,7 +22,7 @@ use crewdeck_types::{
 };
 use tempfile::TempDir;
 
-const HELLO: &str = r#"echo '{"crewdeckLink":3,"version":"0.7.0"}'"#;
+const HELLO: &str = r#"echo '{"crewdeckLink":4,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {

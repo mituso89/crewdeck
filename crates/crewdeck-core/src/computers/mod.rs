@@ -2,6 +2,7 @@ mod about;
 mod keeper;
 mod link;
 mod messages;
+mod moving;
 mod names;
 mod network;
 mod noticed;
@@ -52,6 +53,7 @@ pub struct Computers {
     changing: tokio::sync::Mutex<()>,
     kept: Mutex<Vec<Kept>>,
     signals: Signals,
+    moving: tokio::sync::Mutex<()>,
 }
 
 struct Kept {
@@ -83,6 +85,7 @@ impl Computers {
             changing: tokio::sync::Mutex::default(),
             kept: Mutex::default(),
             signals: Signals::new(),
+            moving: tokio::sync::Mutex::default(),
         }
     }
 

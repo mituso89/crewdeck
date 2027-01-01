@@ -203,6 +203,14 @@ export type ComputerConnection =
 
 export type ComputerId = string;
 
+export type ComputerMoveResult =
+  | { kind: "moved"; computer: string; key: string }
+  | { kind: "changed"; preview: MovePreview };
+
+export type ComputerMoveView =
+  | { kind: "ready"; preview: MovePreview; places: MovePlace[] }
+  | { kind: "opened"; computer: string; key: string };
+
 export interface ComputerProblem {
   message: string;
   command?: string | null;
@@ -262,6 +270,7 @@ export type CoreAnswer =
   | { kind: "moveView"; value: MoveView }
   | { kind: "moveResult"; value: MoveResult }
   | { kind: "movedTasks"; value: MovedTasks }
+  | { kind: "directMove"; value: DirectMoveAnswer }
   | { kind: "schedules"; value: Schedule[] }
   | { kind: "schedule"; value: Schedule }
   | { kind: "directions"; value: Direction[] }
@@ -299,6 +308,7 @@ export type CoreCommand =
   | { kind: "moveTask"; input: MoveTask }
   | { kind: "movedTasks" }
   | { kind: "openMovedTask"; input: OpenMovedTask }
+  | { kind: "directMove"; input: DirectMoveStep }
   | { kind: "schedules" }
   | { kind: "createSchedule"; input: CreateSchedule }
   | { kind: "setSchedulePaused"; input: SetSchedulePaused }
@@ -388,6 +398,29 @@ export interface DiffLine {
 }
 
 export type DiffLineKind = "hunk" | "context" | "added" | "removed" | "noNewline";
+
+export type DirectMoveAnswer =
+  | { kind: "ready"; preview: MovePreview; fork: string }
+  | { kind: "onItsWay"; start: MoveStart }
+  | { kind: "changed"; preview: MovePreview }
+  | { kind: "packed"; commit: string; size: number }
+  | { kind: "part"; data: string }
+  | { kind: "noted" }
+  | { kind: "closed"; task: Task }
+  | { kind: "places"; places: MovePlace[] }
+  | { kind: "opened"; task: Task; key: string }
+  | { kind: "notOpened" };
+
+export type DirectMoveStep =
+  | { kind: "look"; taskId: TaskId }
+  | { kind: "pack"; taskId: TaskId; version: string; to: MoveTarget }
+  | { kind: "readPart"; taskId: TaskId; from: number }
+  | { kind: "close"; taskId: TaskId; commit: string; key: string }
+  | { kind: "keep"; taskId: TaskId; reason: string }
+  | { kind: "places"; base: string; fork: string }
+  | { kind: "writePart"; id: TaskId; from: number; data: string }
+  | { kind: "open"; id: TaskId; commit: string; projectId: ProjectId }
+  | { kind: "settle"; id: TaskId; commit: string };
 
 export interface Direction {
   id: DirectionId;
@@ -618,11 +651,16 @@ export interface MessageTo {
   message: SubmitText;
 }
 
+export interface MovePlace {
+  projectId: ProjectId;
+  name: string;
+  path: string;
+  problem?: string | null;
+}
+
 export interface MovePreview {
   version: string;
-  repo: string;
-  visibility: RepoVisibility;
-  reference: string;
+  github?: ThroughGithub | null;
   base: string;
   title: string;
   brief: string;
@@ -641,16 +679,35 @@ export type MoveResult =
   | { kind: "moved"; task: Task }
   | { kind: "changed"; preview: MovePreview };
 
+export interface MoveRoute {
+  taskId: TaskId;
+  from?: ComputerId | null;
+  to?: ComputerId | null;
+}
+
 export interface MoveStart {
   base: string;
   head: string;
   start: string;
   commit: string;
+  to?: MoveTarget | null;
+}
+
+export interface MoveTarget {
+  window: DeviceId;
+  computerId?: ComputerId | null;
+  name: string;
 }
 
 export interface MoveTask {
   taskId: TaskId;
   version?: string | null;
+}
+
+export interface MoveToComputer {
+  route: MoveRoute;
+  version?: string | null;
+  projectId?: ProjectId | null;
 }
 
 export type MoveView =
@@ -673,6 +730,7 @@ export interface MovedHere {
   key: string;
   report?: string | null;
   answers: MovedAnswer[];
+  carriedAs?: string | null;
 }
 
 export interface MovedTask {
@@ -1101,7 +1159,7 @@ export type TaskEventKind =
   | { type: "startedAgain"; saved: SavedStart }
   | { type: "moveStarted"; start: MoveStart }
   | { type: "moveStopped"; reason: string }
-  | { type: "movedAway"; repo: string; keptRef: string }
+  | { type: "movedAway"; repo: string; keptRef: string; computer?: string | null }
   | { type: "movedHere"; moved: MovedHere }
   | { type: "sessionRecorded"; sessionId: AgentSessionId }
   | { type: "agentSelfApprovalConfigured" }
@@ -1154,6 +1212,12 @@ export interface TaskSummary {
   number: number;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface ThroughGithub {
+  repo: string;
+  visibility: RepoVisibility;
+  reference: string;
 }
 
 export interface TicketSettings {

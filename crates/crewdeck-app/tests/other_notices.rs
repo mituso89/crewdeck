@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
-const FAR_CLI: &str = r#"echo '{"crewdeckLink":3,"version":"0.7.0"}'
+const FAR_CLI: &str = r#"echo '{"crewdeckLink":4,"version":"0.7.0"}'
 while read -r line; do
   id=${line#*:}; id=${id%%,*}
   case "$line" in

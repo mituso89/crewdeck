@@ -7,6 +7,7 @@ mod clock;
 mod code_host;
 mod commit;
 mod computer;
+mod direct_move;
 mod direction;
 mod event;
 mod hook;
@@ -57,6 +58,10 @@ pub use computer::{
     ComputerProblem, ComputerTool, ComputerView, LastView, NoticedCard, OtherComputer,
     OtherConversation, UpdateComputer, UpdateThere, UpdatedComputer,
 };
+pub use direct_move::{
+    ComputerMoveResult, ComputerMoveView, DirectMoveAnswer, DirectMoveStep, MovePlace, MoveRoute,
+    MoveTarget, MoveToComputer,
+};
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
     LocalMergeAction, MERGE_REQUEST_CLOSED_REASON, MERGE_REQUEST_MERGED_REASON,
@@ -80,8 +85,8 @@ pub use ipc::{
 pub use keyboard::{KeyBinding, KeyboardView, SetKeyBindings};
 pub use moving::{
     FileLeftOut, MovePreview, MoveResult, MoveStart, MoveTask, MoveView, MovedAnswer, MovedFile,
-    MovedHere, MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility, moved_here,
-    unsettled_move,
+    MovedHere, MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility,
+    ThroughGithub, moved_here, unsettled_move,
 };
 pub use program_env::{EnvChange, clean_program_env, program_env};
 pub use project::{CareLevel, FinishMode, Project, WorkerLocation, project_key};

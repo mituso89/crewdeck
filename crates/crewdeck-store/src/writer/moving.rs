@@ -117,6 +117,17 @@ impl Reader {
     pub fn tasks_moved_from(&self, from: TaskId) -> Result<Vec<Task>> {
         queries::tasks_moved_from(&self.conn, from)
     }
+
+    pub fn task_carried_as(&self, from: TaskId, commit: &str) -> Result<Option<Task>> {
+        for task in queries::tasks_moved_from(&self.conn, from)? {
+            let events = queries::events(&self.conn, task.id)?;
+            let carried_as = moved_here(&events).and_then(|moved| moved.carried_as.as_deref());
+            if carried_as == Some(commit) {
+                return Ok(Some(task));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl Writer {
@@ -159,6 +170,7 @@ impl Writer {
         task_id: TaskId,
         repo: String,
         kept_ref: String,
+        computer: Option<String>,
         receipt_title: String,
         receipt_body_html: String,
     ) -> Result<Task> {
@@ -171,7 +183,11 @@ impl Writer {
                     tx,
                     task_id,
                     now,
-                    TaskEventKind::MovedAway { repo, kept_ref },
+                    TaskEventKind::MovedAway {
+                        repo,
+                        kept_ref,
+                        computer,
+                    },
                 )?;
                 batches::close_batches_of(tx, &task, now)?;
                 if is_finished(task.state) {

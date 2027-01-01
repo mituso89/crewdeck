@@ -802,6 +802,7 @@ async fn a_resume_that_overlaps_a_move_ends_without_a_running_crewmate() {
                 head: "a".repeat(40),
                 start: "a".repeat(40),
                 commit: "b".repeat(40),
+                to: None,
             },
         )
         .await

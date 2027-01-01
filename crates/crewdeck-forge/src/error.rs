@@ -165,11 +165,11 @@ pub enum Error {
     #[error("{0}")]
     MoveRefused(String),
     #[error(
-        "the task changed after you looked at what is sent, so nothing was sent; look at it again and press Move once more"
+        "the task changed after you looked at what is sent, so nothing was sent; look at it again, then move it"
     )]
     MoveChanged,
     #[error(
-        "crewdeck could not find out whether GitHub got the task, so it stays locked here; press Move again when GitHub can be reached. The error was: {0}"
+        "crewdeck could not find out whether GitHub got the task, so it stays locked here; move it again when GitHub can be reached. The error was: {0}"
     )]
     MoveUnclear(Box<Error>),
     #[error("the card or the GitHub account changed since you looked; check the preview again")]
