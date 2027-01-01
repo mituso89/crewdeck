@@ -52,7 +52,7 @@ pub use code_host::{CodeHost, CodeHostKind, CodeHostToken, CodeHostView, SaveCod
 pub use commit::CommitIntoTarget;
 pub use computer::{
     AboutComputer, AddComputer, AddedComputer, Computer, ComputerAgent, ComputerConnection,
-    ComputerProblem, ComputerTool, ComputerView,
+    ComputerProblem, ComputerTool, ComputerView, LastView, OtherComputer, OtherConversation,
 };
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{

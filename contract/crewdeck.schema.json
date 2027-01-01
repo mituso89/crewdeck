@@ -4348,6 +4348,49 @@
         "id"
       ]
     },
+    "OtherComputer": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reachable": {
+          "type": "boolean"
+        },
+        "seenAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/Snapshot"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "reachable",
+        "seenAtMs",
+        "snapshot"
+      ]
+    },
+    "OtherConversation": {
+      "type": "object",
+      "properties": {
+        "computerId": {
+          "$ref": "#/$defs/ComputerId"
+        },
+        "conversation": {
+          "$ref": "#/$defs/Conversation"
+        }
+      },
+      "required": [
+        "computerId",
+        "conversation"
+      ]
+    },
     "PictureSupport": {
       "oneOf": [
         {

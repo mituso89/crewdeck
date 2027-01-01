@@ -197,6 +197,14 @@ impl Writer {
         self.write_with_hook(op, |_| {}).await
     }
 
+    pub(crate) async fn write_quietly<T, F>(&self, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Transaction<'_>, i64) -> Result<T> + Send + 'static,
+    {
+        self.run(op, |_| {}).await
+    }
+
     async fn write_with_hook<T, F, H>(&self, op: F, hook: H) -> Result<T>
     where
         T: Send + 'static,

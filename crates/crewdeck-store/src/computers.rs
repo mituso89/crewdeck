@@ -1,4 +1,6 @@
-use crewdeck_types::{Computer, ComputerId};
+use std::sync::Arc;
+
+use crewdeck_types::{Computer, ComputerId, LastView};
 use rusqlite::{Row, params};
 
 use crate::queries::{collect, parse};
@@ -21,6 +23,25 @@ impl Reader {
             computer_row,
         )
     }
+
+    pub fn last_views(&self) -> Result<Vec<(ComputerId, LastView, i64)>> {
+        let stored = collect(
+            &self.conn,
+            "SELECT id, last_view, last_view_at_ms FROM computers WHERE last_view IS NOT NULL",
+            [],
+            |row| {
+                Ok((
+                    parse(row, 0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?;
+        Ok(stored
+            .into_iter()
+            .filter_map(|(id, view, at_ms)| Some((id, serde_json::from_str(&view).ok()?, at_ms)))
+            .collect())
+    }
 }
 
 impl Writer {
@@ -41,6 +62,24 @@ impl Writer {
                 ],
             )?;
             Ok(computer)
+        })
+        .await
+    }
+
+    pub async fn save_last_view(
+        &self,
+        id: ComputerId,
+        view: Arc<LastView>,
+        at_ms: i64,
+    ) -> Result<()> {
+        self.write_quietly(move |tx, _now| {
+            let view = serde_json::to_string(view.as_ref())
+                .map_err(|error| Error::Invalid(format!("the last view: {error}")))?;
+            tx.execute(
+                "UPDATE computers SET last_view = ?2, last_view_at_ms = ?3 WHERE id = ?1",
+                params![id.to_string(), view, at_ms],
+            )?;
+            Ok(())
         })
         .await
     }

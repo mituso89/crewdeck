@@ -651,6 +651,19 @@ export interface OpenMovedTask {
   id: TaskId;
 }
 
+export interface OtherComputer {
+  id: ComputerId;
+  name: string;
+  reachable: boolean;
+  seenAtMs: number;
+  snapshot: Snapshot;
+}
+
+export interface OtherConversation {
+  computerId: ComputerId;
+  conversation: Conversation;
+}
+
 export type PictureSupport =
   | { type: "accepted" }
   | { type: "refused"; reason: string }
