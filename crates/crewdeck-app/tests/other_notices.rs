@@ -296,6 +296,7 @@ async fn wait_until(ready: impl Fn() -> bool) {
 async fn a_pull_request_card_notifies_once_when_it_starts_to_need_an_answer() {
     let fixture = Fixture::new().await;
     fixture.far.ask("Open before it was added?").await;
+    fixture.far.publish();
     let here = fixture.added().await;
     let waiting = fixture.far.post_pull_request("Waits", None).await;
     fixture.show(&here).await;

@@ -111,7 +111,7 @@ Protect that SSH sign-in as you protect the computer.
 - crewdeck never accepts an unknown or changed host key, also when your SSH settings say `StrictHostKeyChecking no` or `accept-new`, `VerifyHostKeyDNS yes` or `NoHostAuthenticationForLocalhost yes`, and also for a `ProxyJump` computer on the way.
   A `ProxyCommand` of your own that starts another `ssh` follows your own settings.
 - SSH agent forwarding, X11 forwarding and port forwarding stay off for this connection, also when your SSH settings turn them on.
-- The computer that connects only asks questions.
+- The computer that connects only sends its own questions and requests and reads the answers.
   It never carries out a request from the other side, and it closes the connection when the other side sends something it did not ask for.
 - crewmates and the assistant are not allowed to run `crewdeck-cli connect`.
 - The crewdeck that answers listens only on its own computer, on a random port.

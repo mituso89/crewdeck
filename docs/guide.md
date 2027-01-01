@@ -870,6 +870,7 @@ A pull request card notifies when it starts to need you, for example when Merge 
 Each card notifies at most once, also after a restart and after you put it aside and bring it back.
 A card that arrives while the window is in front, or while notifications are off, is not notified later.
 Cards that are already waiting when crewdeck starts are not notified either: the window that opens shows them.
+Cards on [your other computers](#your-other-computers) notify here too, with some rules of their own; see [Notifications](one-window.md#notifications).
 
 To turn notifications off, open Settings > General and switch off `Card notifications`.
 They are on by default.
