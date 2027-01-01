@@ -30,6 +30,7 @@ Turning it off, or removing the computer, deletes the copy here.
 - The tasks, cards, conversation, schedules and settings of that crewdeck.
 - The files you attached.
 - The commits of unfinished tasks, including work that is prepared for a second target.
+  For a task that waits to start from saved work, because it was moved here or started again, these are the saved commits.
 
 ### What is not in the copy
 
@@ -43,6 +44,7 @@ Turning it off, or removing the computer, deletes the copy here.
   Until it ends, the copy holds the task branch as it was before the rebase.
 - Your repositories.
   Only the commits of a task that origin does not have are copied, or all commits since its target branch when the project has no origin.
+  Commits that are on origin only in a branch of crewdeck itself are copied too, because such a branch can be deleted there.
   For a task that starts from another unfinished task, these include the commits of that other task.
   A merge on a local branch that you never pushed is not in the copy.
 
@@ -89,6 +91,7 @@ So check first whether the other computer still runs:
 If the folder does not have the commits that a task starts from, or its target branch, crewdeck fetches from origin once.
 When that does not help, it names the task and sets nothing.
 It also removes the task folders and branches it had already made for that try; only what it fetched from origin stays, under `refs/crewdeck/origin`.
+When the folder already keeps other saved commits for the same task, crewdeck names the task and never replaces them.
 Choose the right folder, or get the missing commits there and choose it again.
 
 `Use this folder without them` goes on without the commits of the named tasks.

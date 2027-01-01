@@ -346,7 +346,11 @@ async fn a_request_from_the_other_side_is_never_carried_out_and_ends_the_connect
     assert!(trying_again);
     assert_eq!(public_host.as_deref(), Some("203.0.113.7"));
     let replies = fs::read_to_string(side.dir.path().join("home/replies")).unwrap_or_default();
-    assert_eq!(replies, "");
+    let answers_it = |line: &str| {
+        let sent: serde_json::Value = serde_json::from_str(line).unwrap();
+        sent["id"] == 7
+    };
+    assert!(!replies.lines().any(answers_it), "{replies}");
 }
 
 #[tokio::test]

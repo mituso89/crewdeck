@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
 use crewdeck_types::{
     ComputerId, DeviceId, InboxMessageBody, InboxRecipient, Missed, MissedKind, Project, ProjectId,
-    SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState, WorkerLocation,
+    SavedStart, SessionRole, SessionState, Task, TaskEventKind, TaskId, TaskState, saved_start,
 };
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -36,7 +37,8 @@ pub struct KeptCopy {
 pub struct UnfinishedWork {
     pub project: Project,
     pub tasks: Vec<Task>,
-    pub built_here: Vec<TaskId>,
+    pub with_commits: Vec<TaskId>,
+    pub saved: BTreeMap<TaskId, SavedStart>,
 }
 
 pub fn schema_version_of(path: &Path) -> Result<i64> {
@@ -137,22 +139,38 @@ impl Reader {
                     .into_iter()
                     .filter(|task| is_open(task.state))
                     .collect();
-                let mut built_here = Vec::new();
+                let mut with_commits = Vec::new();
+                let mut saved = BTreeMap::new();
                 for task in &tasks {
-                    if self.sessions(task.id)?.iter().any(|session| {
-                        session.role == SessionRole::Builder
-                            && session.worker_location == WorkerLocation::Local
-                    }) {
-                        built_here.push(task.id);
+                    if let Some(start) = self.waiting_saved_start(task.id)? {
+                        saved.insert(task.id, start);
+                        with_commits.push(task.id);
+                    } else if self.had_a_builder(task.id)? {
+                        with_commits.push(task.id);
                     }
                 }
                 Ok(UnfinishedWork {
                     project,
                     tasks,
-                    built_here,
+                    with_commits,
+                    saved,
                 })
             })
             .collect()
+    }
+
+    fn had_a_builder(&self, task_id: TaskId) -> Result<bool> {
+        let sessions = self.sessions(task_id)?;
+        Ok(sessions
+            .iter()
+            .any(|session| session.role == SessionRole::Builder))
+    }
+
+    pub fn waiting_saved_start(&self, task_id: TaskId) -> Result<Option<SavedStart>> {
+        if self.had_a_builder(task_id)? {
+            return Ok(None);
+        }
+        Ok(saved_start(&self.events(task_id)?).cloned())
     }
 
     pub fn missed_since(&self, at_ms: i64) -> Result<Vec<Missed>> {

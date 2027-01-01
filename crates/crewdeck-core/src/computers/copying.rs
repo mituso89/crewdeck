@@ -10,7 +10,8 @@ use super::place::{Place, Signals};
 use super::ssh::SshSetup;
 use super::{Taken, locked};
 use crate::copies::{
-    CopyAnswer, CopyAsk, CopyFolder, CopyList, WorkThere, ask_copy, copy_now, name_of_this_computer,
+    CopyAnswer, CopyAsk, CopyFolder, CopyList, KeptCommits, WorkThere, ask_copy, copy_now,
+    name_of_this_computer,
 };
 
 const LOOK_EVERY: Duration = Duration::from_secs(20);
@@ -271,6 +272,7 @@ fn took_over(taken: &Taken) -> CopyAsk {
         works: list
             .works
             .iter()
+            .filter(|work| !matches!(work.commits, KeptCommits::Secret { .. }))
             .map(|work| WorkThere {
                 task_id: work.task_id,
                 mark: work.mark.clone(),

@@ -370,7 +370,7 @@ impl Taken {
         for task in &work.tasks {
             let key = work.project.task_key(task.number);
             let Some(kept) = self.list.works.iter().find(|kept| kept.task_id == task.id) else {
-                if work.built_here.contains(&task.id) {
+                if work.with_commits.contains(&task.id) {
                     problems.push(format!("{key}: its commits are not in the copy"));
                 }
                 continue;
@@ -408,7 +408,7 @@ impl Taken {
         if !problems.is_empty() && !leave_out {
             return Ok((problems, Vec::new()));
         }
-        let (failed, restored) = self.restore(git, fitting).await;
+        let (failed, restored) = self.restore(git, work, fitting).await;
         problems.extend(failed);
         Ok((problems, restored))
     }
@@ -436,6 +436,7 @@ impl Taken {
     async fn restore(
         &self,
         git: &Git,
+        work: &UnfinishedWork,
         mut waiting: Vec<(String, &KeptWork)>,
     ) -> (Vec<String>, Vec<RestoredWork>) {
         let mut problems = Vec::new();
@@ -453,10 +454,18 @@ impl Taken {
                 continue;
             }
             let bundle = self.bundle_of(kept);
-            match git
-                .restore_work(kept.task_id, &kept.base, &kept.head, bundle.as_deref())
-                .await
-            {
+            let (task_id, base, head) = (kept.task_id, &kept.base, &kept.head);
+            let brought = match work.saved.get(&task_id) {
+                Some(saved) => {
+                    git.restore_saved(task_id, saved.from_task_id, base, head, bundle.as_deref())
+                        .await
+                }
+                None => {
+                    git.restore_work(task_id, base, head, bundle.as_deref())
+                        .await
+                }
+            };
+            match brought {
                 Ok(work) => restored.push(work),
                 Err(error) => {
                     problems.push(format!("{key}: {error}"));
@@ -537,10 +546,11 @@ async fn take_back(git: &Git, restored: &[RestoredWork]) -> Vec<String> {
     let mut problems = Vec::new();
     for restored in restored.iter().rev() {
         if let Err(error) = git.undo_restore(restored).await {
-            problems.push(format!(
-                "{} could not be removed again: {error}",
-                restored.worktree.path.display()
-            ));
+            let what = restored.worktree.as_ref().map_or_else(
+                || "the saved commits of a task".to_owned(),
+                |worktree| worktree.path.display().to_string(),
+            );
+            problems.push(format!("{what} could not be removed again: {error}"));
         }
     }
     problems

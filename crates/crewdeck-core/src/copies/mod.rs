@@ -7,7 +7,7 @@ mod taken;
 mod wire;
 
 pub use aside::open_store;
-pub(crate) use folder::{CopyFolder, CopyList, TakenFolder};
+pub(crate) use folder::{CopyFolder, CopyList, KeptCommits, TakenFolder};
 pub(crate) use keep::{ask_copy, copy_now};
 pub use source::CopySource;
 pub(crate) use taken::{Taken, TakenParts, prepare_take_over};

@@ -3,8 +3,11 @@
 use std::io::{Seek, SeekFrom};
 
 use crewdeck_acp::{AgentProfile, Launch};
+use crewdeck_git::{DiscardUncommitted, Git};
+use crewdeck_store::{LocalMergeDetails, NewMovedTask};
 use crewdeck_types::{
-    ComputerCopy, ComputerId, ComputerView, CoreAnswer, CoreCommand, TakenOver, TakenOverProject,
+    CardId, ComputerCopy, ComputerId, ComputerView, CoreAnswer, CoreCommand, MovedHere, SavedStart,
+    SubmitText, TakenOver, TakenOverProject, Task, TaskId, TaskState,
 };
 
 use super::*;
@@ -68,12 +71,12 @@ fn commit_and_go_on_editing() -> Value {
     })
 }
 
-fn go_on_with_the_task() -> Value {
+fn go_on_with_task(place: usize) -> Value {
     json!({
         "steps":[
             {"type":"mcpCall","tool":"read_state","arguments":{},"saveAs":"state"},
             {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
-                "taskId":"{{state.tasks.0.task.id}}","prompt":"go on with the work"
+                "taskId":format!("{{{{state.tasks.{place}.task.id}}}}"),"prompt":"go on with the work"
             }}
         ],
         "response":{"stopReason":"end_turn","usage":null}
@@ -281,6 +284,117 @@ impl TwoComputers {
         object
     }
 
+    async fn while_it_is_off(&mut self) -> (Arc<Store>, Git, Task) {
+        self.here.stop().await;
+        self.cut_the_power();
+        let quiet = json!([immediate_turn(), immediate_turn(), immediate_turn()]);
+        let script = self.side.path("core/assistant-script.json");
+        let models = ["swe-2-1-medium", "sonnet"];
+        write_script(&script, "assistant-session", &models, &quiet);
+        let data = self.side.data_dir();
+        let store = Arc::new(Store::open(data.join(crewdeck_core::DB_FILE)).unwrap());
+        let git = Git::new(self.side.path("harbor"), data.join("worktrees"));
+        let reader = store.reader().unwrap();
+        let project = reader.projects().unwrap().remove(0);
+        let task = reader.tasks(project.id).unwrap().remove(0);
+        (store, git, task)
+    }
+
+    async fn discard_and_start_again(&mut self) -> TaskId {
+        let (store, git, old) = self.while_it_is_off().await;
+        let worktree = git.open_worktree(old.id).await.unwrap();
+        let head = git.inspect(&worktree).await.unwrap().head;
+        fs::remove_file(worktree.path.join(".env")).unwrap();
+        run_git(&worktree.path, &["checkout", "-q", "--", "hello.txt"]);
+        let report = git.discard(&worktree, DiscardUncommitted::No).await;
+        let report = report.unwrap();
+        let writer = store.writer();
+        let merge = LocalMergeDetails {
+            branch: Git::branch_name(old.id),
+            base: worktree.base,
+            head,
+        };
+        let (kept, saved) = (report.kept.reference, report.saved_head);
+        writer
+            .record_local_discarded(old.id, CardId::new(), merge, kept, saved)
+            .await
+            .unwrap();
+        writer
+            .transition_task(old.id, TaskState::Done, None)
+            .await
+            .unwrap();
+        let data = self.side.data_dir();
+        let started = crewdeck_core::start_task_again(&store, &data, old.id).await;
+        store.close().await;
+        started.unwrap().task.id
+    }
+
+    async fn open_a_moved_task(&mut self) -> TaskId {
+        let (store, git, old) = self.while_it_is_off().await;
+        let worktree = git.open_worktree(old.id).await.unwrap();
+        let head = git.inspect(&worktree).await.unwrap().head;
+        let fork = git_output(&worktree.path, &["rev-parse", "HEAD~1"]);
+        let id = TaskId::new();
+        git.keep_arrived(id, "main", &fork, &head, &head)
+            .await
+            .unwrap();
+        let writer = store.writer();
+        writer
+            .transition_task(old.id, TaskState::Cancelled, None)
+            .await
+            .unwrap();
+        let moved = NewMovedTask {
+            project_id: old.project_id,
+            title: "Moved".to_owned(),
+            brief: String::new(),
+            moved: MovedHere {
+                saved: SavedStart {
+                    from_task_id: id,
+                    base: "main".to_owned(),
+                    head: head.clone(),
+                    start: head,
+                },
+                key: "HA-7".to_owned(),
+                report: None,
+                answers: Vec::new(),
+            },
+            files: Vec::new(),
+        };
+        let opened = writer.open_moved_task(moved).await;
+        store.close().await;
+        opened.unwrap().0.id
+    }
+
+    async fn goes_on_with_saved_commits(&mut self, task: TaskId) {
+        self.start_there_again();
+        self.start_here_again().await;
+        assert_eq!(self.what_is_left_out().await, Vec::<String>::new());
+        self.cut_the_power();
+        self.when_out_of_reach().await;
+        let quiet = immediate_turn();
+        let turns = json!([go_on_with_task(1), quiet, quiet]);
+        let script = self.side.path("here/assistant-script.json");
+        write_script(&script, "assistant", &["swe-2-1-medium", "sonnet"], &turns);
+        self.take_over_and_clone().await;
+        one_window::seen(&self.here, |view| !view.tasks.is_empty()).await;
+        let go_on = CoreCommand::SubmitText(SubmitText {
+            project_id: self.project().id,
+            text: "go on".to_owned(),
+            attachments: Vec::new(),
+        });
+        self.here.request(self.id, go_on).await.unwrap();
+        let worktree = self.taken_worktrees().join(task.to_string());
+        crate::support::wait_for(
+            || {
+                worktree.join("more.txt").exists()
+                    && git_output(&worktree, &["log", "--format=%s", "-2"])
+                        == "Add more.txt\nAdd hello.txt"
+            },
+            "the new crewmate to start on the saved commits",
+        );
+        self.here.stop().await;
+    }
+
     async fn start_here_again(&mut self) {
         self.here = computers_with_agents(&self.side);
         self.here.start().await.unwrap();
@@ -356,7 +470,7 @@ fn computers_with_agents(side: &FarSide) -> Computers {
         }
     };
     let quiet = immediate_turn();
-    let assistant = scripted("assistant", &json!([go_on_with_the_task(), quiet, quiet]));
+    let assistant = scripted("assistant", &json!([go_on_with_task(0), quiet, quiet]));
     let crewmate = scripted("crewmate", &json!([commit_more()]));
     let profiles = AgentProfiles {
         devin_assistant: assistant(AgentProfile::devin()),
@@ -592,6 +706,87 @@ async fn without_an_origin_a_task_on_top_of_an_amended_one_comes_back_into_a_fol
     };
     assert_eq!(last(&lower), "Amended\nAdd hello.txt");
     assert_eq!(last(&upper), "On top\nNot pushed");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_was_started_again_starts_on_its_saved_commits_after_the_take_over() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let task = two.discard_and_start_again().await;
+    two.goes_on_with_saved_commits(task).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_was_moved_there_starts_on_its_saved_commits_after_the_take_over() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let task = two.open_a_moved_task().await;
+    two.goes_on_with_saved_commits(task).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_commits_that_are_gone_are_named_everywhere() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.open_a_moved_task().await;
+    let harbor = two.side.path("harbor");
+    let list = ["for-each-ref", "--format=%(refname)", "refs/crewdeck/kept"];
+    let kept = git_output(&harbor, &list);
+    run_git(&harbor, &["update-ref", "-d", &kept]);
+    two.start_there_again();
+    two.start_here_again().await;
+    let left_out = two.what_is_left_out().await;
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(
+        left_out[0].starts_with("The commits of HA-2 are not in the copy: "),
+        "{left_out:?}"
+    );
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    let origin = two.side.path("origin.git").display().to_string();
+    run_git(two.side.dir.path(), &["clone", "-q", &origin, "folder"]);
+    let folder = two.side.path("folder");
+    two.here
+        .set_project_folder(two.id, two.project().id, &folder, false)
+        .await
+        .unwrap();
+    let problems = two.project().problems;
+    assert_eq!(problems, ["HA-2: its commits are not in the copy"]);
+
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let unread = missed.iter().any(|missed| {
+        missed.task_key.as_deref() == Some("HA-2")
+            && missed.text.starts_with("Commits that could not be read")
+    });
+    assert!(unread, "{missed:?}");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_computer_names_a_task_whose_commits_hold_a_secret_file() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.here.stop().await;
+    let worktrees = two.side.data_dir().join("worktrees");
+    let worktree = worktrees.join(two.task_with_base("main"));
+    run_git(&worktree, &["add", "--force", ".env"]);
+    commit_all(&worktree, &["-m", "With a key"]);
+    two.start_here_again().await;
+    let left_out = two.what_is_left_out().await;
+    assert!(
+        left_out.len() == 1 && left_out[0].ends_with("because they hold .env"),
+        "{left_out:?}"
+    );
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let newer = missed.iter().any(|missed| {
+        missed.task_key.as_deref() == Some("HA-1") && missed.text.starts_with("Newer commits")
+    });
+    assert!(newer, "{missed:?}");
     two.here.stop().await;
 }
 

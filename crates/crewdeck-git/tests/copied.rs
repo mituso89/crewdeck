@@ -1,11 +1,12 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crewdeck_git::{CopiedCommits, Error, Git, clone_repository};
-use crewdeck_types::TaskId;
+use crewdeck_git::{CopiedCommits, DiscardUncommitted, Error, Git, clone_repository};
+use crewdeck_types::{SavedStart, TaskId};
 use tempfile::TempDir;
 
 struct TwoComputers {
@@ -78,12 +79,15 @@ async fn the_commits_of_a_task_arrive_without_what_was_not_committed() {
     let task_id = TaskId::new();
     let worktree = both.there.create_worktree(task_id, "dev").await.unwrap();
     let head = commit(&worktree.path, "work.txt", "work\n");
-    let before = both.there.work_marks().await.unwrap();
+    let before = both.there.work_marks(&BTreeMap::new()).await.unwrap();
     fs::write(worktree.path.join("work.txt"), "not committed\n").unwrap();
     fs::write(worktree.path.join(".env"), "KEY=secret-value\n").unwrap();
-    assert_eq!(both.there.work_marks().await.unwrap(), before);
+    assert_eq!(
+        both.there.work_marks(&BTreeMap::new()).await.unwrap(),
+        before
+    );
 
-    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    let copied = both.there.bundle_work(task_id, None, &both.bundle()).await;
     let CopiedCommits::Bundle { base, head: copied } = copied.unwrap() else {
         unreachable!("the work has commits");
     };
@@ -95,7 +99,7 @@ async fn the_commits_of_a_task_arrive_without_what_was_not_committed() {
         .restore_work(task_id, &base, &head, Some(&both.bundle()))
         .await
         .unwrap();
-    let restored = restored.worktree;
+    let restored = restored.worktree.unwrap();
     let inspection = both.here.inspect(&restored).await.unwrap();
     assert_eq!((inspection.head, inspection.base), (head, base));
     assert_eq!(inspection.ahead_of_base, 1);
@@ -107,7 +111,7 @@ async fn the_commits_of_a_task_arrive_without_what_was_not_committed() {
     let left = git(both.here.repo(), &["for-each-ref", "refs/crewdeck/copied"]);
     assert_eq!(left, "");
     commit(&restored.path, "more.txt", "more\n");
-    let marks = both.there.work_marks().await.unwrap();
+    let marks = both.there.work_marks(&BTreeMap::new()).await.unwrap();
     assert_eq!(marks, before);
 }
 
@@ -118,7 +122,7 @@ async fn a_task_on_its_old_branch_name_has_the_same_mark_as_after_the_rename() {
     let task_id = TaskId::new();
     let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
     let head = commit(&worktree.path, "work.txt", "work\n");
-    let marks = both.there.work_marks().await.unwrap();
+    let marks = both.there.work_marks(&BTreeMap::new()).await.unwrap();
     assert_eq!(marks.len(), 1);
     let before = format!("crewdeck/task/{task_id}");
     let now = format!("crewdeck/work/{task_id}/task");
@@ -127,13 +131,19 @@ async fn a_task_on_its_old_branch_name_has_the_same_mark_as_after_the_rename() {
     let target = format!("refs/heads/{before}");
     git(repo, &["symbolic-ref", &marker, &target]);
 
-    assert_eq!(both.there.work_marks().await.unwrap(), marks);
-    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    assert_eq!(
+        both.there.work_marks(&BTreeMap::new()).await.unwrap(),
+        marks
+    );
+    let copied = both.there.bundle_work(task_id, None, &both.bundle()).await;
     let CopiedCommits::Bundle { head: copied, .. } = copied.unwrap() else {
         unreachable!("the work has commits");
     };
     assert_eq!(copied, head);
-    assert_eq!(both.there.work_marks().await.unwrap(), marks);
+    assert_eq!(
+        both.there.work_marks(&BTreeMap::new()).await.unwrap(),
+        marks
+    );
 }
 
 #[tokio::test]
@@ -144,7 +154,7 @@ async fn work_that_holds_a_secret_file_is_not_copied() {
     commit(&worktree.path, ".env", "KEY=secret-value\n");
     git(&worktree.path, &["rm", "-q", ".env"]);
     git(&worktree.path, &["commit", "-q", "-m", "remove it again"]);
-    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    let copied = both.there.bundle_work(task_id, None, &both.bundle()).await;
     let expected = CopiedCommits::Secret {
         file: ".env".to_owned(),
     };
@@ -157,12 +167,20 @@ async fn a_task_without_own_commits_needs_no_bundle() {
     let both = TwoComputers::new().await;
     let task_id = TaskId::new();
     both.there.create_worktree(task_id, "main").await.unwrap();
-    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    let copied = both.there.bundle_work(task_id, None, &both.bundle()).await;
     let CopiedCommits::None { base, head } = copied.unwrap() else {
         unreachable!("the work has no commits");
     };
     let restored = both.here.restore_work(task_id, &base, &head, None).await;
-    assert!(restored.unwrap().worktree.path.join("shared.txt").exists());
+    assert!(
+        restored
+            .unwrap()
+            .worktree
+            .unwrap()
+            .path
+            .join("shared.txt")
+            .exists()
+    );
 }
 
 #[tokio::test]
@@ -173,7 +191,7 @@ async fn a_folder_without_the_start_of_the_work_is_refused() {
     let task_id = TaskId::new();
     let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
     let head = commit(&worktree.path, "work.txt", "work\n");
-    let bundled = both.there.bundle_work(task_id, &both.bundle()).await;
+    let bundled = both.there.bundle_work(task_id, None, &both.bundle()).await;
     assert!(matches!(bundled.unwrap(), CopiedCommits::Bundle { .. }));
     let bundle = both.bundle();
     let restore = || {
@@ -194,7 +212,7 @@ async fn a_project_without_an_origin_copies_only_the_work_of_the_task() {
     let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
     commit(&worktree.path, "work.txt", "work\n");
     both.there
-        .bundle_work(task_id, &both.bundle())
+        .bundle_work(task_id, None, &both.bundle())
         .await
         .unwrap();
     let listed = git(
@@ -202,6 +220,204 @@ async fn a_project_without_an_origin_copies_only_the_work_of_the_task() {
         &["bundle", "verify", &both.bundle().to_string_lossy()],
     );
     assert!(listed.contains("requires this ref"), "{listed}");
+}
+
+#[tokio::test]
+async fn work_that_was_pushed_and_then_deleted_on_origin_is_still_in_the_copy() {
+    let both = TwoComputers::new().await;
+    let there = both.there.repo();
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
+    let pushed = commit(&worktree.path, "pushed.txt", "pushed\n");
+    let branch = format!("refs/heads/crewdeck/task/{task_id}");
+    git(
+        there,
+        &["push", "-q", "origin", &format!("{pushed}:{branch}")],
+    );
+    both.there.fetch_for_copied_work().await;
+    let origin = both.temp.path().join("origin.git");
+    git(&origin, &["update-ref", "-d", &branch]);
+
+    for with_more in [false, true] {
+        let head = if with_more {
+            commit(&worktree.path, "more.txt", "more\n")
+        } else {
+            pushed.clone()
+        };
+        let bundle = both.bundle();
+        let copied = both.there.bundle_work(task_id, None, &bundle).await;
+        let expected = CopiedCommits::Bundle {
+            base: "main".to_owned(),
+            head: head.clone(),
+        };
+        assert_eq!(copied.unwrap(), expected);
+        let clone = both.temp.path().join(&head);
+        let clone = clone_repository(&origin.to_string_lossy(), &clone).await;
+        let tasks = both.temp.path().join(format!("{head}-tasks"));
+        let restored = Git::new(clone.unwrap(), tasks)
+            .restore_work(task_id, "main", &head, Some(&bundle))
+            .await;
+        let path = restored.unwrap().worktree.unwrap().path;
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    }
+}
+
+#[tokio::test]
+async fn work_fits_only_when_its_newest_commit_is_in_the_bundle_or_in_the_folder() {
+    let both = TwoComputers::new().await;
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
+    let start = git(&worktree.path, &["rev-parse", "HEAD"]);
+    let head = commit(&worktree.path, "work.txt", "work\n");
+    let prepare = ["commit-tree", "-p", &start, "-m", "prepared", "HEAD^{tree}"];
+    git(&worktree.path, &["config", "user.name", "Mona Tester"]);
+    let prepared = git(&worktree.path, &prepare);
+    let second = format!("refs/crewdeck/second/{task_id}/own/{prepared}");
+    git(both.there.repo(), &["update-ref", &second, &prepared]);
+    let bundle = both.bundle();
+    let push = |to: &str| {
+        let refspec = format!("{head}:refs/heads/{to}");
+        git(both.there.repo(), &["push", "-q", "origin", &refspec]);
+    };
+    let here = &both.here;
+
+    push(&format!("crewdeck/task/{task_id}"));
+    both.there
+        .bundle_work(task_id, None, &bundle)
+        .await
+        .unwrap();
+    assert!(here.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+
+    push("main");
+    both.there
+        .bundle_work(task_id, None, &bundle)
+        .await
+        .unwrap();
+    assert!(!here.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+    here.fetch_for_copied_work().await;
+    assert!(here.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+    let restored = here.restore_work(task_id, "main", &head, Some(&bundle));
+    restored.await.unwrap();
+    assert_eq!(git(here.repo(), &["rev-parse", &second]), prepared);
+}
+
+struct Saved {
+    both: TwoComputers,
+    from: TaskId,
+    next: TaskId,
+    start: SavedStart,
+}
+
+impl Saved {
+    async fn with_files(files: &[&str]) -> Self {
+        let both = TwoComputers::new().await;
+        let (from, next) = (TaskId::new(), TaskId::new());
+        let worktree = both.there.create_worktree(from, "main").await.unwrap();
+        for file in files {
+            commit(&worktree.path, file, "saved\n");
+        }
+        let head = git(&worktree.path, &["rev-parse", "HEAD"]);
+        let report = both.there.discard(&worktree, DiscardUncommitted::No);
+        let start = SavedStart {
+            from_task_id: from,
+            base: "main".to_owned(),
+            head,
+            start: report.await.unwrap().saved_head,
+        };
+        Self {
+            both,
+            from,
+            next,
+            start,
+        }
+    }
+
+    fn kept_ref(&self) -> String {
+        format!("refs/crewdeck/kept/{}", self.from)
+    }
+
+    async fn marks(&self) -> Vec<String> {
+        let saved = BTreeMap::from([(self.next, self.start.clone())]);
+        let marks = self.both.there.work_marks(&saved).await.unwrap();
+        assert!(marks.iter().all(|found| found.task_id == self.next));
+        marks.into_iter().map(|found| found.mark).collect()
+    }
+
+    async fn bundle(&self) -> Result<CopiedCommits, Error> {
+        let bundle = self.both.bundle();
+        let there = &self.both.there;
+        there
+            .bundle_work(self.next, Some(&self.start), &bundle)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_task_can_start_from_its_saved_commits_on_the_other_computer() {
+    let saved = Saved::with_files(&["saved.txt"]).await;
+    let head = saved.start.start.clone();
+    let expected = CopiedCommits::Bundle {
+        base: "main".to_owned(),
+        head: head.clone(),
+    };
+    assert_eq!(saved.bundle().await.unwrap(), expected);
+
+    let here = &saved.both.here;
+    let bundle = saved.both.bundle();
+    let restore = || here.restore_saved(saved.next, saved.from, "main", &head, Some(&bundle));
+    let before = refs_and_settings(here.repo());
+    let restored = restore().await.unwrap();
+    assert!(restored.worktree.is_none());
+    here.undo_restore(&restored).await.unwrap();
+    assert_eq!(refs_and_settings(here.repo()), before);
+
+    restore().await.unwrap();
+    let worktree = here.create_worktree_from_saved(saved.next, &saved.start);
+    let path = worktree.await.unwrap().path;
+    assert_eq!(
+        fs::read_to_string(path.join("saved.txt")).unwrap(),
+        "saved\n"
+    );
+}
+
+#[tokio::test]
+async fn saved_commits_never_replace_other_ones_that_are_kept_in_the_folder() {
+    let saved = Saved::with_files(&["saved.txt"]).await;
+    saved.bundle().await.unwrap();
+    let here = &saved.both.here;
+    let own = commit(here.repo(), "own.txt", "own\n");
+    git(here.repo(), &["update-ref", &saved.kept_ref(), &own]);
+    let before = refs_and_settings(here.repo());
+    let (head, bundle) = (&saved.start.start, saved.both.bundle());
+    let restored = here.restore_saved(saved.next, saved.from, "main", head, Some(&bundle));
+    assert!(matches!(
+        restored.await,
+        Err(Error::KeptWorkExists { task_id, .. }) if task_id == saved.from
+    ));
+    assert_eq!(refs_and_settings(here.repo()), before);
+}
+
+#[tokio::test]
+async fn saved_commits_have_a_mark_and_are_checked_for_secret_files() {
+    let saved = Saved::with_files(&["saved.txt", ".env"]).await;
+    let expected = CopiedCommits::Secret {
+        file: ".env".to_owned(),
+    };
+    assert_eq!(saved.bundle().await.unwrap(), expected);
+
+    let there = saved.both.there.repo();
+    let first = saved.marks().await;
+    assert_eq!(first.len(), 1);
+    let newer = commit(there, "newer.txt", "newer\n");
+    git(there, &["update-ref", &saved.kept_ref(), &newer]);
+    let second = saved.marks().await;
+    assert!(second.len() == 1 && second != first);
+    let changed = saved.bundle().await;
+    assert!(matches!(changed, Err(Error::SavedWorkChanged { .. })));
+    git(there, &["update-ref", "-d", &saved.kept_ref()]);
+    assert_eq!(saved.marks().await, Vec::<String>::new());
+    let missing = saved.bundle().await;
+    assert!(matches!(missing, Err(Error::SavedWorkMissing { .. })));
 }
 
 struct Stacked {
@@ -234,7 +450,13 @@ impl Stacked {
 
     async fn copy(&self, task_id: TaskId) -> (TaskId, String, String, PathBuf) {
         let bundle = self.both.temp.path().join(format!("{task_id}.bundle"));
-        match self.both.there.bundle_work(task_id, &bundle).await.unwrap() {
+        match self
+            .both
+            .there
+            .bundle_work(task_id, None, &bundle)
+            .await
+            .unwrap()
+        {
             CopiedCommits::Bundle { base, head } => (task_id, base, head, bundle),
             other => unreachable!("{other:?}"),
         }
@@ -247,7 +469,7 @@ impl Stacked {
         }
         for (task_id, base, head, bundle) in &copies {
             let restored = here.restore_work(*task_id, base, head, Some(bundle)).await;
-            let worktree = restored.unwrap().worktree;
+            let worktree = restored.unwrap().worktree.unwrap();
             assert_eq!(&git(&worktree.path, &["rev-parse", "HEAD"]), head);
         }
     }
@@ -284,7 +506,7 @@ async fn without_an_origin_a_secret_file_of_the_task_below_is_not_copied_either(
     git(&two.upper_path, &["reset", "-q", "--hard", &below]);
     commit(&two.upper_path, "upper.txt", "upper\n");
     let bundle = two.both.bundle();
-    let copied = two.both.there.bundle_work(two.upper, &bundle).await;
+    let copied = two.both.there.bundle_work(two.upper, None, &bundle).await;
     let expected = CopiedCommits::Secret {
         file: ".env".to_owned(),
     };
@@ -324,7 +546,10 @@ async fn restored_work_can_be_taken_back_and_brought_into_another_folder() {
     let prepared = format!("refs/crewdeck/second/{task_id}/main");
     git(both.there.repo(), &["update-ref", &prepared, &head]);
     let bundle = both.bundle();
-    both.there.bundle_work(task_id, &bundle).await.unwrap();
+    both.there
+        .bundle_work(task_id, None, &bundle)
+        .await
+        .unwrap();
 
     let here = both.here.repo();
     let own = git(here, &["rev-parse", "HEAD"]);
@@ -338,7 +563,7 @@ async fn restored_work_can_be_taken_back_and_brought_into_another_folder() {
     assert_eq!(git(here, &["rev-parse", &prepared]), head);
     both.here.undo_restore(&restored).await.unwrap();
     assert_eq!(refs_and_settings(here), before);
-    assert!(!restored.worktree.path.exists());
+    assert!(!restored.worktree.unwrap().path.exists());
 
     let origin = both.here.origin_to_clone().await.unwrap().unwrap();
     let other = both.temp.path().join("other");
@@ -346,10 +571,10 @@ async fn restored_work_can_be_taken_back_and_brought_into_another_folder() {
     let other = Git::new(other, both.here.worktrees());
     let restore = || other.restore_work(task_id, "dev", &head, Some(&bundle));
     let first = restore().await.unwrap();
-    assert!(first.worktree.path.join("work.txt").exists());
+    assert!(first.worktree.unwrap().path.join("work.txt").exists());
     let again = restore().await.unwrap();
     other.undo_restore(&again).await.unwrap();
-    assert!(again.worktree.path.join("work.txt").exists());
+    assert!(again.worktree.unwrap().path.join("work.txt").exists());
 }
 
 #[tokio::test]
@@ -360,7 +585,10 @@ async fn work_that_cannot_be_restored_leaves_nothing_behind() {
     let worktree = both.there.create_worktree(task_id, "dev").await.unwrap();
     let head = commit(&worktree.path, "work.txt", "work\n");
     let bundle = both.bundle();
-    both.there.bundle_work(task_id, &bundle).await.unwrap();
+    both.there
+        .bundle_work(task_id, None, &bundle)
+        .await
+        .unwrap();
 
     let here = both.here.repo();
     let in_the_way = Git::local_branch_name(task_id);
@@ -394,7 +622,7 @@ async fn a_task_in_the_middle_of_a_rebase_is_copied_as_its_branch_is() {
     assert!(!rebase.status.success());
     assert!(both.there.open_worktree(task_id).await.is_err());
 
-    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    let copied = both.there.bundle_work(task_id, None, &both.bundle()).await;
     let expected = CopiedCommits::Bundle {
         base: "main".to_owned(),
         head: head.clone(),
@@ -405,7 +633,7 @@ async fn a_task_in_the_middle_of_a_rebase_is_copied_as_its_branch_is() {
         .restore_work(task_id, "main", &head, Some(&both.bundle()))
         .await
         .unwrap();
-    let text = fs::read_to_string(restored.worktree.path.join("shared.txt")).unwrap();
+    let text = fs::read_to_string(restored.worktree.unwrap().path.join("shared.txt")).unwrap();
     assert_eq!(text, "of the task\n");
 }
 
@@ -420,7 +648,10 @@ async fn a_target_branch_that_is_new_on_origin_is_made_and_an_own_one_is_never_m
     let worktree = both.there.create_worktree(task_id, "release/2").await;
     let head = commit(&worktree.unwrap().path, "work.txt", "work\n");
     let bundle = both.bundle();
-    both.there.bundle_work(task_id, &bundle).await.unwrap();
+    both.there
+        .bundle_work(task_id, None, &bundle)
+        .await
+        .unwrap();
 
     let missing = both.here.copied_base_fits("release/2").await;
     assert!(matches!(missing, Err(Error::BaseNotFound(_))));

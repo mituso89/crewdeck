@@ -455,7 +455,10 @@ impl CopySource {
         for work in unfinished {
             let project = work.project;
             let git = self.git(&project.repo_path);
-            let found = async { Ok((git.origin_to_clone().await?, git.work_marks().await?)) };
+            let found = async {
+                let origin = git.origin_to_clone().await?;
+                Ok((origin, git.work_marks(&work.saved).await?))
+            };
             let found: crewdeck_git::Result<_> = found.await;
             let (origin, marks) = found.unwrap_or_else(|error| {
                 unread.push(project.id);
@@ -472,7 +475,9 @@ impl CopySource {
                 let found = marks.iter().find(|found| found.task_id == task.id);
                 let mark = match found {
                     Some(found) => found.mark.clone(),
-                    None if !is_unread && work.built_here.contains(&task.id) => NO_MARK.to_owned(),
+                    None if !is_unread && work.with_commits.contains(&task.id) => {
+                        NO_MARK.to_owned()
+                    }
                     None => continue,
                 };
                 works.push(CopiedWork {
@@ -531,7 +536,11 @@ impl CopySource {
         let details = file.with_extension("json");
         if at == 0 {
             tokio::fs::create_dir_all(&folder).await.map_err(refused)?;
-            let (base, head) = match git.bundle_work(task_id, &file).await {
+            let saved = read(&self.store, move |reader| {
+                reader.waiting_saved_start(task_id)
+            })
+            .await?;
+            let (base, head) = match git.bundle_work(task_id, saved.as_ref(), &file).await {
                 Ok(CopiedCommits::None { base, head }) => {
                     return Ok(CommitsPart::None { base, head });
                 }
@@ -641,10 +650,10 @@ impl CopySource {
         let at_ms = self.store.clock().now_ms();
         for work in unfinished {
             let git = self.git(&work.project.repo_path);
-            let marks = git.work_marks().await.unwrap_or_default();
+            let marks = git.work_marks(&work.saved).await.unwrap_or_default();
             for task in work.tasks {
                 let now = marks.iter().find(|mark| mark.task_id == task.id);
-                if now.is_none() && !work.built_here.contains(&task.id) {
+                if now.is_none() && !work.with_commits.contains(&task.id) {
                     continue;
                 }
                 let arrived = now.is_some_and(|now| {
