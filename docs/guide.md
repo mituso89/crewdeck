@@ -1773,7 +1773,8 @@ For a content search outside the worktree, crewdeck checks the folder after you 
 Shell commands, edits, and web access still produce permission cards, except for [remembered commands](#remembered-commands).
 A shell command that plainly names a secret path is refused without a card.
 So is one that plainly reads the key store of this computer, for example with `security find-generic-password`, `secret-tool lookup` or `Get-StoredCredential`; the crewmate is told why once.
-This check is best effort, and nested or expanded forms it cannot see still produce a permission card.
+A command that uses SSH gets a card with a warning, or is refused when it plainly runs crewdeck on the other computer; see [When a crewmate uses SSH](computers.md#when-a-crewmate-uses-ssh).
+These checks are best effort, and nested or expanded forms they cannot see still produce a permission card.
 Read each permission card before allowing it.
 A permission card is a checkpoint, not a complete safety boundary.
 

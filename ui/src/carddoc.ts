@@ -20,12 +20,13 @@ html { scrollbar-width: thin; scrollbar-color: rgba(150,180,255,.26) transparent
 ::-webkit-scrollbar-thumb { background: rgba(150,180,255,.26); border-radius: 3px; }
 body { box-sizing: border-box; padding: 0 16px 40px 0; white-space: pre-line; font-family: "IBM Plex Sans", sans-serif; font-size: 14px; line-height: 1.45; color: #98a4bd; }
 p { margin: 0; overflow-wrap: anywhere; }
-p + p { margin-top: 8px; }
+p + p, p + pre { margin-top: 8px; }
 dl { margin: 0; }
 dt { color: #e9eef8; font-weight: 500; }
 dd { margin: 2px 0 8px; }
 ul { margin: 4px 0 8px 18px; padding: 0; }
 li { margin: 2px 0; overflow-wrap: anywhere; }
+.warning { color: #ffa257; }
 .faint { color: #7b87a1; margin-top: 4px; }
 a { color: #7fdcff; text-decoration-color: rgba(127,220,255,.4); text-underline-offset: 2px; }
 code { font-size: 12.5px; color: #e9eef8; font-family: "IBM Plex Mono", ui-monospace, monospace; }

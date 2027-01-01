@@ -222,6 +222,53 @@ async fn codex_still_asks_for_a_remembered_command_and_offers_no_remember_choice
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_agent_gets_a_warning_for_ssh_and_a_refusal_for_crewdeck_there() {
+    for (agent, allow_once, reject_once) in [
+        (AgentKind::Devin, "allow_once", "reject_once"),
+        (AgentKind::Claude, "allow-once", "reject-once"),
+        (AgentKind::Codex, "allow_once", "reject_once"),
+    ] {
+        let fixture = fixture_for(agent, &[], &[]).await;
+        fixture.rewrite_script(&script_with(
+            agent,
+            &[
+                shell_turn(agent, "call-0", "ssh mac-mini uptime"),
+                shell_turn(agent, "call-1", "ssh mac-mini crewdeck-cli tasks"),
+                json!({"steps":[],"response":{"stopReason":"end_turn","usage":null}}),
+            ],
+        ));
+        let supervisor = fixture.supervisor();
+        let mut events = supervisor.subscribe();
+        let mut request = fixture.spawn_request("work");
+        if agent == AgentKind::Codex {
+            request.mode = None;
+        }
+        let session = supervisor.spawn(request).await.expect("spawn");
+        let card = next_card(&fixture, 0).await;
+        assert_eq!(card.remember_command, None, "{agent}");
+        assert!(
+            card.body_html
+                .contains("<p class=\"warning\">Warning: This command reaches another computer"),
+            "{agent}: {}",
+            card.body_html
+        );
+        fixture
+            .store
+            .writer()
+            .answer_decision(card.id, "allow", None)
+            .await
+            .expect("answer");
+        wait_for_turn(&mut events, session.id).await;
+
+        supervisor.steer(session.id, "again").await.expect("steer");
+        wait_for_turn(&mut events, session.id).await;
+        assert_eq!(outcomes(&fixture), [allow_once, reject_once], "{agent}");
+        assert_eq!(permission_cards(&fixture).len(), 1, "{agent}");
+        fixture.stop(supervisor).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remembering_on_a_card_and_deleting_both_apply_to_the_running_crewmate() {
     let fixture = fixture_for(AgentKind::Devin, &["npm test"; 4], &[]).await;
     let supervisor = fixture.supervisor();
