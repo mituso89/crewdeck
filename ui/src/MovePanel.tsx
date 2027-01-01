@@ -1,10 +1,12 @@
 import { type ReactNode, useEffect, useState } from "react";
 
-import type { MovedAnswer, MovedFile, MovePreview, MoveView, RepoVisibility } from "@contract";
+import type { MovedAnswer, MovedFile, MovePlace, MovePreview, RepoVisibility } from "@contract";
 
 import { errorText } from "./ipc";
+import { destinationName, fittingPlaces, type LookedMove, type MoveDestination, type ReadyMove, THIS_COMPUTER } from "./moving";
+import { SettingsSelect } from "./SettingsControls";
 import { useIsMounted } from "./useIsMounted";
-import { VisibleText } from "./VisibleText";
+import { visibleString, VisibleText } from "./VisibleText";
 
 const VISIBILITY: Record<RepoVisibility, { text: string; warns: boolean }> = {
   public: { text: "Public: everyone on the internet can read what you send.", warns: true },
@@ -69,18 +71,74 @@ function fileLine(file: MovedFile): string {
   return `${file.name} (${fileSize(file.sizeBytes)})`;
 }
 
-function PreviewRows({ preview }: { preview: MovePreview }) {
-  const visibility = VISIBILITY[preview.visibility];
+function GithubRows({ preview }: { preview: MovePreview }) {
+  if (!preview.github) {
+    return null;
+  }
+  const visibility = VISIBILITY[preview.github.visibility];
   return (
-    <dl className="record-grid" aria-label="What is sent to GitHub">
+    <>
       <Row name="Goes to">
-        <span className="mono">{preview.repo}</span>
+        <span className="mono">{preview.github.repo}</span>
         <div className={visibility.warns ? "unfinished" : "faint"}>{visibility.text}</div>
       </Row>
       <Row name="Stored as">
-        <span className="mono">{preview.reference}</span>
+        <span className="mono">{preview.github.reference}</span>
         <div className="faint">Not a branch, and it never touches {preview.base}.</div>
       </Row>
+    </>
+  );
+}
+
+interface PlaceRowsProps {
+  name: string;
+  side: "here" | "there";
+  places: MovePlace[];
+  chosen: string | null;
+  onChoose: (projectId: string) => void;
+}
+
+function PlaceRows({ name, side, places, chosen, onChoose }: PlaceRowsProps) {
+  const fitting = fittingPlaces(places);
+  const label = (place: MovePlace) => `${visibleString(place.name)} (${visibleString(place.path)})`;
+  return (
+    <>
+      <Row name="Goes to">
+        {name}
+        <div className="faint">Through the SSH connection. Nothing is stored on a code host.</div>
+      </Row>
+      <Row name={`Project ${side}`}>
+        {fitting.length === 1 && label(fitting[0])}
+        {fitting.length > 1 && (
+          <SettingsSelect value={chosen ?? ""} ariaLabel="Project that takes the task" onChange={onChoose}>
+            {fitting.map((place) => (
+              <option key={place.projectId} value={place.projectId}>
+                {label(place)}
+              </option>
+            ))}
+          </SettingsSelect>
+        )}
+        {places.length === 0 && (
+          <div className="unfinished">
+            No project {side} has the commits that this work starts from. Add the project {side}, or pull its newest
+            commits, then look again.
+          </div>
+        )}
+        {fitting.length === 0 &&
+          places.map((place) => (
+            <div className="unfinished" key={place.projectId}>
+              {label(place)}: <VisibleText text={place.problem ?? ""} />
+            </div>
+          ))}
+      </Row>
+    </>
+  );
+}
+
+function PreviewRows({ preview, children }: { preview: MovePreview; children: ReactNode }) {
+  return (
+    <dl className="record-grid" aria-label="What is sent">
+      {children}
       <Row name="Title">
         <VisibleText text={preview.title} />
       </Row>
@@ -153,15 +211,32 @@ function PreviewRows({ preview }: { preview: MovePreview }) {
 }
 
 interface MovePanelProps {
+  destination: MoveDestination;
+  here: string | null;
   crewStopped: boolean;
-  load: () => Promise<MoveView>;
-  onMove: (version: string | null) => Promise<MovePreview | null>;
+  load: () => Promise<LookedMove>;
+  onMove: (version: string | null, projectId: string | null) => Promise<MovePreview | null>;
+  onKeep: (() => Promise<void>) | null;
   onLateResult: (text: string) => void;
   onCancel: () => void;
 }
 
-export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }: MovePanelProps) {
-  const [view, setView] = useState<MoveView | null>(null);
+function firstFitting(places: MovePlace[] | null): string | null {
+  return fittingPlaces(places ?? [])[0]?.projectId ?? null;
+}
+
+export function MovePanel({
+  destination,
+  here,
+  crewStopped,
+  load,
+  onMove,
+  onKeep,
+  onLateResult,
+  onCancel,
+}: MovePanelProps) {
+  const [view, setView] = useState<LookedMove | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const [changed, setChanged] = useState(false);
@@ -174,6 +249,7 @@ export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }:
       .then((next) => {
         if (current) {
           setView(next);
+          setProjectId(next.kind === "ready" ? firstFitting(next.places) : null);
         }
       })
       .catch((cause: unknown) => {
@@ -198,16 +274,17 @@ export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }:
     }
     setMoving(true);
     setError(null);
-    onMove(view.kind === "ready" ? view.preview.version : null)
+    const ready: ReadyMove | null = view.kind === "ready" ? view : null;
+    onMove(ready?.preview.version ?? null, projectId)
       .then((preview) => {
         if (!preview) {
           return;
         }
         if (isMounted()) {
-          setView({ kind: "ready", preview });
+          setView({ kind: "ready", preview, places: ready?.places ?? null });
           setChanged(true);
         } else {
-          onLateResult(`${WORK_CHANGED} Press Move to look again.`);
+          onLateResult(`${WORK_CHANGED} Press Move to a computer to look again.`);
         }
       })
       .catch((cause: unknown) => {
@@ -221,7 +298,23 @@ export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }:
       .finally(() => setMoving(false));
   };
 
+  const keep = () => {
+    if (!onKeep || moving) {
+      return;
+    }
+    setMoving(true);
+    onKeep()
+      .then(lookAgain)
+      .catch((cause: unknown) => setError(errorText(cause)))
+      .finally(() => setMoving(false));
+  };
+
   const stopped = changed || crewStopped;
+  const name = destinationName(destination);
+  const place = here ?? THIS_COMPUTER;
+  const side = name === THIS_COMPUTER ? "here" : "there";
+  const keepLabel = here === null ? "Keep it here" : `Keep it on ${here}`;
+  const fits = view?.kind !== "ready" || view.places === null || projectId !== null;
 
   return (
     <>
@@ -235,27 +328,47 @@ export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }:
             {error}
           </div>
         )}
-        {!error && !view && <div className="record-empty">Looking at what would be sent…</div>}
-        {view?.kind === "sent" && (
+        {error && onKeep && (
           <p className="move-lead">
-            This task already reached <span className="mono">{view.repo}</span>, but crewdeck was stopped before it could
-            close it here. Finish the move to close it on this computer.
+            Before you press {keepLabel}, look on {name} if you can. If the task is open there too, both computers
+            would work on it.
+          </p>
+        )}
+        {!error && !view && <div className="record-empty">Looking at what would be sent…</div>}
+        {view?.kind === "arrived" && (
+          <p className="move-lead">
+            This task already reached <span className={view.key === null ? "mono" : undefined}>{view.where}</span>
+            {view.key !== null && (
+              <>
+                , where it is <span className="mono">{view.key}</span>
+              </>
+            )}
+            , but it is not closed on {place} yet. Finish the move to close it.
           </p>
         )}
         {view?.kind === "ready" && (
           <>
             {changed && (
               <p className="move-changed" role="alert">
-                {WORK_CHANGED} Read what would be sent now, then press Move to GitHub again.
+                {WORK_CHANGED} Read what would be sent now, then press Move to {name} again.
               </p>
             )}
             <p className="move-lead">
-              Nothing has been sent yet. Moving {!stopped && "stops the crewmate, "}sends the following to GitHub and
-              closes the task on this computer. You then open it from Moved tasks on the other one.
+              Nothing has been sent yet. Moving {!stopped && "stops the crewmate, "}sends the following to {name} and
+              closes the task on {place}.{" "}
+              {destination.kind === "github"
+                ? "You then open it from Moved tasks on the other one."
+                : `It goes on ${side} by itself, with a new number.`}
               {stopped &&
-                " The crewmate is stopped, and it stays stopped if you press Not now; ask the assistant to go on with the task here."}
+                " The crewmate is stopped, and it stays stopped if you press Not now; ask the assistant to go on with the task."}
             </p>
-            <PreviewRows preview={view.preview} />
+            <PreviewRows preview={view.preview}>
+              {view.places === null ? (
+                <GithubRows preview={view.preview} />
+              ) : (
+                <PlaceRows name={name} side={side} places={view.places} chosen={projectId} onChoose={setProjectId} />
+              )}
+            </PreviewRows>
           </>
         )}
       </div>
@@ -264,14 +377,19 @@ export function MovePanel({ crewStopped, load, onMove, onLateResult, onCancel }:
           Not now
         </button>
         <span style={{ flex: 1 }} />
-        {error && (
-          <button type="button" className="btn secondary" onClick={lookAgain}>
+        {error && onKeep && (
+          <button type="button" className="btn secondary" disabled={moving} onClick={keep}>
+            {keepLabel}
+          </button>
+        )}
+        {(error || !fits) && (
+          <button type="button" className="btn secondary" disabled={moving} onClick={lookAgain}>
             Look again
           </button>
         )}
-        {view && (
+        {view && fits && (
           <button type="button" className="btn primary" disabled={moving} onClick={move}>
-            {moving ? "Moving…" : view.kind === "sent" ? "Finish the move" : "Move to GitHub"}
+            {moving ? "Moving…" : view.kind === "arrived" ? "Finish the move" : `Move to ${name}`}
           </button>
         )}
       </div>

@@ -149,8 +149,9 @@ function render(
         linkedTask={linkedTask}
         onOpenTask={handlers.onOpenTask}
         onStartAgain={handlers.onStartAgain}
-        onMovePreview={() => new Promise(() => {})}
-        onMove={() => Promise.resolve(null)}
+        fullKey="CR-4"
+        onMoved={() => {}}
+        onMoveTried={() => {}}
         onLateMoveResult={() => {}}
       />,
     );

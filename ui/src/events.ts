@@ -84,11 +84,11 @@ export function eventWords(event: TaskEvent): string {
     case "startedAgain":
       return "Started from the saved work of a discarded task";
     case "moveStarted":
-      return "Getting ready to move to another computer";
+      return `Getting ready to move to ${kind.start.to?.name ?? "another computer"}`;
     case "moveStopped":
       return `Not moved: ${kind.reason}`;
     case "movedAway":
-      return `Moved away through ${kind.repo}`;
+      return kind.computer ? `Moved away to ${kind.computer}` : `Moved away through ${kind.repo}`;
     case "movedHere":
       return `Moved here from another computer, where it was ${kind.moved.key}`;
     case "sessionRecorded":

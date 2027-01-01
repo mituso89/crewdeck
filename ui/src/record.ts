@@ -89,7 +89,7 @@ export function canMove(record: TaskRecord): boolean {
   return !isFinished(record.task.state) && builderSession(record) !== null;
 }
 
-export function movedAway(record: TaskRecord): { repo: string; keptRef: string } | null {
+export function movedAway(record: TaskRecord): { repo: string; keptRef: string; computer?: string | null } | null {
   for (const { kind } of record.events) {
     if (kind.type === "movedAway") {
       return kind;

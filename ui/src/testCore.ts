@@ -18,6 +18,7 @@ const answerKinds: Record<CommandKind, CoreAnswer["kind"]> = {
   moveTask: "moveResult",
   movedTasks: "movedTasks",
   openMovedTask: "taskStarted",
+  directMove: "directMove",
   schedules: "schedules",
   createSchedule: "schedule",
   setSchedulePaused: "schedule",

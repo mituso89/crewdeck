@@ -1,5 +1,6 @@
 mod attachments;
 mod computers;
+mod moving;
 mod notices;
 mod runs_on;
 mod updates;
@@ -31,6 +32,7 @@ pub use computers::{
     add_computer, check_computer, computer_suggestions, computers, remove_computer,
     request_on_computer, update_computer,
 };
+pub use moving::{keep_moving_task, look_at_move, move_to_computer};
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, OtherCardWatch, SystemNotices,
     WslNotices, notices_for, system_notices,
@@ -855,6 +857,9 @@ pub fn run() -> Result<(), StartupError> {
             runs_on::add_project_on_command,
             runs_on::change_computer_command,
             runs_on::computer_sign_ins_command,
+            moving::look_at_move_command,
+            moving::move_to_computer_command,
+            moving::keep_moving_task_command,
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,
