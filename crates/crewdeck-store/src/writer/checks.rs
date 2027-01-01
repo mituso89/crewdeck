@@ -21,6 +21,39 @@ fn time_limit_ms(minutes: u32) -> Result<i64> {
     Ok(i64::from(minutes) * MINUTE_MS)
 }
 
+pub(super) fn insert(
+    tx: &Transaction<'_>,
+    project_id: ProjectId,
+    command: &CheckCommand,
+    minutes: u32,
+) -> Result<ProjectCheck> {
+    let time_limit_ms = time_limit_ms(minutes)?;
+    let saved = checks::of_project(tx, project_id)?;
+    if saved.iter().any(|check| check.command == *command) {
+        return Err(Error::AlreadyExists(format!(
+            "this project already runs `{command}`"
+        )));
+    }
+    if saved.len() >= CHECKS_PER_PROJECT {
+        return Err(Error::Invalid(format!(
+            "a project can have at most {CHECKS_PER_PROJECT} required checks; delete one first, or put the steps in one script"
+        )));
+    }
+    let id = CheckId::new();
+    tx.execute(
+        "INSERT INTO project_checks (id, project_id, position, command, time_limit_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id.to_string(),
+            project_id.to_string(),
+            i64::try_from(saved.len()).unwrap_or(i64::MAX),
+            command_json(command)?,
+            time_limit_ms
+        ],
+    )?;
+    checks::require(tx, id).map(checks::StoredCheck::view)
+}
+
 impl Writer {
     pub async fn add_project_check(
         &self,
@@ -28,7 +61,6 @@ impl Writer {
         command: CheckCommand,
         minutes: u32,
     ) -> Result<ProjectCheck> {
-        let time_limit_ms = time_limit_ms(minutes)?;
         self.write(move |tx, _now| {
             if queries::project(tx, project_id)?.is_none() {
                 return Err(Error::NotFound {
@@ -36,30 +68,7 @@ impl Writer {
                     id: project_id.to_string(),
                 });
             }
-            let saved = checks::of_project(tx, project_id)?;
-            if saved.iter().any(|check| check.command == command) {
-                return Err(Error::AlreadyExists(format!(
-                    "this project already runs `{command}`"
-                )));
-            }
-            if saved.len() >= CHECKS_PER_PROJECT {
-                return Err(Error::Invalid(format!(
-                    "a project can have at most {CHECKS_PER_PROJECT} required checks; delete one first, or put the steps in one script"
-                )));
-            }
-            let id = CheckId::new();
-            tx.execute(
-                "INSERT INTO project_checks (id, project_id, position, command, time_limit_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    id.to_string(),
-                    project_id.to_string(),
-                    i64::try_from(saved.len()).unwrap_or(i64::MAX),
-                    command_json(&command)?,
-                    time_limit_ms
-                ],
-            )?;
-            checks::require(tx, id).map(checks::StoredCheck::view)
+            insert(tx, project_id, &command, minutes)
         })
         .await
     }

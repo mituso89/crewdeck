@@ -1,6 +1,7 @@
 mod batches;
 mod checks;
 mod moving;
+mod placing;
 mod requests;
 mod second_targets;
 
@@ -253,87 +254,8 @@ impl Writer {
     ) -> Result<Project> {
         let name = required("project name", name.into())?;
         let repo_path = required("repo path", repo_path.into())?;
-        self.write(move |tx, now| {
-            let existing = tx
-                .query_row(
-                    "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards FROM projects WHERE repo_path = ?1",
-                    [&repo_path],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, Option<i64>>(2)?,
-                            row.get::<_, String>(3)?,
-                            row.get::<_, String>(4)?,
-                            row.get::<_, Option<String>>(5)?,
-                            row.get::<_, String>(6)?,
-                            row.get::<_, String>(7)?,
-                            row.get::<_, Option<String>>(8)?,
-                            row.get::<_, bool>(9)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            if let Some((id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards)) = existing {
-                if removed_at_ms.is_none() {
-                    return Err(Error::ProjectAlreadyAdded(repo_path));
-                }
-                tx.execute(
-                    "UPDATE projects SET name = ?1, removed_at_ms = NULL WHERE id = ?2",
-                    params![name, id],
-                )?;
-                return Ok(Project {
-                    id: id
-                        .parse::<ProjectId>()
-                        .map_err(|e| Error::Corrupt(e.to_string()))?,
-                    name,
-                    repo_path,
-                    care: care
-                        .parse::<CareLevel>()
-                        .map_err(|e| Error::Corrupt(e.to_string()))?,
-                    worker_location: worker_location
-                        .parse::<crewdeck_types::WorkerLocation>()
-                        .map_err(|e| Error::Corrupt(e.to_string()))?,
-                    reviewer_model,
-                    claude_builder_model,
-                    crew_agent: crew_agent
-                        .parse::<AgentKind>()
-                        .map_err(|e| Error::Corrupt(e.to_string()))?,
-                    finish_mode: finish_mode
-                        .parse::<crewdeck_types::FinishMode>()
-                        .map_err(|e| Error::Corrupt(e.to_string()))?,
-                    share_cards,
-                    created_at_ms,
-                });
-            }
-            let project = Project {
-                id: ProjectId::new(),
-                name,
-                repo_path,
-                care: CareLevel::Default,
-                worker_location: crewdeck_types::WorkerLocation::Local,
-                reviewer_model: None,
-                claude_builder_model: None,
-                crew_agent: queries::settings(tx)?
-                    .assistant_agent
-                    .unwrap_or(AgentKind::Devin),
-                finish_mode: crewdeck_types::FinishMode::Land,
-                share_cards: false,
-                created_at_ms: now,
-            };
-            tx.execute(
-                "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4, 'land', ?5)",
-                params![
-                    project.id.to_string(),
-                    project.name,
-                    project.repo_path,
-                    project.crew_agent.as_str(),
-                    project.created_at_ms
-                ],
-            )?;
-            Ok(project)
-        })
-        .await
+        self.write(move |tx, now| create_project_in_tx(tx, name, repo_path, now))
+            .await
     }
 
     pub async fn remove_project(&self, project_id: ProjectId) -> Result<()> {
@@ -3132,6 +3054,104 @@ fn uses_remembered_commands(session: &AgentSession) -> bool {
     session.role == SessionRole::Builder
         && session.worker_location == crewdeck_types::WorkerLocation::Local
         && matches!(session.agent, AgentKind::Devin | AgentKind::Claude)
+}
+
+fn create_project_in_tx(
+    tx: &Transaction<'_>,
+    name: String,
+    repo_path: String,
+    now: i64,
+) -> Result<Project> {
+    let existing = tx
+        .query_row(
+            "SELECT id, created_at_ms, removed_at_ms, care, worker_location, reviewer_model, crew_agent, finish_mode, claude_builder_model, share_cards FROM projects WHERE repo_path = ?1",
+            [&repo_path],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, bool>(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((
+        id,
+        created_at_ms,
+        removed_at_ms,
+        care,
+        worker_location,
+        reviewer_model,
+        crew_agent,
+        finish_mode,
+        claude_builder_model,
+        share_cards,
+    )) = existing
+    {
+        if removed_at_ms.is_none() {
+            return Err(Error::ProjectAlreadyAdded(repo_path));
+        }
+        tx.execute(
+            "UPDATE projects SET name = ?1, removed_at_ms = NULL WHERE id = ?2",
+            params![name, id],
+        )?;
+        return Ok(Project {
+            id: id
+                .parse::<ProjectId>()
+                .map_err(|e| Error::Corrupt(e.to_string()))?,
+            name,
+            repo_path,
+            care: care
+                .parse::<CareLevel>()
+                .map_err(|e| Error::Corrupt(e.to_string()))?,
+            worker_location: worker_location
+                .parse::<crewdeck_types::WorkerLocation>()
+                .map_err(|e| Error::Corrupt(e.to_string()))?,
+            reviewer_model,
+            claude_builder_model,
+            crew_agent: crew_agent
+                .parse::<AgentKind>()
+                .map_err(|e| Error::Corrupt(e.to_string()))?,
+            finish_mode: finish_mode
+                .parse::<crewdeck_types::FinishMode>()
+                .map_err(|e| Error::Corrupt(e.to_string()))?,
+            share_cards,
+            created_at_ms,
+        });
+    }
+    let project = Project {
+        id: ProjectId::new(),
+        name,
+        repo_path,
+        care: CareLevel::Default,
+        worker_location: crewdeck_types::WorkerLocation::Local,
+        reviewer_model: None,
+        claude_builder_model: None,
+        crew_agent: queries::settings(tx)?
+            .assistant_agent
+            .unwrap_or(AgentKind::Devin),
+        finish_mode: crewdeck_types::FinishMode::Land,
+        share_cards: false,
+        created_at_ms: now,
+    };
+    tx.execute(
+        "INSERT INTO projects (id, name, repo_path, care, worker_location, reviewer_model, crew_agent, finish_mode, created_at_ms) VALUES (?1, ?2, ?3, 'default', 'local', NULL, ?4, 'land', ?5)",
+        params![
+            project.id.to_string(),
+            project.name,
+            project.repo_path,
+            project.crew_agent.as_str(),
+            project.created_at_ms
+        ],
+    )?;
+    Ok(project)
 }
 
 fn remember_command_in_tx(
