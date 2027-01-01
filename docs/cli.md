@@ -543,6 +543,7 @@ crewdeck-cli --data-dir ./data let-computers-in on
 `let-computers-in on` lets your other computers use this crewdeck over SSH, and `off` stops that; see [Your other computers](computers.md#let-your-other-computers-in).
 The desktop app has the same setting in Settings > Computers.
 Without a value it prints `other computers that can sign in here over SSH as you are let in` or `other computers are not let in`.
+When an administrator [turned remote access off](remote-access.md), `on` is refused, and a setting that is still on is reported as an error with the reason.
 
 ### `service-key`
 
@@ -607,7 +608,7 @@ You do not run this command yourself.
 Another computer's crewdeck starts it here through SSH; see [Your other computers](computers.md).
 It reads one JSON request per line from standard input, passes each one to the running [core](#process-model), and prints one JSON answer per line.
 It can work on several requests at once, so answers can come in another order; each one carries the number of its request.
-While [`let-computers-in`](#let-computers-in-onoff) is off, every answer is a refusal.
+While [`let-computers-in`](#let-computers-in-onoff) is off, or [remote access is turned off](remote-access.md), every answer is a refusal.
 When no core is running, the answer says so and the command does not fail.
 Before the first answer it prints one line with its own connection version and that of the running core; see [Versions and updates](computers.md#versions-and-updates).
 When these two differ, it answers only the question about an update; any other request ends it with an error.
@@ -679,6 +680,9 @@ When it is set, to any value, service keys, code host tokens and hook secrets st
 `crewdeck-cli run` and the app say so once on stderr when they start.
 Set it on the process that runs the core: the other commands only talk to that core.
 See [the rule for trials](development.md#trials-that-add-a-key).
+
+`CREWDECK_TEST_POLICY_FILE` names one more policy file for [remote access](remote-access.md), for tests and trials.
+crewdeck reads it in addition to the real policy, so it can turn remote access off but never on.
 
 ## Restart recovery
 

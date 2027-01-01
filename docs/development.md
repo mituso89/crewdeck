@@ -18,7 +18,7 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, keeping the computer awake, and the connections to other computers |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, keeping the computer awake, the connections to other computers, and the policy that turns them off |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core, and for running it as a service |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
@@ -216,6 +216,8 @@ Another computer comes in through `crewdeck-cli connect` and the door's `/link` 
 The question about the updater is also asked when the connection versions differ, so `LinkHello`, `LinkAsk::Update` and its answer must keep their form in every version; the tests in `crates/crewdeck-core/src/computers/wire.rs` hold them to it.
 The window of this computer sends such a request with the Tauri command `request_on_computer`; `core.tsx` gives each part of the UI the right computer.
 Requests that only concern the window or this computer, such as key bindings and the list of other computers, stay Tauri commands of the app, so another computer cannot send them.
+Everything that reaches another computer must first ask `RemoteAccess::require`, which knows whether [an administrator turned it off](remote-access.md).
+`SshSetup::ready` does that for every connection from here, the door for every request from another computer, and `needs_remote_access` names the other requests, such as the ones that move a task.
 To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.

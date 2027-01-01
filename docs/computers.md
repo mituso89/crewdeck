@@ -97,6 +97,7 @@ No warning is no proof: a router can still forward a port from the internet to a
 | `crewdeck-cli` was not found there | Install crewdeck there; see [Headless CLI](install.md#headless-cli). |
 | crewdeck is not running there | Start the crewdeck app or `crewdeck-cli run` there. |
 | crewdeck there does not let other computers in | Turn on [`Let my other computers in`](#let-your-other-computers-in) there. |
+| Remote access is turned off, here or there | An administrator of that computer decided this, or its policy cannot be read; see [Turning remote access off for an organization](remote-access.md). |
 | The two versions cannot talk to each other | Update crewdeck on the computer it names; see [Versions and updates](#versions-and-updates). |
 
 After a problem with a host key or a sign-in, or when the `ssh` program is missing on this computer, crewdeck does not try again until you press `Check again`.

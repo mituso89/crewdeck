@@ -41,6 +41,7 @@ A project can run its Devin builder crewmates in Devin's cloud instead of on thi
 ## More than one computer
 
 You can add your other computers over SSH and see all their tasks and cards in one window; see [One window for all your computers](docs/one-window.md).
+An organization can [turn remote access off](docs/remote-access.md).
 
 ## Command line
 

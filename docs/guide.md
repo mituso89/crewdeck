@@ -462,6 +462,8 @@ It lets anyone who can sign in to this computer over SSH as you use this crewdec
 
 [Your other computers](computers.md) explains how to add one, what the switch allows, how crewdeck protects it, and what to do when a computer does not connect.
 
+An administrator can turn all of this off for a computer, and moving tasks too; see [Turning remote access off for an organization](remote-access.md).
+
 ## Required checks
 
 You can give each project up to five commands of its own, such as `npm test`, that crewdeck runs by itself on finished work.
