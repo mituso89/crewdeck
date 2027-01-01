@@ -1873,6 +1873,7 @@ mod tests {
                         ["schedule", "list"],
                         ["check", "list"],
                         ["second-target", "show"],
+                        ["copies", "list"],
                     ]
                     .contains(&path);
                     assert_eq!(acts, !reads, "{path:?}");
