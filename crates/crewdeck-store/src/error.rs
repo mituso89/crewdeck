@@ -6,7 +6,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 pub enum Error {
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
-    #[error("database schema version {found} is newer than this build supports ({known})")]
+    #[error(
+        "this data was made by a newer crewdeck (database version {found}; this crewdeck knows up to {known}), so it was not opened and nothing was changed; update crewdeck on this computer"
+    )]
     DatabaseTooNew { found: i64, known: i64 },
     #[error(
         "database schema version {found} is older than this build reads ({known}); start crewdeck once to upgrade it"
