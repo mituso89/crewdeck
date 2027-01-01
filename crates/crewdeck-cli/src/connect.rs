@@ -3,14 +3,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_core::{
-    DOOR_LINK_PATH, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello,
-    LinkRefusal, LinkRequest, LinkResult,
+    CONTROL_FILE, Control, DOOR_LINK_PATH, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES,
+    LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Stdin, Stdout};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinSet;
 
+use crate::installed::cli_install;
 use crate::moving::MOVE_ANSWER_WAIT;
 use crate::{CONTROL_ANSWER_WAIT, NoCore, post_to_door, running_core};
 
@@ -18,7 +19,7 @@ const LAST_ANSWERS_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
     let output = Arc::new(Mutex::new(tokio::io::stdout()));
-    send(&output, line_of(&LinkHello::of_this_crewdeck())?).await?;
+    send(&output, line_of(&hello(data_dir))?).await?;
     let (lines, mut requests) = mpsc::channel(1);
     tokio::spawn(read_lines(BufReader::new(tokio::io::stdin()), lines));
     let mut answering = JoinSet::new();
@@ -44,6 +45,14 @@ pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
     let rest = async { while answering.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(LAST_ANSWERS_WAIT, rest).await;
     Ok(())
+}
+
+fn hello(data_dir: &Path) -> LinkHello {
+    let running = std::fs::read(data_dir.join(CONTROL_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Control>(&text).ok())
+        .map(|control| control.running);
+    LinkHello::of_the_older(running)
 }
 
 async fn read_lines(mut requests: BufReader<Stdin>, lines: mpsc::Sender<Result<Vec<u8>, String>>) {
@@ -78,11 +87,16 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> LinkResult {
     };
     let wait = match ask {
         LinkAsk::Request { .. } => MOVE_ANSWER_WAIT,
-        LinkAsk::About | LinkAsk::Changed { .. } => CONTROL_ANSWER_WAIT,
+        LinkAsk::About | LinkAsk::Changed { .. } | LinkAsk::Update { .. } => CONTROL_ANSWER_WAIT,
     };
-    post_to_door(&control, DOOR_LINK_PATH, &ask, wait)
-        .await
-        .unwrap_or_else(|message| refused(LinkRefusal::Failed, message))
+    match post_to_door(&control, DOOR_LINK_PATH, &ask, wait).await {
+        Ok(LinkResult::Update { app, .. }) => LinkResult::Update {
+            app,
+            cli: Some(cli_install(data_dir).await),
+        },
+        Ok(result) => result,
+        Err(message) => refused(LinkRefusal::Failed, message),
+    }
 }
 
 fn answer_line(id: u64, result: LinkResult) -> Result<Vec<u8>, String> {

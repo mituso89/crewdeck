@@ -117,6 +117,7 @@ pub struct NotificationsChanged {
 pub enum StartupView {
     Ready,
     Busy { folder: String },
+    NewerData { folder: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

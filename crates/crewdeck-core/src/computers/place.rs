@@ -312,9 +312,9 @@ impl Place {
                 }
                 Err(refused(problem.message))
             }
-            Ok(LinkResult::About { .. } | LinkResult::Changed { .. }) => {
-                Err(refused(LinkProblem::broken(address).message))
-            }
+            Ok(
+                LinkResult::About { .. } | LinkResult::Changed { .. } | LinkResult::Update { .. },
+            ) => Err(refused(LinkProblem::broken(address).message)),
             Err(problem) if changes_something && problem.may_have_arrived() => {
                 Err(refused(not_known(&problem.message)))
             }

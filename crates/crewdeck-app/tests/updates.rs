@@ -3,8 +3,11 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use crewdeck_app::{Updates, app_context, check_for_update, download_update, update_view};
+use crewdeck_app::{
+    Updates, app_context, check_for_update, download_update, start_update, update_view,
+};
 use crewdeck_types::{UpdateBlock, UpdateStep};
 use serde_json::{Value, json};
 use tauri::http::HeaderMap;
@@ -290,6 +293,39 @@ async fn no_connection_says_so() {
     );
 }
 
+async fn step_after_start(app: &App<MockRuntime>) -> UpdateStep {
+    assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+    assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let step = update_view(app.handle()).step;
+            if matches!(step, UpdateStep::UpToDate | UpdateStep::Failed { .. }) {
+                return step;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_press_from_another_computer_looks_and_downloads_by_itself() {
+    let releases = Releases::release("9.9.9", SIGNED_BY_ANOTHER_KEY, Package::Whole);
+    let app = app_for(&releases);
+    let step = step_after_start(&app).await;
+    assert!(
+        failure(step).contains("does not carry a valid crewdeck signature"),
+        "the download was not checked"
+    );
+    assert_eq!(releases.asked(), [MANIFEST, DOWNLOAD]);
+
+    let releases = Releases::release("1.0.0", SIGNED_AS_OLDER, Package::Whole);
+    let app = app_for(&releases);
+    assert_eq!(step_after_start(&app).await, UpdateStep::UpToDate);
+    assert_eq!(releases.asked(), [MANIFEST]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_install_that_cannot_update_itself_asks_nothing() {
     let releases = Releases::release("9.9.9", SIGNED, Package::Whole);
@@ -297,6 +333,7 @@ async fn an_install_that_cannot_update_itself_asks_nothing() {
     let view = check_for_update(app.handle()).await;
     assert_eq!(view.block, Some(UpdateBlock::DebianPackage));
     assert_eq!(view.step, UpdateStep::Idle);
+    assert_eq!(start_update(app.handle()), view);
     assert!(releases.asked().is_empty());
 }
 

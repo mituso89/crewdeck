@@ -72,9 +72,10 @@ fn unexpected(address: &str, result: LinkResult) -> Stopped {
             LinkRefusal::Failed,
             &error.message,
         )),
-        LinkResult::About { .. } | LinkResult::Changed { .. } | LinkResult::Reply { .. } => {
-            Stopped::Ended(LinkProblem::broken(address))
-        }
+        LinkResult::About { .. }
+        | LinkResult::Changed { .. }
+        | LinkResult::Reply { .. }
+        | LinkResult::Update { .. } => Stopped::Ended(LinkProblem::broken(address)),
     }
 }
 

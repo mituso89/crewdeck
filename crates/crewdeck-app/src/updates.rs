@@ -199,20 +199,36 @@ async fn find_update<R: Runtime>(
 }
 
 pub async fn check_for_update<R: Runtime>(app: &AppHandle<R>) -> UpdateView {
+    if app.state::<Updates>().begin_check() {
+        finish_check(app).await;
+    }
+    update_view(app)
+}
+
+async fn finish_check<R: Runtime>(app: &AppHandle<R>) {
     let updates = app.state::<Updates>();
-    if let Ok(target) = &updates.target
-        && updates.begin_check()
-    {
-        announce(app);
-        match find_update(app, target).await {
-            Ok(Some(update)) => {
-                let version = update.version.clone();
-                updates.progress().found = Some(update);
-                move_to(app, UpdateStep::Available { version });
-            }
-            Ok(None) => move_to(app, UpdateStep::UpToDate),
-            Err(error) => fail(app, &error, check_message(&error)),
+    let Ok(target) = &updates.target else {
+        return;
+    };
+    announce(app);
+    match find_update(app, target).await {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            updates.progress().found = Some(update);
+            move_to(app, UpdateStep::Available { version });
         }
+        Ok(None) => move_to(app, UpdateStep::UpToDate),
+        Err(error) => fail(app, &error, check_message(&error)),
+    }
+}
+
+pub fn start_update<R: Runtime>(app: &AppHandle<R>) -> UpdateView {
+    if app.state::<Updates>().begin_check() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            finish_check(&app).await;
+            install_update(app).await;
+        });
     }
     update_view(app)
 }
@@ -256,7 +272,7 @@ pub async fn download_update<R: Runtime>(app: &AppHandle<R>) -> Option<ReadyUpda
     }
 }
 
-pub async fn install_update(app: AppHandle) -> UpdateView {
+pub async fn install_update<R: Runtime>(app: AppHandle<R>) -> UpdateView {
     let Some(ReadyUpdate { update, package }) = download_update(&app).await else {
         return update_view(&app);
     };
@@ -293,7 +309,7 @@ pub async fn install_update(app: AppHandle) -> UpdateView {
     update_view(&app)
 }
 
-async fn show_message(app: &AppHandle, message: String) {
+async fn show_message<R: Runtime>(app: &AppHandle<R>, message: String) {
     use tauri_plugin_dialog::DialogExt;
 
     let app = app.clone();

@@ -9,7 +9,7 @@ use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, KeyState,
-    NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId,
+    NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId, UpdateView,
 };
 use tokio::sync::watch;
 
@@ -32,6 +32,9 @@ pub type Crew = CrewSupervisor<AcpRuntime>;
 pub trait Host: Send + Sync {
     fn notification_problem(&self) -> Option<NotificationProblem>;
     fn follow_assistant_setting(&self, retry_if_down: bool);
+    fn update(&self, _start: bool) -> Option<UpdateView> {
+        None
+    }
 }
 
 pub struct CoreParts {

@@ -1,4 +1,6 @@
-use crewdeck_types::ComputerProblem;
+use std::cmp::Ordering;
+
+use crewdeck_types::{ComputerProblem, UpdateThere};
 
 use super::ssh::terminal_command;
 use super::wire::{LINK_VERSION, LinkHello, LinkRefusal};
@@ -25,6 +27,7 @@ pub(super) enum ProblemKind {
 pub(super) struct LinkProblem {
     pub kind: ProblemKind,
     pub message: String,
+    pub update: Option<UpdateThere>,
 }
 
 impl LinkProblem {
@@ -32,6 +35,14 @@ impl LinkProblem {
         Self {
             kind,
             message: message.into(),
+            update: None,
+        }
+    }
+
+    pub fn and(self, words: &str) -> Self {
+        Self {
+            message: format!("{} {words}", self.message),
+            ..self
         }
     }
 
@@ -58,6 +69,7 @@ impl LinkProblem {
         ComputerProblem {
             message: self.message.clone(),
             command,
+            update: self.update.clone(),
         }
     }
 
@@ -167,16 +179,19 @@ impl LinkProblem {
 
     pub fn of_versions(address: &str, hello: &LinkHello) -> Option<Self> {
         let place = match hello.crewdeck_link.cmp(&LINK_VERSION) {
-            std::cmp::Ordering::Equal => return None,
-            std::cmp::Ordering::Less => format!("on {address}"),
-            std::cmp::Ordering::Greater => "on this computer".to_owned(),
+            Ordering::Equal => return None,
+            Ordering::Less => format!("on {address}"),
+            Ordering::Greater => "on this computer, under Settings > General".to_owned(),
         };
-        let theirs = plain(&hello.version);
+        let theirs = match plain(&hello.version) {
+            version if version.is_empty() => "An older crewdeck".to_owned(),
+            version => format!("crewdeck {version}"),
+        };
         let ours = env!("CARGO_PKG_VERSION");
         Some(Self::new(
             ProblemKind::Versions,
             format!(
-                "crewdeck {theirs} on {address} and crewdeck {ours} here cannot talk to each other. Update crewdeck {place}."
+                "{theirs} on {address} and crewdeck {ours} here cannot talk to each other. Update crewdeck {place}."
             ),
         ))
     }
@@ -323,7 +338,7 @@ mod tests {
         assert!(older.ends_with("Update crewdeck on box."), "{older}");
         let newer = problem(LINK_VERSION + 1).unwrap().message;
         assert!(
-            newer.ends_with("Update crewdeck on this computer."),
+            newer.ends_with("Update crewdeck on this computer, under Settings > General."),
             "{newer}"
         );
     }

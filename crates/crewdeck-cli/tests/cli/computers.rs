@@ -15,7 +15,7 @@ use crewdeck_core::{Computers, SshSetup};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, AddComputer, AddedComputer, AgentKind, ComputerConnection, ComputerProblem,
-    DeviceId,
+    DeviceId, UpdateComputer, UpdateThere, UpdatedComputer,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -127,6 +127,15 @@ impl FarSide {
         .unwrap();
         side.knows("host.pub");
         side
+    }
+
+    fn says_an_older_connection_version(&self) {
+        let cli = self.path("bin/crewdeck-cli");
+        let text = format!(
+            "#!/bin/sh\n'{}' \"$@\" | sed -u '1s/\"crewdeckLink\":[0-9]*/\"crewdeckLink\":1/'\n",
+            env!("CARGO_BIN_EXE_crewdeck-cli")
+        );
+        fs::write(cli, text).unwrap();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -487,6 +496,86 @@ async fn a_key_that_may_only_start_the_connection_is_enough() {
     let only = format!("restrict,command=\"crewdeck-cli connect\" {key}");
     fs::write(side.path("authorized_keys"), only).unwrap();
     let computers = side.computers();
+    add(&computers, "box").await;
+    about(&computers).await;
+    computers.stop().await;
+}
+
+fn command_to_run(problem: &ComputerProblem) -> &str {
+    match &problem.update {
+        Some(UpdateThere::Command {
+            command,
+            start_again: true,
+        }) => command,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cli_with_an_older_connection_version_is_named_with_the_command_to_update_it() {
+    let side = FarSide::start();
+    side.says_an_older_connection_version();
+    let computers = side.computers();
+    let asleep = problem(&computers, "box").await;
+    assert!(
+        asleep.message.contains("Update crewdeck on box.")
+            && asleep.message.contains("crewdeck is not running on box"),
+        "{asleep:?}"
+    );
+    assert_eq!(asleep.update, None);
+
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let older = problem(&computers, "box").await;
+    assert!(
+        older.message.ends_with("Update crewdeck on box."),
+        "{older:?}"
+    );
+    let command = command_to_run(&older);
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        command.contains(&format!(
+            "/releases/download/v{version}/crewdeck-cli_{version}_linux_"
+        )),
+        "{command}"
+    );
+    assert!(!command.contains("sudo"), "{command}");
+    assert!(computers.list().is_empty());
+
+    let input = UpdateComputer {
+        address: "box".to_owned(),
+    };
+    let UpdatedComputer::NotUpdated { problem } = computers.update_there(&input).await.unwrap()
+    else {
+        panic!("a crewdeck without an updater was updated");
+    };
+    assert_eq!(problem, older);
+
+    side.let_computers_in("off");
+    let refused = self::problem(&computers, "box").await;
+    assert_eq!(refused.update, None);
+    assert!(
+        refused.message.contains("does not let other computers in"),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_crewdeck_that_is_older_than_its_cli_does_not_fit_until_it_starts_again() {
+    let side = FarSide::start();
+    let core = side.start_crewdeck_that_lets_computers_in();
+    let control = side.data_dir().join(crewdeck_core::CONTROL_FILE);
+    let mut text: Value = serde_json::from_slice(&fs::read(&control).unwrap()).unwrap();
+    text["running"] = json!({ "crewdeckLink": 1, "version": "0.1.0" });
+    fs::write(&control, text.to_string()).unwrap();
+    let computers = side.computers();
+    let older = problem(&computers, "box").await;
+    assert!(
+        older.message.contains("crewdeck 0.1.0 on box") && older.update.is_some(),
+        "{older:?}"
+    );
+
+    drop(core);
+    let _core = side.start_crewdeck_that_lets_computers_in();
     add(&computers, "box").await;
     about(&computers).await;
     computers.stop().await;

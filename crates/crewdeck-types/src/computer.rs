@@ -68,6 +68,32 @@ pub enum ComputerTool {
 pub struct ComputerProblem {
     pub message: String,
     pub command: Option<String>,
+    pub update: Option<UpdateThere>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum UpdateThere {
+    Button,
+    Command { command: String, start_again: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateComputer {
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UpdatedComputer {
+    Restarts { version: String },
+    Fits,
+    NotUpdated { problem: ComputerProblem },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

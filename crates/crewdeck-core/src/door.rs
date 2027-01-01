@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use tower_http::compression::CompressionLayer;
 
 use crate::computers::answer_link;
-use crate::{Core, LinkAsk, LinkResult, command_error, read};
+use crate::{Core, LinkAsk, LinkHello, LinkResult, command_error, read};
 
 pub const DOOR_REQUEST_PATH: &str = "/request";
 pub const DOOR_PING_PATH: &str = "/ping";
@@ -128,6 +128,7 @@ impl Door {
             url: format!("http://{}", listener.local_addr()?),
             token: new_token()?,
             device_id,
+            running: LinkHello::of_this_crewdeck(),
         };
         let data_dir = core.data_dir.clone();
         let (closing, mut closed) = watch::channel(false);

@@ -46,6 +46,10 @@ pub(crate) async fn answer_link(
             },
             Err(error) => LinkResult::NotDone { error },
         },
+        LinkAsk::Update { start } => LinkResult::Update {
+            app: core.host.update(start),
+            cli: None,
+        },
         LinkAsk::About => LinkResult::About {
             about: about_this_computer(&core.profiles, &core.data_dir).await,
         },

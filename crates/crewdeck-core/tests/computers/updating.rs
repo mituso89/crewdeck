@@ -1,0 +1,236 @@
+use std::fs;
+
+use crewdeck_types::{AddedComputer, UpdateComputer, UpdateThere, UpdatedComputer};
+
+use super::OtherSide;
+
+const OLDER: &str = r#"{"crewdeckLink":1,"version":"0.6.9"}"#;
+const CLI: &str = r#"{"package":"linuxX64","needsAdmin":true,"runsAsService":true}"#;
+
+fn app(step: &str) -> String {
+    format!(
+        r#"{{"kind":"update","app":{{"version":"0.6.9","block":null,"step":{step}}},"cli":{CLI}}}"#
+    )
+}
+
+fn blocked_app(block: &str) -> String {
+    format!(
+        r#"{{"kind":"update","app":{{"version":"0.6.9","block":"{block}","step":{{"kind":"idle"}}}},"cli":{CLI}}}"#
+    )
+}
+
+fn only_cli(cli: &str) -> String {
+    format!(r#"{{"kind":"update","app":null,"cli":{cli}}}"#)
+}
+
+fn side_that_answers(hello: &str, answers: &[String]) -> OtherSide {
+    let side = OtherSide::with_cli(&format!(
+        r#"echo '{hello}'
+n=0
+while read -r line; do
+  echo "$line" >> "$HOME/asked"
+  n=$((n + 1))
+  result=$(sed -n "${{n}}p" "$HOME/answers")
+  [ -n "$result" ] || exit 0
+  id=${{line#*:}}; id=${{id%%,*}}
+  echo '{{"id":'$id',"result":'"$result"'}}'
+done"#
+    ));
+    fs::write(side.dir.path().join("home/answers"), answers.join("\n")).unwrap();
+    side
+}
+
+impl OtherSide {
+    fn asked(&self) -> String {
+        fs::read_to_string(self.dir.path().join("home/asked")).unwrap_or_default()
+    }
+
+    async fn update(&self) -> UpdatedComputer {
+        let input = UpdateComputer {
+            address: "mac-mini".to_owned(),
+        };
+        self.computers.update_there(&input).await.unwrap()
+    }
+
+    async fn not_updated(&self) -> (String, Option<UpdateThere>) {
+        match self.update().await {
+            UpdatedComputer::NotUpdated { problem } => (problem.message, problem.update),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn command(update: Option<UpdateThere>) -> (String, bool) {
+    match update {
+        Some(UpdateThere::Command {
+            command,
+            start_again,
+        }) => (command, start_again),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_older_desktop_app_there_can_be_updated_from_here() {
+    for step in ["idle", "upToDate"] {
+        let side = side_that_answers(OLDER, &[app(&format!(r#"{{"kind":"{step}"}}"#))]);
+        let problem = side.problem().await;
+        assert!(
+            problem.message.contains("crewdeck 0.6.9 on mac-mini")
+                && problem.message.ends_with("Update crewdeck on mac-mini."),
+            "{problem:?}"
+        );
+        assert_eq!(problem.update, Some(UpdateThere::Button));
+        assert_eq!(
+            side.asked(),
+            "{\"id\":1,\"ask\":{\"kind\":\"update\",\"start\":false}}\n"
+        );
+        assert!(side.computers.list().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_older_cli_there_shows_the_command_to_run() {
+    let side = side_that_answers(OLDER, &[only_cli(CLI)]);
+    let (text, start_again) = command(side.problem().await.update);
+    assert!(text.contains("_linux_x64.tar.gz"), "{text}");
+    assert!(text.ends_with("crewdeck-cli service on"), "{text}");
+    assert!(!start_again);
+
+    let by_hand = CLI.replace("\"runsAsService\":true", "\"runsAsService\":false");
+    let side = side_that_answers(OLDER, &[only_cli(&by_hand)]);
+    let (text, start_again) = command(side.problem().await.update);
+    assert!(!text.contains("service"), "{text}");
+    assert!(start_again);
+}
+
+#[tokio::test]
+async fn an_app_that_cannot_update_itself_gets_a_command_or_words() {
+    let side = side_that_answers(OLDER, &[blocked_app("debianPackage")]);
+    let (text, start_again) = command(side.problem().await.update);
+    assert!(text.contains("sudo apt install ./crewdeck_"), "{text}");
+    assert!(start_again);
+
+    for block in ["unpackedAppImage", "notInstalled"] {
+        let side = side_that_answers(OLDER, &[blocked_app(block)]);
+        let problem = side.problem().await;
+        assert_eq!(problem.update, None, "{block}");
+        assert!(
+            problem
+                .message
+                .contains("from github.com/mituso89/crewdeck/releases"),
+            "{problem:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_newer_crewdeck_there_is_asked_nothing_and_this_computer_is_the_one_to_update() {
+    let side = side_that_answers(r#"{"crewdeckLink":99,"version":"9.9.9"}"#, &[]);
+    let problem = side.problem().await;
+    assert!(
+        problem
+            .message
+            .ends_with("Update crewdeck on this computer, under Settings > General."),
+        "{problem:?}"
+    );
+    assert_eq!(problem.update, None);
+    let (message, update) = side.not_updated().await;
+    assert_eq!((message, update), (problem.message, None));
+    assert_eq!(side.asked(), "");
+}
+
+#[tokio::test]
+async fn a_crewdeck_there_that_does_not_answer_still_names_the_computer_to_update() {
+    let side = side_that_answers(OLDER, &[]);
+    let problem = side.problem().await;
+    assert!(
+        problem.message.ends_with(
+            "Update crewdeck on mac-mini. If it is updated already, start it again there."
+        ),
+        "{problem:?}"
+    );
+
+    for (reason, says) in [
+        ("notRunning", "crewdeck is not running on mac-mini"),
+        ("turnedOff", "does not let other computers in"),
+    ] {
+        let refused = format!(r#"{{"kind":"refused","reason":"{reason}","message":""}}"#);
+        let side = side_that_answers(OLDER, std::slice::from_ref(&refused));
+        let problem = side.problem().await;
+        assert!(
+            problem.message.contains("Update crewdeck on mac-mini.")
+                && problem.message.contains(says),
+            "{problem:?}"
+        );
+        assert_eq!(problem.update, None);
+        let (message, _) = side.not_updated().await;
+        assert!(message.contains(says), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn a_press_starts_the_update_once_and_follows_it_until_the_app_closes() {
+    let side = side_that_answers(
+        OLDER,
+        &[
+            app(r#"{"kind":"checking"}"#),
+            app(r#"{"kind":"downloading","version":"0.9.0","percent":40}"#),
+        ],
+    );
+    let restarts = UpdatedComputer::Restarts {
+        version: "0.9.0".to_owned(),
+    };
+    assert_eq!(side.update().await, restarts);
+    let asked = side.asked();
+    assert_eq!(asked.matches(r#""start":true"#).count(), 1, "{asked}");
+    assert_eq!(asked.matches(r#""start":false"#).count(), 2, "{asked}");
+
+    let side = side_that_answers(
+        OLDER,
+        &[
+            app(r#"{"kind":"installing","version":"0.9.0"}"#),
+            app(r#"{"kind":"idle"}"#),
+        ],
+    );
+    assert_eq!(side.update().await, restarts);
+}
+
+#[tokio::test]
+async fn an_update_that_fails_there_says_why_and_can_be_pressed_again() {
+    let failed = r#"{"kind":"failed","message":"There is not enough free disk space."}"#;
+    let side = side_that_answers(OLDER, &[app(failed)]);
+    let (message, update) = side.not_updated().await;
+    assert_eq!(
+        message,
+        "crewdeck on mac-mini was not updated. There is not enough free disk space."
+    );
+    assert_eq!(update, Some(UpdateThere::Button));
+}
+
+#[tokio::test]
+async fn an_app_without_a_newer_release_shows_how_to_update_its_separate_cli() {
+    let side = side_that_answers(OLDER, &[app(r#"{"kind":"upToDate"}"#)]);
+    let (message, update) = side.not_updated().await;
+    assert!(message.contains("found no newer release"), "{message}");
+    let (text, start_again) = command(update);
+    assert!(text.contains("_linux_x64.tar.gz"), "{text}");
+    assert!(!start_again);
+
+    let on_a_mac = app(r#"{"kind":"upToDate"}"#).replace("linuxX64", "macApp");
+    let side = side_that_answers(OLDER, &[on_a_mac]);
+    let (message, update) = side.not_updated().await;
+    assert!(
+        message.contains("github.com/mituso89/crewdeck/releases"),
+        "{message}"
+    );
+    assert_eq!(update, None);
+}
+
+#[tokio::test]
+async fn a_computer_that_fits_by_now_is_left_alone() {
+    let side = OtherSide::with_cli(&format!("{}\ncat >> \"$HOME/asked\"", super::HELLO));
+    assert_eq!(side.update().await, UpdatedComputer::Fits);
+    assert_eq!(side.asked(), "");
+    assert!(matches!(side.add().await, AddedComputer::NotAdded { .. }));
+}

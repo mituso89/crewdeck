@@ -53,7 +53,7 @@ pub use commit::CommitIntoTarget;
 pub use computer::{
     AboutComputer, AddComputer, AddedComputer, Computer, ComputerAgent, ComputerConnection,
     ComputerProblem, ComputerTool, ComputerView, LastView, NoticedCard, OtherComputer,
-    OtherConversation,
+    OtherConversation, UpdateComputer, UpdateThere, UpdatedComputer,
 };
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{
