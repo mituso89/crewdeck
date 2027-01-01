@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { PictureSupport, Project } from "@contract";
+import type { OtherComputer, PictureSupport, Project } from "@contract";
 
 import {
   type DraftAttachment,
@@ -14,7 +14,7 @@ import {
   sizeRefusal,
   typeRefusal,
 } from "./attachments";
-import type { Core } from "./core";
+import { coreOf } from "./core";
 import { clipboardPicture, droppedFiles, errorText } from "./ipc";
 
 export interface AttachmentDraft {
@@ -47,7 +47,9 @@ function newKey(): string {
   return `draft-${nextKey}`;
 }
 
-export function useAttachments(project: Project | null, { pictureSupport }: Pick<Core, "pictureSupport">): AttachmentDraft {
+export function useAttachments(project: Project | null, computer: OtherComputer | null): AttachmentDraft {
+  const { pictureSupport } = coreOf(computer);
+  const reachable = computer?.reachable ?? true;
   const [items, setItems] = useState<DraftAttachment[]>([]);
   const [problems, setProblems] = useState<string[]>([]);
   const [spoken, setSpoken] = useState("");
@@ -192,7 +194,7 @@ export function useAttachments(project: Project | null, { pictureSupport }: Pick
       stale = true;
       setChecked(null);
     };
-  }, [hasPicture, projectId, worker, pictureSupport]);
+  }, [hasPicture, projectId, worker, pictureSupport, reachable]);
 
   const support = hasPicture && checked?.projectId === projectId ? checked.support : null;
   const checking = hasPicture && support === null;

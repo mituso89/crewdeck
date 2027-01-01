@@ -166,7 +166,6 @@ impl Keeper {
             LinkResult::Changed { mark } => mark,
             other => return Err(unexpected(self.address(), other)),
         };
-        self.place.heard();
         if mark.as_ref() != Some(&now) || !self.place.is_live() {
             let started = Instant::now();
             let view = self.last_view(link).await?;
@@ -179,6 +178,7 @@ impl Keeper {
                 () = self.place.look_again.notified() => {}
             }
         } else {
+            self.place.heard();
             self.place.save_when_due().await;
         }
         Ok(())

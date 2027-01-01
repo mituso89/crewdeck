@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, AgentStatus, ComputerId, Conversation, Snapshot};
+use crate::{
+    AgentKind, AgentStatus, CardId, CardPurpose, ComputerId, Conversation, Snapshot, TaskId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Computer {
@@ -73,6 +75,14 @@ pub struct ComputerProblem {
 pub struct LastView {
     pub snapshot: Snapshot,
     pub conversation: Conversation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticedCard {
+    pub mark: CardId,
+    pub task_id: TaskId,
+    pub purpose: CardPurpose,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

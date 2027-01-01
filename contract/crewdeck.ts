@@ -640,6 +640,11 @@ export interface NewAttachment {
   base64: string;
 }
 
+export interface NoticeMark {
+  cardId: CardId;
+  mark: CardId;
+}
+
 export type NotificationProblem = "noService" | "interopOff" | "windowsDriveMissing" | "noWindowsDesktop" | "turnedOffInWindows" | "windowsFailed";
 
 export interface NotificationsChanged {
@@ -915,6 +920,7 @@ export interface Snapshot {
   tasks: TaskSummary[];
   taskKeys: TaskKey[];
   openCards: Card[];
+  noticeMarks?: NoticeMark[];
   activity: TaskEvent[];
   exchange?: Exchange | null;
 }

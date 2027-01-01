@@ -716,7 +716,7 @@ export function App() {
   const { project: targetProject, label: targetLabel, choose: chooseProject, sent: projectSent } = messageProject;
 
   const targetComputer = targetProject ? others.of(targetProject.id) : null;
-  const attachments = useAttachments(targetProject, coreOf(targetComputer));
+  const attachments = useAttachments(targetProject, targetComputer);
   const { items: attached, blocked, sent: attachmentsSent } = attachments;
   const sendingFiles = useRef(false);
 

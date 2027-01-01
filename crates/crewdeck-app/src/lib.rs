@@ -504,7 +504,6 @@ fn install_ready_state(
     );
     let front = app.clone();
     tauri::async_runtime::spawn(async move {
-        let other_cards = other_cards.start().await;
         tauri::async_runtime::spawn(other_cards.run(move || window::in_front(&front)));
         if let Err(error) = computers.start().await {
             eprintln!(

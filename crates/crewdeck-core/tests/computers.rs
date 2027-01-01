@@ -426,6 +426,32 @@ async fn an_answer_that_may_have_arrived_is_not_sent_again_and_says_so() {
 }
 
 #[tokio::test]
+async fn a_view_that_cannot_be_read_after_a_reconnect_keeps_the_time_of_the_last_one() {
+    let works = a_side_with_a_view("exit 1");
+    let side = OtherSide::with_cli(&works);
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    side.computers.stop().await;
+
+    let fails = works.replace(
+        r#"*'"kind":"snapshot"'*) result="#,
+        r#"*'"kind":"snapshot"'*) touch "$HOME/failed"; exit 1; result="#,
+    );
+    assert_ne!(fails, works);
+    side.set_cli(&fails);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    side.computers.start().await.unwrap();
+    let saved_at = side.computers.others()[0].seen_at_ms;
+    side.until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+        .await;
+    assert!(side.dir.path().join("home/failed").exists());
+    assert_eq!(side.computers.others()[0].seen_at_ms, saved_at);
+    side.computers.stop().await;
+    side.computers.start().await.unwrap();
+    assert_eq!(side.computers.others()[0].seen_at_ms, saved_at);
+}
+
+#[tokio::test]
 async fn an_answer_that_was_not_done_gives_the_words_of_the_other_side() {
     let not_done = r#"result='{"kind":"notDone","error":{"message":"card is already resolved"}}'"#;
     let side = OtherSide::with_cli(&a_side_with_a_view(not_done));

@@ -54,6 +54,7 @@ const far: Snapshot = {
 let root: Root;
 let container: HTMLElement;
 let others: OtherComputer[];
+let pictures: () => unknown;
 let sent: { computerId: string | null; command: CoreCommand }[];
 
 function answer(command: CoreCommand): unknown {
@@ -64,6 +65,8 @@ function answer(command: CoreCommand): unknown {
       return { kind: "message", value: {} };
     case "answerCard":
       return { kind: "card", value: farCard };
+    case "pictureSupport":
+      return pictures();
     case "conversation":
       return { kind: "conversation", value: { messages: [], cards: [] } };
     default:
@@ -102,6 +105,7 @@ beforeEach(async () => {
   window.localStorage.clear();
   sent = [];
   others = [mini()];
+  pictures = () => ({ kind: "pictureSupport", value: { type: "accepted" } });
   tauri.invoke.mockImplementation(async (name: string, args: { command: CoreCommand; computerId?: string }) => {
     switch (name) {
       case "request":
@@ -141,6 +145,16 @@ async function write(text: string) {
   await flush();
 }
 
+async function attachPicture() {
+  const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  const clipboardData = { types: ["Files"], files: [new File([bytes], "shot.png")], getData: () => "" };
+  await act(async () => {
+    container.querySelector(".input textarea")!.dispatchEvent(Object.assign(event, { clipboardData }));
+  });
+  await flush();
+}
+
 async function pickTheFarProject() {
   await act(async () => container.querySelector<HTMLButtonElement>(".input button.choice")!.click());
   const option = [...container.querySelectorAll<HTMLElement>('.input [role="option"]')].find(
@@ -174,6 +188,23 @@ describe("cards and messages of another computer", () => {
     expect(sentThere("submitText")).toHaveLength(0);
     expect(container.querySelector<HTMLTextAreaElement>(".input textarea")!.value).toBe("Fix it");
     expect(container.textContent).toContain("so your message was not sent");
+  });
+
+  it("asks again whether a picture is accepted when the computer is back", async () => {
+    await pickTheFarProject();
+    await show([mini({ reachable: false })]);
+    pictures = () => {
+      throw { message: "mac-mini is out of reach, so this cannot be done there now." };
+    };
+    await attachPicture();
+    await vi.waitFor(() => expect(container.textContent).toContain("so this cannot be done there now"));
+
+    pictures = () => ({ kind: "pictureSupport", value: { type: "refused", reason: "This agent takes no pictures." } });
+    await show([mini()]);
+    await vi.waitFor(() => expect(container.textContent).toContain("This agent takes no pictures."));
+    expect(container.textContent).not.toContain("so this cannot be done there now");
+    await write("Look at this");
+    expect(sentThere("submitText")).toHaveLength(0);
   });
 
   it("takes its card away when the computer is removed", async () => {

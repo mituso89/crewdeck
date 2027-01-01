@@ -22,9 +22,13 @@ impl SavedComputers {
         let views = read(&self.0, Reader::last_views).await?;
         Ok(views
             .into_iter()
-            .map(|(id, view, at_ms)| {
-                let view = Arc::new(view);
-                (id, Seen { view, at_ms })
+            .map(|saved| {
+                let seen = Seen {
+                    view: Arc::new(saved.view),
+                    noticed: saved.noticed,
+                    at_ms: saved.at_ms,
+                };
+                (saved.computer_id, seen)
             })
             .collect())
     }

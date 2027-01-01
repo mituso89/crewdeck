@@ -3,6 +3,7 @@ mod keeper;
 mod link;
 mod names;
 mod network;
+mod noticed;
 mod place;
 mod problem;
 mod saved;
@@ -24,6 +25,7 @@ use keeper::{FirstLook, Keeper, ask_about};
 use link::Link;
 use names::ssh_names;
 use network::public_host;
+pub use noticed::NewCards;
 use place::{Place, Seen, Signals};
 use saved::SavedComputers;
 pub use ssh::SshSetup;
@@ -115,6 +117,19 @@ impl Computers {
             .iter()
             .filter_map(|kept| kept.place.conversation())
             .collect()
+    }
+
+    pub async fn take_new_cards(&self) -> Vec<NewCards> {
+        let places: Vec<Arc<Place>> = self
+            .kept()
+            .iter()
+            .map(|kept| Arc::clone(&kept.place))
+            .collect();
+        let mut found = Vec::new();
+        for place in places {
+            found.extend(place.take_new_cards().await);
+        }
+        found
     }
 
     pub async fn request(

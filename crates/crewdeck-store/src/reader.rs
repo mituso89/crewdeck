@@ -10,7 +10,7 @@ use rusqlite::Connection;
 
 use crate::{
     AssistantAction, Error, Result, SCHEMA_VERSION, StoredAssistantSession, StoredSettings,
-    WaitingCard, attachments, queries,
+    WaitingCard, attachments, notice_marks, queries,
 };
 
 #[derive(Debug)]
@@ -211,12 +211,14 @@ impl Reader {
                 })
             })
             .collect();
+        let open_cards = queries::open_cards(&tx)?;
         let snapshot = Snapshot {
             last_seq: queries::last_event_seq(&tx)?,
             projects,
             tasks,
             task_keys,
-            open_cards: queries::open_cards(&tx)?,
+            notice_marks: notice_marks::of_open_cards(&tx, &open_cards)?,
+            open_cards,
             activity: queries::recent_events(&tx, 50)?,
             exchange: queries::latest_exchange(&tx)?,
         };

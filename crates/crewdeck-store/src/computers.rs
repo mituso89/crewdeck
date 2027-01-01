@@ -1,10 +1,33 @@
 use std::sync::Arc;
 
-use crewdeck_types::{Computer, ComputerId, LastView};
+use crewdeck_types::{Computer, ComputerId, LastView, NoticedCard};
 use rusqlite::{Row, params};
+use serde::{Deserialize, Serialize};
 
 use crate::queries::{collect, parse};
 use crate::{Error, Reader, Result, Writer};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedView {
+    pub computer_id: ComputerId,
+    pub view: LastView,
+    pub noticed: Option<Vec<NoticedCard>>,
+    pub at_ms: i64,
+}
+
+#[derive(Serialize)]
+struct ViewToSave<'a> {
+    #[serde(flatten)]
+    view: &'a LastView,
+    noticed: Option<&'a [NoticedCard]>,
+}
+
+#[derive(Deserialize)]
+struct StoredView {
+    #[serde(flatten)]
+    view: LastView,
+    noticed: Option<Vec<NoticedCard>>,
+}
 
 fn computer_row(row: &Row<'_>) -> rusqlite::Result<Computer> {
     Ok(Computer {
@@ -24,7 +47,7 @@ impl Reader {
         )
     }
 
-    pub fn last_views(&self) -> Result<Vec<(ComputerId, LastView, i64)>> {
+    pub fn last_views(&self) -> Result<Vec<SavedView>> {
         let stored = collect(
             &self.conn,
             "SELECT id, last_view, last_view_at_ms FROM computers WHERE last_view IS NOT NULL",
@@ -39,7 +62,15 @@ impl Reader {
         )?;
         Ok(stored
             .into_iter()
-            .filter_map(|(id, view, at_ms)| Some((id, serde_json::from_str(&view).ok()?, at_ms)))
+            .filter_map(|(computer_id, stored, at_ms)| {
+                let StoredView { view, noticed } = serde_json::from_str(&stored).ok()?;
+                Some(SavedView {
+                    computer_id,
+                    view,
+                    noticed,
+                    at_ms,
+                })
+            })
             .collect())
     }
 }
@@ -70,11 +101,15 @@ impl Writer {
         &self,
         id: ComputerId,
         view: Arc<LastView>,
+        noticed: Option<Vec<NoticedCard>>,
         at_ms: i64,
     ) -> Result<()> {
         self.write_quietly(move |tx, _now| {
-            let view = serde_json::to_string(view.as_ref())
-                .map_err(|error| Error::Invalid(format!("the last view: {error}")))?;
+            let view = serde_json::to_string(&ViewToSave {
+                view: view.as_ref(),
+                noticed: noticed.as_deref(),
+            })
+            .map_err(|error| Error::Invalid(format!("the last view: {error}")))?;
             tx.execute(
                 "UPDATE computers SET last_view = ?2, last_view_at_ms = ?3 WHERE id = ?1",
                 params![id.to_string(), view, at_ms],

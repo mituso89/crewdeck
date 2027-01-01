@@ -3,12 +3,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crewdeck_store::Store;
 use crewdeck_types::{
     CommandError, Computer, ComputerConnection, ComputerView, CoreAnswer, CoreCommand, CoreReply,
-    CoreRequest, DeviceId, LastView, OtherComputer, OtherConversation, RequestId,
+    CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer, OtherConversation, RequestId,
 };
 use tokio::sync::{Notify, watch};
 
 use super::link::Link;
 use super::locked;
+use super::noticed::{NewCards, is_noticed, needing_notice, noticed_after, waiting_card};
 use super::problem::LinkProblem;
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
 use crate::requests::Look;
@@ -43,7 +44,25 @@ impl Signals {
 #[derive(Clone)]
 pub(super) struct Seen {
     pub view: Arc<LastView>,
+    pub noticed: Option<Vec<NoticedCard>>,
     pub at_ms: i64,
+}
+
+impl Seen {
+    fn is_same(&self, other: &Self) -> bool {
+        self.at_ms == other.at_ms
+            && Arc::ptr_eq(&self.view, &other.view)
+            && self.noticed == other.noticed
+    }
+
+    fn add_noticed(&mut self, new: &[NoticedCard]) {
+        let noticed = self.noticed.get_or_insert_default();
+        for card in new {
+            if !is_noticed(noticed, card) {
+                noticed.push(*card);
+            }
+        }
+    }
 }
 
 struct Shown {
@@ -60,6 +79,7 @@ pub(super) struct Place {
     store: Arc<Store>,
     signals: Signals,
     shown: Mutex<Shown>,
+    saving: tokio::sync::Mutex<()>,
 }
 
 impl Place {
@@ -82,6 +102,7 @@ impl Place {
                 saved: seen.clone(),
                 seen,
             }),
+            saving: tokio::sync::Mutex::default(),
         }
     }
 
@@ -149,7 +170,13 @@ impl Place {
                 Some(seen) if *seen.view == view => Arc::clone(&seen.view),
                 _ => Arc::new(view),
             };
-            shown.seen = Some(Seen { view, at_ms });
+            let earlier = shown.seen.as_ref().and_then(|seen| seen.noticed.as_deref());
+            let noticed = Some(noticed_after(earlier, &view.snapshot));
+            shown.seen = Some(Seen {
+                view,
+                noticed,
+                at_ms,
+            });
             shown.live = Some(Arc::clone(link));
         }
         Signals::tell(&self.signals.views);
@@ -177,27 +204,74 @@ impl Place {
     }
 
     pub async fn save(&self) {
+        let _saving = self.saving.lock().await;
         let seen = {
             let shown = self.shown();
             let Some(seen) = &shown.seen else { return };
-            if shown.saved.as_ref().is_some_and(|saved| {
-                saved.at_ms == seen.at_ms && Arc::ptr_eq(&saved.view, &seen.view)
-            }) {
+            if shown
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.is_same(seen))
+            {
                 return;
             }
             seen.clone()
         };
+        self.write(seen).await;
+    }
+
+    async fn write(&self, seen: Seen) -> bool {
         let writer = self.store.writer();
         let saved = writer
-            .save_last_view(self.computer.id, Arc::clone(&seen.view), seen.at_ms)
+            .save_last_view(
+                self.computer.id,
+                Arc::clone(&seen.view),
+                seen.noticed.clone(),
+                seen.at_ms,
+            )
             .await;
         match saved {
-            Ok(()) => self.shown().saved = Some(seen),
-            Err(error) => eprintln!(
-                "crewdeck: what {} last showed could not be saved: {error}",
-                self.computer.name
-            ),
+            Ok(()) => {
+                self.shown().saved = Some(seen);
+                true
+            }
+            Err(error) => {
+                eprintln!(
+                    "crewdeck: what {} last showed could not be saved: {error}",
+                    self.computer.name
+                );
+                false
+            }
         }
+    }
+
+    pub async fn take_new_cards(&self) -> Option<NewCards> {
+        let _saving = self.saving.lock().await;
+        let mut seen = {
+            let shown = self.shown();
+            shown.live.as_ref()?;
+            shown.seen.clone()?
+        };
+        let noticed = seen.noticed.as_deref().unwrap_or_default();
+        let view = Arc::clone(&seen.view);
+        let (cards, new): (Vec<_>, Vec<_>) = needing_notice(&view.snapshot)
+            .filter(|(_, card)| !is_noticed(noticed, card))
+            .map(|(card, noticed)| (waiting_card(card, &view.snapshot), noticed))
+            .unzip();
+        if new.is_empty() {
+            return None;
+        }
+        seen.add_noticed(&new);
+        if !self.write(seen).await {
+            return None;
+        }
+        if let Some(seen) = &mut self.shown().seen {
+            seen.add_noticed(&new);
+        }
+        Some(NewCards {
+            computer: self.computer.name.clone(),
+            cards,
+        })
     }
 
     pub async fn request(

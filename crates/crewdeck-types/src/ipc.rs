@@ -14,8 +14,17 @@ pub struct Snapshot {
     pub tasks: Vec<TaskSummary>,
     pub task_keys: Vec<TaskKey>,
     pub open_cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notice_marks: Vec<NoticeMark>,
     pub activity: Vec<TaskEvent>,
     pub exchange: Option<Exchange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeMark {
+    pub card_id: CardId,
+    pub mark: CardId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

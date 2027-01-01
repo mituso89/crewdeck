@@ -49,7 +49,11 @@ Choose the computer there, and the page shows and changes the settings of crewde
 A new card on another computer also gives a notification here, when `Card notifications` is on in the settings of this computer and the window is not in front.
 The notification starts with the task key and the name of the computer, for example `HA-3 on mac-mini`.
 More than three new cards from one computer at once give one notification with the number.
-Cards that were already open when you added the computer, or when crewdeck started, give none.
+Cards that were already open when you added the computer give none.
+Cards that opened there while crewdeck was closed here, or while that computer was out of reach, give a notification when it is connected again.
+A pull request card notifies when it starts to need you, and stays quiet while it only waits for checks or for the code host.
+Each card notifies here at most once, also after a restart, and also when crewdeck on the other computer already showed its own notification.
+A card that arrives while the window is in front, or while notifications are off, is not notified later.
 
 crewdeck on the other computer has its own switch.
 Turn it off there when you do not want the notification on both.
@@ -71,7 +75,8 @@ crewdeck connects again by itself; see [How crewdeck connects](computers.md#how-
 To show the last view also after a restart, crewdeck keeps one copy of it for each computer in its own database on this computer.
 The copy has the tasks, the open cards, the latest activity and the conversation.
 It can hold work content, such as the text of cards and messages.
-It is saved at most every 30 seconds while something changes, and when crewdeck quits.
+With it crewdeck keeps a short list of the cards that this window already noticed, so that none of them notifies twice.
+The copy is saved at most every 30 seconds while something changes, when a new card needs you, when the connection ends, and when crewdeck quits.
 
 It never has service keys, sign-ins, access tokens, settings, attached files, task records or the changes of a merge card.
 
