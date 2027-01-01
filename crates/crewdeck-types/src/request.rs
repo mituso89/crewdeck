@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AgentKind, AllowAndRemember,
     AnswerCard, AttachmentId, CardId, CheckId, CodeHostId, CreateSchedule, DeviceId, DirectionId,
-    HookId, MergeFileRequest, MoveTask, OpenMovedTask, ProjectCommand, ProjectId, RemoveProject,
-    ReplaceServiceKey, RequestId, SaveCodeHost, ScheduleId, SecondTarget, ServiceKeyId,
-    SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
+    HookId, MergeFileRequest, MoveTask, OpenMovedTask, PlaceProject, ProjectCommand, ProjectId,
+    RemoveProject, ReplaceServiceKey, RequestId, SaveCodeHost, ScheduleId, SecondTarget,
+    ServiceKeyId, SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
     SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
     SetReviewerAgent, SetSchedulePaused, SetShareCards, SetTicketSettings, SetWorkerLocation,
     ShareCard, SteerTask, SubmitText, TaskId, UpdateDirection,
@@ -66,6 +66,9 @@ pub enum CoreCommand {
     CheckAgents,
     CheckAgent { agent: AgentKind },
     AddProject(AddProject),
+    PlaceProject(Box<PlaceProject>),
+    LeavingProject { project_id: ProjectId },
+    SignIns,
     RemoveProject(RemoveProject),
     SetProjectCare(SetProjectCare),
     SetProjectReviewerModel(SetProjectReviewerModel),
@@ -131,6 +134,7 @@ mod tests {
             "serviceKeys",
             "copies",
             "closeTakenOver",
+            "signIns",
         ]
         .map(|kind| json!({ "kind": kind }))
         .to_vec();
@@ -150,6 +154,7 @@ mod tests {
                 ("cardSharing", "cardId"),
                 ("removeCardLink", "cardId"),
                 ("removeProject", "projectId"),
+                ("leavingProject", "projectId"),
                 ("deleteProjectCheck", "checkId"),
                 ("cleanCheckFolder", "projectId"),
                 ("removeSecondTarget", "projectId"),
@@ -216,6 +221,40 @@ mod tests {
                 ("setReviewerAgent", json!({ "agent": null })),
                 ("checkAgent", json!({ "agent": "devin" })),
                 ("addProject", json!({ "path": "/repos/harbor" })),
+                (
+                    "placeProject",
+                    json!({
+                        "source": {
+                            "kind": "clone",
+                            "address": "git@host:acme/harbor.git",
+                            "folder": null
+                        },
+                        "copy": {
+                            "name": "harbor",
+                            "care": "quick",
+                            "workerLocation": "local",
+                            "reviewerModel": null,
+                            "claudeBuilderModel": "sonnet",
+                            "crewAgent": "claude",
+                            "finishMode": "land",
+                            "shareCards": false,
+                            "secondTarget": {
+                                "branch": "test",
+                                "firstDraft": true,
+                                "firstLabel": null,
+                                "firstAssignee": null
+                            },
+                            "tickets": {
+                                "organization": "example",
+                                "azureProject": "Shop",
+                                "sendComments": true
+                            },
+                            "checks": [{ "command": "cargo test", "minutes": 30 }],
+                            "rememberedCommands": ["cargo build"],
+                            "directions": ["Small commits"]
+                        }
+                    }),
+                ),
                 ("setProjectCare", project("care", json!("quick"))),
                 ("setProjectReviewerModel", project("model", json!("gpt"))),
                 ("setProjectBuilderModel", project("model", Value::Null)),

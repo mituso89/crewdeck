@@ -7,6 +7,7 @@ import type {
   AddHook,
   AddProject,
   AddProjectCheck,
+  AddProjectOn,
   AddServiceKey,
   AddedComputer,
   AddedHook,
@@ -17,23 +18,29 @@ import type {
   AttachmentContent,
   Card,
   CardSharing,
+  ChangeComputer,
+  ChangedComputer,
   ClipboardPicture,
   CodeHostView,
+  ComputerSignIns,
   ComputerView,
-  CopiesView,
-  DroppedFiles,
-  FileDrag,
   Conversation,
+  CopiesView,
   CoreAnswer,
   CoreCommand,
   CreateSchedule,
   Direction,
+  DroppedFiles,
+  FileDrag,
   Hook,
   InboxMessage,
   KeyboardView,
+  LeavingProject,
   MergeFileDiff,
   MergeFiles,
   MergeReview,
+  MessageSent,
+  MessageTo,
   MoveResult,
   MoveTask,
   MoveView,
@@ -43,27 +50,28 @@ import type {
   OtherComputer,
   OtherConversation,
   PictureSupport,
+  Project,
   ProjectCommand,
   RemoveProject,
   ReplaceServiceKey,
   SaveCodeHost,
   Schedule,
+  SecondTarget,
   ServiceKey,
   SetAppSwitch,
+  SetAssistantAgent,
   SetCheckMinutes,
-  SecondTarget,
-  SetTicketSettings,
   SetFinishMode,
   SetHookEnabled,
-  SetAssistantAgent,
   SetKeyBindings,
   SetProjectAgent,
-  SetProjectCare,
   SetProjectBuilderModel,
+  SetProjectCare,
   SetProjectReviewerModel,
   SetReviewerAgent,
   SetSchedulePaused,
   SetShareCards,
+  SetTicketSettings,
   SetWorkerLocation,
   SettingsView,
   ShareCard,
@@ -79,6 +87,7 @@ import type {
   UpdateComputer,
   UpdatedComputer,
   UpdateView,
+  WaitingMessage,
 } from "@contract";
 
 export function errorText(cause: unknown): string {
@@ -181,6 +190,7 @@ function requestsTo(send: Send) {
     setReviewerAgent: (input: SetReviewerAgent): Promise<SettingsView> => ask("settings", { kind: "setReviewerAgent", input }),
     setAppSwitch: (input: SetAppSwitch): Promise<SettingsView> => ask("settings", { kind: "setAppSwitch", input }),
     removeAnthropicKey: (): Promise<SettingsView> => ask("settings", { kind: "removeAnthropicKey" }),
+    leavingProject: (projectId: string): Promise<LeavingProject> => ask("leavingProject", { kind: "leavingProject", input: { projectId } }),
     addProject: (input: AddProject): Promise<SettingsView> => ask("settings", { kind: "addProject", input }),
     removeProject: (input: RemoveProject): Promise<SettingsView> => ask("settings", { kind: "removeProject", input }),
     setProjectAgent: (input: SetProjectAgent): Promise<SettingsView> => ask("settings", { kind: "setProjectAgent", input }),
@@ -257,6 +267,7 @@ export const {
   setReviewerAgent,
   setAppSwitch,
   removeAnthropicKey,
+  leavingProject,
   addProject,
   removeProject,
   setProjectAgent,
@@ -353,6 +364,34 @@ export function otherConversations(): Promise<OtherConversation[]> {
 
 export function onOtherComputersChanged(handler: () => void): Promise<() => void> {
   return listen("other-computers-changed", () => handler());
+}
+
+export function sendToComputer(input: MessageTo): Promise<MessageSent> {
+  return invoke<MessageSent>("send_to_computer", { input });
+}
+
+export function waitingMessages(): Promise<WaitingMessage[]> {
+  return invoke<WaitingMessage[]>("waiting_messages");
+}
+
+export function cancelMessage(computerId: string, messageId: string): Promise<WaitingMessage[]> {
+  return invoke<WaitingMessage[]>("cancel_message", { computerId, messageId });
+}
+
+export function onWaitingMessagesChanged(handler: () => void): Promise<() => void> {
+  return listen("waiting-messages-changed", () => handler());
+}
+
+export function addProjectOn(input: AddProjectOn): Promise<Project> {
+  return invoke<Project>("add_project_on", { input });
+}
+
+export function changeComputer(input: ChangeComputer): Promise<ChangedComputer> {
+  return invoke<ChangedComputer>("change_computer", { input });
+}
+
+export function computerSignIns(computerId: string): Promise<ComputerSignIns> {
+  return invoke<ComputerSignIns>("computer_sign_ins", { computerId });
 }
 
 export function onComputersChanged(handler: () => void): Promise<() => void> {

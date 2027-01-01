@@ -6,6 +6,7 @@ export interface Receipt {
   text: string;
   error: boolean;
   atMs: number;
+  untilSent?: boolean;
 }
 
 export type AboveInput =

@@ -1,6 +1,6 @@
 import { createContext } from "react";
 
-import type { Conversation, OtherComputer, OtherConversation, Snapshot, TaskEvent, TaskRecord } from "@contract";
+import type { Conversation, OtherComputer, OtherConversation, Project, Snapshot, TaskEvent, TaskRecord } from "@contract";
 
 import { clockTime, shortDate } from "./thread";
 
@@ -89,6 +89,33 @@ export function withOthers(here: Snapshot, list: OtherComputer[], answered: Read
       of: (id) => places.get(id) ?? null,
       ofEvent: (event) => events.get(event) ?? null,
     },
+  };
+}
+
+export interface PlacedProject {
+  project: Project;
+  computerId: string | null;
+  notice: string;
+  movedId: string | null;
+}
+
+export function withPlaced(listed: Everything, placed: PlacedProject[]): Everything {
+  const { snap, others } = listed;
+  const places = new Map<string, OtherComputer | null>();
+  const projects = placed.flatMap(({ project, computerId }) => {
+    const computer = others.list.find(({ id }) => id === computerId) ?? null;
+    if (snap.projects.some(({ id }) => id === project.id) || computerId !== (computer?.id ?? null)) {
+      return [];
+    }
+    places.set(project.id, computer);
+    return [project];
+  });
+  if (projects.length === 0) {
+    return listed;
+  }
+  return {
+    snap: { ...snap, projects: [...snap.projects, ...projects] },
+    others: { ...others, of: (id) => places.get(id) ?? others.of(id) },
   };
 }
 

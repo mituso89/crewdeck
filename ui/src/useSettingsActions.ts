@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, SecondTarget, SettingsView, SharedCard, WorkerLocation } from "@contract";
+import type { AgentKind, AppSwitch, CareLevel, FinishMode, NotificationsChanged, Project, ProjectCheck, ProjectSource, SecondTarget, SettingsView, SharedCard, WorkerLocation } from "@contract";
 
 import { useCore } from "./core";
-import { chooseProjectFolder, errorText } from "./ipc";
+import { addProjectOn, errorText } from "./ipc";
 import { clearProjectRemove, confirmProjectRemove, failProjectRemove, type ProjectSettingError, type SharedCardError } from "./settingsState";
 
-export function useSettingsActions(onProjectAdded?: () => void) {
+export function useSettingsActions(here: string | null) {
   const core = useCore();
   const [loadedView, setView] = useState<SettingsView | null>(null);
   const [notificationChange, setNotificationChange] = useState<NotificationsChanged | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
-  const [newProjectPath, setNewProjectPath] = useState("");
-  const [addProjectError, setAddProjectError] = useState<string | null>(null);
   const [removeState, setRemoveState] = useState(clearProjectRemove());
   const [projectSettingError, setProjectSettingError] = useState<ProjectSettingError | null>(null);
   const [removingLink, setRemovingLink] = useState<string | null>(null);
@@ -129,36 +127,24 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     [applyView, reportActionError, core],
   );
 
-  const addProjectPath = useCallback(
-    (path: string) => {
-      const trimmed = path.trim();
-      if (!trimmed) {
-        return;
-      }
-      core.addProject({ path: trimmed })
-        .then((next) => {
-          applyView(next);
-          setNewProjectPath("");
-          setAddProjectError(null);
-          onProjectAdded?.();
-        })
-        .catch((cause: unknown) => {
-          setAddProjectError(errorText(cause));
+  const placeProject = useCallback(
+    async (computerId: string | null, source: ProjectSource): Promise<Project | null> => {
+      let placed: Project | null = null;
+      if (computerId === here && source.kind === "folder") {
+        try {
+          applyView(await core.addProject({ path: source.path }));
+        } catch (cause: unknown) {
           void reload();
-        });
-    },
-    [applyView, onProjectAdded, reload, core],
-  );
-
-  const pickProjectFolder = useCallback(() => {
-    chooseProjectFolder()
-      .then((path) => {
-        if (path) {
-          addProjectPath(path);
+          throw cause;
         }
-      })
-      .catch((cause: unknown) => setAddProjectError(errorText(cause)));
-  }, [addProjectPath]);
+      } else {
+        placed = await addProjectOn({ computerId, source });
+        void reload();
+      }
+      return placed;
+    },
+    [applyView, reload, core, here],
+  );
 
   const confirmRemoveProject = useCallback(
     (project: Project) => {
@@ -350,8 +336,6 @@ export function useSettingsActions(onProjectAdded?: () => void) {
   return {
     view,
     actionError: actionError ?? readError,
-    newProjectPath,
-    addProjectError,
     removeState,
     projectSettingError,
     keyError,
@@ -370,8 +354,7 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     removingLink,
     linkError,
     removeLink,
-    addProjectPath,
-    pickProjectFolder,
+    placeProject,
     confirmRemoveProject,
     changeCare,
     changeReviewerModel,
@@ -386,6 +369,5 @@ export function useSettingsActions(onProjectAdded?: () => void) {
     cancelRemoveProject,
     removeKey,
     copySignInCommand,
-    setNewProjectPath,
   };
 }

@@ -77,6 +77,8 @@ It changes none of your files or branches there, except that it creates the targ
 The old crewmates do not come along, because their sessions live on the old computer.
 The assistant is told so, and starts new ones on the commits that are here.
 
+Messages that still [wait for that computer](runs-on.md#when-that-computer-is-out-of-reach) go to the work that you took over, in the order you wrote them.
+
 Sign in to the agents and add the keys on this computer that the work needs; see [Signing in the assistant's agent](guide.md#signing-in-the-assistants-agent) and [Service keys](guide.md#service-keys).
 
 ### Before you take over while only the network is down

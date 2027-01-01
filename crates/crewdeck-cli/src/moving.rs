@@ -12,7 +12,7 @@ use crate::{
 };
 
 const WORK_CHANGED: &str = "The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped.\nTo keep the task here instead, ask the assistant to go on with it.";
-pub(crate) const MOVE_ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
+const MOVE_ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
 
 fn parse_id(id: &str) -> Result<TaskId, String> {
     id.parse()

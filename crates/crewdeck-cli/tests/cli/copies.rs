@@ -6,13 +6,15 @@ use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_git::{DiscardUncommitted, Git};
 use crewdeck_store::{LocalMergeDetails, NewMovedTask};
 use crewdeck_types::{
-    CardId, ComputerCopy, ComputerId, ComputerView, CoreAnswer, CoreCommand, MovedHere, SavedStart,
-    SubmitText, TakenOver, TakenOverProject, Task, TaskId, TaskState,
+    CardId, ComputerCopy, ComputerId, ComputerView, CoreAnswer, CoreCommand, MessageSent,
+    MessageTo, MovedHere, SavedStart, SubmitText, TakenOver, TakenOverProject, Task, TaskId,
+    TaskState,
 };
 
 use super::*;
 use crate::support::{
-    fake_agent_path, git_output, init_repo, read_log_lines, received_prompts, run_git, write_script,
+    core_command, fake_agent_path, git_output, init_repo, read_log_lines, received_prompts,
+    run_git, start_command, start_core, write_script,
 };
 
 const SECRET: &str = "a-value-that-stays-there";
@@ -201,7 +203,10 @@ impl TwoComputers {
     }
 
     fn start_there_again(&mut self) {
-        let core = crate::support::launch_core(&self.side.path("core"), &self.side.data_dir());
+        let core = start_command(
+            &self.side.path("core"),
+            core_command(&self.side.path("core"), &self.side.data_dir()),
+        );
         wait_for_ready(&core);
         self.core = Some(core);
     }
@@ -906,6 +911,38 @@ async fn a_crewmate_on_taken_over_work_cannot_read_the_control_file_of_this_comp
         "an answer without a card to each request of the crewmate",
     );
     assert_eq!(answers(), ["reject_once", "reject_once", "allow_once"]);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_for_the_old_computer_goes_once_to_the_work_taken_over_from_it() {
+    const WRITTEN: &str = "written after the power cut";
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    let message = SubmitText {
+        project_id: two.here.others()[0].snapshot.projects[0].id,
+        text: WRITTEN.to_owned(),
+        attachments: Vec::new(),
+    };
+    let computer_id = two.id;
+    let sent = two.here.send_message(MessageTo {
+        computer_id,
+        message,
+    });
+    assert_eq!(sent.await.unwrap(), MessageSent::Waits);
+
+    two.take_over_and_clone().await;
+
+    let mut changes = two.here.subscribe_messages();
+    let arrived = async {
+        while !two.here.waiting_messages().await.unwrap().is_empty() {
+            changes.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(WAIT, arrived).await.unwrap();
+    let said = two.said().await;
+    assert_eq!(said.iter().filter(|text| *text == WRITTEN).count(), 1);
     two.here.stop().await;
 }
 

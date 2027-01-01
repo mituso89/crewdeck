@@ -20,15 +20,27 @@ export function ProjectName({ label }: { label: ProjectLabel }) {
   );
 }
 
+const WAITS = "waiting for it to appear";
+
+function ChosenName({ label, waits }: { label: ProjectLabel; waits: boolean }) {
+  return (
+    <span className="message-project-label" aria-hidden="true">
+      <ProjectName label={label} />
+      {waits && <span className="project-waits">{WAITS}</span>}
+    </span>
+  );
+}
+
 interface PickerProps {
   projects: Project[];
   project: Project;
   label: ProjectLabel;
+  waits: boolean;
   field: RefObject<HTMLTextAreaElement | null>;
   onChoose: (projectId: string) => void;
 }
 
-function ProjectPicker({ projects, project, label, field, onChoose }: PickerProps) {
+function ProjectPicker({ projects, project, label, waits, field, onChoose }: PickerProps) {
   const computerOf = useContext(OthersContext).of;
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -105,9 +117,7 @@ function ProjectPicker({ projects, project, label, field, onChoose }: PickerProp
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
       >
-        <span className="message-project-label" aria-hidden="true">
-          <ProjectName label={label} />
-        </span>
+        <ChosenName label={label} waits={waits} />
         <ChevronDown />
       </button>
       {open && (
@@ -147,11 +157,11 @@ interface MessageProjectProps extends PickerProps {
 }
 
 export function MessageProject({ announcement, ...picker }: MessageProjectProps) {
-  const { projects, label } = picker;
+  const { projects, label, waits } = picker;
   return (
     <>
       <span className="visually-hidden" id={MESSAGE_PROJECT_ID}>
-        Goes to project {label.full}
+        Goes to project {waits ? `${label.full}, ${WAITS}` : label.full}
       </span>
       <span className="visually-hidden" role="status">
         <span key={announcement.count}>{announcement.text}</span>
@@ -160,9 +170,7 @@ export function MessageProject({ announcement, ...picker }: MessageProjectProps)
         <ProjectPicker {...picker} />
       ) : (
         <span className="message-project" title={label.full}>
-          <span className="message-project-label" aria-hidden="true">
-            <ProjectName label={label} />
-          </span>
+          <ChosenName label={label} waits={waits} />
         </span>
       )}
     </>

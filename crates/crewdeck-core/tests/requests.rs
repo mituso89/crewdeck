@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crewdeck_core::Host;
 use crewdeck_store::RequestStart;
 use crewdeck_types::{
-    AddProject, AppSwitch, CoreAnswer, CoreCommand, CoreReply, DeviceId, NotificationProblem,
-    ScheduleId, SetAppSwitch, SubmitText, TaskId,
+    AddDirection, AddProject, AppSwitch, CoreAnswer, CoreCommand, CoreReply, DeviceId,
+    NotificationProblem, ScheduleId, SetAppSwitch, SubmitText, TaskId,
 };
 
 #[path = "support/core.rs"]
@@ -23,7 +23,7 @@ mod legacy_key;
 mod numbered_requests;
 
 use core::open_core;
-use numbered_requests::{direction, numbered};
+use numbered_requests::numbered;
 
 #[derive(Default)]
 struct CountingHost(AtomicUsize);
@@ -36,6 +36,13 @@ impl Host for CountingHost {
     fn follow_assistant_setting(&self, _retry_if_down: bool) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+fn direction(text: &str) -> CoreCommand {
+    CoreCommand::AddDirection(AddDirection {
+        project_id: None,
+        text: text.to_owned(),
+    })
 }
 
 fn directions(answer: CoreAnswer) -> Vec<String> {

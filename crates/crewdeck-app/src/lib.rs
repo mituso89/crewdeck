@@ -1,6 +1,7 @@
 mod attachments;
 mod computers;
 mod notices;
+mod runs_on;
 mod updates;
 mod window;
 
@@ -524,6 +525,11 @@ fn install_ready_state(
         "other-computers-changed",
         computers.subscribe_views(),
     ));
+    tauri::async_runtime::spawn(computers::forward_changes(
+        app.clone(),
+        "waiting-messages-changed",
+        computers.subscribe_messages(),
+    ));
     let other_cards = OtherCardWatch::new(
         Arc::clone(&computers),
         Arc::clone(&store),
@@ -866,6 +872,12 @@ pub fn run() -> Result<(), StartupError> {
             computers::take_over_computer_command,
             computers::set_taken_over_folder_command,
             computers::clone_taken_over_project_command,
+            runs_on::send_to_computer_command,
+            runs_on::waiting_messages_command,
+            runs_on::cancel_message_command,
+            runs_on::add_project_on_command,
+            runs_on::change_computer_command,
+            runs_on::computer_sign_ins_command,
             keyboard_command,
             set_key_bindings_command,
             mark_key_learned_command,

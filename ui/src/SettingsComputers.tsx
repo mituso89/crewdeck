@@ -18,6 +18,7 @@ import {
 import type { PlainCopy } from "./copies";
 import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
 import { CopiesOfThisComputer, LiveCopy, TakenOverRow } from "./SettingsCopies";
+import { SignInsThere } from "./SettingsRunsOn";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
@@ -125,6 +126,7 @@ function OtherComputerRow({ computer, copy, actions }: OtherComputerRowProps) {
         <div className="computer-agents">{agentsText(connection.about)}</div>
       )}
       {!removing && missing && <div className="agent-warning">{missing}</div>}
+      {!removing && connection.kind === "connected" && <SignInsThere computerId={computer.id} name={name} />}
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
       )}

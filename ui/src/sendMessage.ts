@@ -1,12 +1,11 @@
-import type { InboxMessage, OtherComputer, SubmitText } from "@contract";
+import type { MessageSent, OtherComputer, SubmitText } from "@contract";
 
-import { coreOf } from "./core";
+import { sendToComputer, submitText } from "./ipc";
 
-export function sendMessage(computer: OtherComputer | null, input: SubmitText): Promise<InboxMessage> {
-  if (computer !== null && !computer.reachable) {
-    return Promise.reject(
-      new Error(`${computer.name} is out of reach, so your message was not sent. Send it again when it is connected.`),
-    );
+export async function sendMessage(computer: OtherComputer | null, message: SubmitText): Promise<MessageSent> {
+  if (computer !== null) {
+    return sendToComputer({ computerId: computer.id, message });
   }
-  return coreOf(computer).submitText(input);
+  await submitText(message);
+  return "arrived";
 }

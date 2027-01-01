@@ -57,7 +57,7 @@ crewdeck connects, asks the other crewdeck about itself, and then keeps the comp
 If something is wrong, it says what, and nothing is kept.
 
 `Check again` asks once more right away.
-`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer) and its [live copy](live-copy.md).
+`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer), the messages that still wait for it and its [live copy](live-copy.md).
 The tasks, projects and settings on that computer stay as they are.
 When this computer kept a live copy of it and cannot reach it at that moment, crewdeck there does not hear that the copy is gone; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
 
@@ -200,6 +200,7 @@ So read every card before you allow it.
 - A computer that runs Windows without WSL cannot be added.
 - `crewdeck-cli` cannot add a computer; use the desktop app.
 - For Claude and Codex, crewdeck shows whether the programs they need are installed, but not whether you are signed in, because that check starts an agent.
+  `Show sign-ins` does that check; see [Sign-ins on another computer](runs-on.md#sign-ins-on-another-computer).
 - crewdeck cannot always see who started a program, for example when that program ran through a service, a container or another user account, or when its parent has already ended.
   It then answers the request, because it cannot tell it apart from yours.
   A crewmate still has to ask you before it runs a command outside its usual ones; see [Permission cards](guide.md#permission-cards).

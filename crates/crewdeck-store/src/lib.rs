@@ -17,6 +17,7 @@ mod second_targets;
 mod service_keys;
 mod shares;
 mod tickets;
+mod waiting_messages;
 mod writer;
 
 use std::path::{Path, PathBuf};

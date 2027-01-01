@@ -137,7 +137,8 @@ export function updateStatus({ version, block, step }: UpdateView): string {
 
 export const addProjectCopy: RowCopy = {
   title: "Add a project",
-  sentence: "A folder on this computer that is a git repository.",
+  sentence:
+    "A git repository: a folder that is there already, or an address to clone. Its tasks run on the computer you choose and never move by themselves.",
 };
 
 export const assistantAgentCopy: RowCopy = {
@@ -349,7 +350,7 @@ export function settingRowSpecs({
       id: "add-project",
       section: "projects",
       ...addProjectCopy,
-      keywords: ["folder", "git", "path", "choose"],
+      keywords: ["folder", "git", "path", "choose", "clone", "address", "runs on", "computer"],
     },
   ];
   for (const project of projects) {

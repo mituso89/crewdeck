@@ -66,10 +66,6 @@ impl LinkProblem {
         )
     }
 
-    pub fn may_have_arrived(&self) -> bool {
-        self.kind == ProblemKind::Lost
-    }
-
     pub fn shown(&self, address: &str) -> ComputerProblem {
         let command = matches!(
             self.kind,

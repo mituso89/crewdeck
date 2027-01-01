@@ -5,7 +5,7 @@
 )]
 
 #[path = "support/requests.rs"]
-mod requests;
+mod numbered_requests;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,10 +18,17 @@ use crewdeck_core::{
 };
 use crewdeck_store::Store;
 use crewdeck_types::{
-    ComputerId, CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody, InboxRecipient,
-    NotificationProblem, TakenOver, TaskState,
+    AddDirection, ComputerId, CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody,
+    InboxRecipient, NotificationProblem, TakenOver, TaskState,
 };
-use requests::{direction, numbered};
+use numbered_requests::numbered;
+
+fn direction(text: &str) -> CoreCommand {
+    CoreCommand::AddDirection(AddDirection {
+        project_id: None,
+        text: text.to_owned(),
+    })
+}
 
 struct QuietHost;
 

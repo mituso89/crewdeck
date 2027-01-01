@@ -13,7 +13,7 @@ export const letComputersInNote =
 
 export function removeComputerText({ connection, copy }: ComputerView): string {
   const text =
-    "This closes the connection, takes the computer out of this list and deletes what it last showed here and its live copy. The tasks, projects and settings there stay as they are.";
+    "This closes the connection, takes the computer out of this list and deletes what it last showed here, the messages that still wait for it and its live copy. The tasks, projects and settings there stay as they are.";
   return copy.kind === "off" || connection.kind === "connected"
     ? text
     : `${text} It cannot be told now that this copy is gone. So after its next start nothing leaves it until you press Forget this copy there, under Settings > Computers, or run crewdeck-cli copies forget there.`;

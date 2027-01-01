@@ -21,6 +21,7 @@ mod project;
 mod remembered;
 mod request;
 mod review;
+mod runs_on;
 mod schedule;
 mod second_target;
 mod secret_names;
@@ -98,6 +99,11 @@ pub use review::{
     builder_model_identity, builder_models, builder_session, built_with_model, can_run_limited,
     is_claude_family_name, latest_review, latest_review_at, latest_review_request,
     names_claude_model, reports_model_each_turn, reviewer_agent, same_model, verified_review_at,
+};
+pub use runs_on::{
+    AddProjectOn, ChangeComputer, ChangedComputer, ComputerSignIns, ComputerSystem, CopiedCheck,
+    CopiedSecondTarget, CopiedTickets, LeavingProject, MessageSent, MessageTo, PlaceProject,
+    ProjectCopy, ProjectSource, SignInThere, SignIns, WaitingMessage,
 };
 pub use schedule::{
     CreateSchedule, Schedule, ScheduleError, ScheduleRule, SetSchedulePaused, Weekday, parse_days,

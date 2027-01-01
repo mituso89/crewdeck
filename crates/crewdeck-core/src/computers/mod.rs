@@ -2,6 +2,7 @@ mod about;
 mod copying;
 mod keeper;
 mod link;
+mod messages;
 mod names;
 mod network;
 mod noticed;
@@ -21,8 +22,9 @@ use crewdeck_git::clone_repository;
 use crewdeck_store::Store;
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, Computer, ComputerConnection, ComputerId,
-    ComputerProblem, ComputerView, CoreAnswer, CoreCommand, DeviceId, OtherComputer,
-    OtherConversation, ProjectId, UpdateComputer, UpdatedComputer,
+    ComputerProblem, ComputerView, CoreAnswer, CoreCommand, DeviceId, MessageSent, MessageTo,
+    OtherComputer, OtherConversation, ProjectId, RequestId, UpdateComputer, UpdatedComputer,
+    WaitingMessage,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -31,6 +33,7 @@ pub(crate) use about::answer_link;
 use copying::{KeptCopy, TakeOvers, tell_the_old_one};
 use keeper::{FirstLook, Keeper, ask_about};
 pub(crate) use link::Link;
+use messages::Messages;
 use names::ssh_names;
 use network::public_host;
 pub use noticed::NewCards;
@@ -49,6 +52,7 @@ use crate::Core;
 use crate::copies::{CopyFolder, Taken, TakenFolder, TakenParts, prepare_take_over};
 
 const SWITCH_OFF_WAIT: Duration = Duration::from_secs(5);
+const MESSAGE_ANSWER_WAIT: Duration = Duration::from_secs(60);
 
 pub struct Computers {
     parts: TakenParts,
@@ -56,6 +60,7 @@ pub struct Computers {
     device_id: DeviceId,
     store: Arc<Store>,
     saved: SavedComputers,
+    messages: Arc<Messages>,
     changing: tokio::sync::Mutex<()>,
     kept: Mutex<Vec<Kept>>,
     take_overs: TakeOvers,
@@ -65,12 +70,14 @@ pub struct Computers {
 struct Kept {
     place: Arc<Place>,
     keeping: JoinHandle<()>,
+    delivering: JoinHandle<()>,
     telling: Option<JoinHandle<()>>,
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
         self.keeping.abort();
+        self.delivering.abort();
         if let Some(telling) = &self.telling {
             telling.abort();
         }
@@ -80,7 +87,9 @@ impl Drop for Kept {
 impl Kept {
     async fn end(&mut self) {
         self.keeping.abort();
+        self.delivering.abort();
         let _ = (&mut self.keeping).await;
+        let _ = (&mut self.delivering).await;
         if let Some(telling) = &mut self.telling {
             telling.abort();
             let _ = telling.await;
@@ -112,6 +121,11 @@ impl Computers {
             device_id: core.device_id,
             parts: TakenParts::of(core),
             saved: SavedComputers::new(Arc::clone(&store)),
+            messages: Arc::new(Messages::new(
+                Arc::clone(&store),
+                core.device_id,
+                MESSAGE_ANSWER_WAIT,
+            )),
             store,
             changing: tokio::sync::Mutex::default(),
             kept: Mutex::default(),
@@ -198,6 +212,41 @@ impl Computers {
     ) -> Result<CoreAnswer, CommandError> {
         let place = self.place(id)?;
         place.request(self.device_id, command).await
+    }
+
+    pub fn subscribe_messages(&self) -> watch::Receiver<u64> {
+        self.messages.subscribe()
+    }
+
+    pub async fn send_message(&self, input: MessageTo) -> Result<MessageSent, CommandError> {
+        let place = self.place(input.computer_id)?;
+        self.messages.send(&place, input.message).await
+    }
+
+    pub async fn waiting_messages(&self) -> Result<Vec<WaitingMessage>, CommandError> {
+        self.messages.list().await
+    }
+
+    pub async fn cancel_message(
+        &self,
+        computer_id: ComputerId,
+        id: RequestId,
+    ) -> Result<Vec<WaitingMessage>, CommandError> {
+        let place = self.place(computer_id)?;
+        self.messages.cancel(&place, id).await?;
+        self.messages.list().await
+    }
+
+    pub(crate) async fn messages_for(
+        &self,
+        computer_id: ComputerId,
+        project_id: ProjectId,
+    ) -> Result<usize, CommandError> {
+        self.messages.count_for(computer_id, project_id).await
+    }
+
+    pub(crate) fn address(&self, id: ComputerId) -> Result<String, CommandError> {
+        Ok(self.place(id)?.computer.address.clone())
     }
 
     pub async fn suggestions(&self) -> Result<Vec<String>, CommandError> {
@@ -311,6 +360,7 @@ impl Computers {
         if let Some(mut kept) = self.take_out(id) {
             kept.end().await;
         }
+        self.messages.forget(id);
         if let Some(taken) = &place.taken {
             taken.stop().await;
             taken.remove_folder().map_err(refused)?;
@@ -466,6 +516,7 @@ impl Computers {
                 );
                 Kept {
                     keeping: tokio::spawn(self.keeper(&place).keep_taken(taken)),
+                    delivering: self.deliver_to(&place),
                     telling: Some(tokio::spawn(telling)),
                     place,
                 }
@@ -491,10 +542,12 @@ impl Computers {
                     taken: None,
                     not_opened: Some(why),
                 };
+                let place = self.new_place(computer, problem, seen, kept);
                 Kept {
-                    place: self.new_place(computer, problem, seen, kept),
                     keeping: tokio::spawn(std::future::pending()),
+                    delivering: self.deliver_to(&place),
                     telling: None,
+                    place,
                 }
             }
         }
@@ -527,9 +580,16 @@ impl Computers {
         let place = self.new_place(computer, connection, seen, kept);
         Kept {
             keeping: tokio::spawn(self.keeper(&place).keep_connected(first)),
-            place,
+            delivering: self.deliver_to(&place),
             telling: None,
+            place,
         }
+    }
+
+    fn deliver_to(&self, place: &Arc<Place>) -> JoinHandle<()> {
+        let messages = Arc::clone(&self.messages);
+        let views = self.signals.views.subscribe();
+        tokio::spawn(messages.deliver_when_in_reach(Arc::clone(place), views))
     }
 
     fn kept_copy(&self, id: ComputerId, copied: Option<Option<i64>>) -> KeptCopy {
