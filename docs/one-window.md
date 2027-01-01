@@ -76,6 +76,7 @@ It is saved at most every 30 seconds while something changes, and when crewdeck 
 It never has service keys, sign-ins, access tokens, settings, attached files, task records or the changes of a merge card.
 
 `Remove` in Settings > Computers deletes this copy together with the computer.
+As with everything that crewdeck deletes from its database, traces can stay in the database files until their space is used again.
 Nothing changes on the other computer.
 
 ## Limits
