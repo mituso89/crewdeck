@@ -42,6 +42,8 @@ pub enum Error {
     UnreadableAzureOrigin { address: String },
     #[error("{0}")]
     BadAddress(String),
+    #[error(transparent)]
+    StaysHere(#[from] crewdeck_store::StaysHere),
     #[error("{}", token_refusal(.0))]
     Key(#[from] KeyRefusal),
     #[error(

@@ -49,6 +49,7 @@ impl Forge {
         let dir = git.repo();
         let task_branch = Git::branch_name(task_id);
         let on_own_branch = commit.made != SecondCommitMade::TaskBranch;
+        self.store.before_leaving().await?;
         let branch = if on_own_branch {
             git.push_second_branch(task_id, &commit.head)
                 .await
@@ -170,6 +171,7 @@ impl Forge {
         let (host, dir) = (self.host_of(&first.url), git.repo());
         let mut status = host.read(dir, &first.url).await?;
         if status.state == PullRequestState::Open && status.readiness.draft {
+            self.store.before_leaving().await?;
             host.mark_ready(dir, &first.url).await?;
             for attempt in 0..READ_ATTEMPTS {
                 if attempt > 0 {
