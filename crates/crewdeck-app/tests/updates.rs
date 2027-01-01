@@ -2,7 +2,8 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use crewdeck_app::{
@@ -110,6 +111,10 @@ impl Releases {
 
     fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
+    }
+
+    fn hold_answers(&self) -> MutexGuard<'_, Vec<String>> {
+        self.asked.lock().unwrap()
     }
 }
 
@@ -293,9 +298,12 @@ async fn no_connection_says_so() {
     );
 }
 
-async fn step_after_start(app: &App<MockRuntime>) -> UpdateStep {
-    assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
-    assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+async fn step_after_start(app: &App<MockRuntime>, releases: &Releases) -> UpdateStep {
+    {
+        let _held = releases.hold_answers();
+        assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+        assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+    }
     last_step(app).await
 }
 
@@ -317,7 +325,7 @@ async fn last_step(app: &App<MockRuntime>) -> UpdateStep {
 async fn one_press_from_another_computer_looks_and_downloads_by_itself() {
     let releases = Releases::release("9.9.9", SIGNED_BY_ANOTHER_KEY, Package::Whole);
     let app = app_for(&releases);
-    let step = step_after_start(&app).await;
+    let step = step_after_start(&app, &releases).await;
     assert!(
         failure(step).contains("does not carry a valid crewdeck signature"),
         "the download was not checked"
@@ -326,7 +334,10 @@ async fn one_press_from_another_computer_looks_and_downloads_by_itself() {
 
     let releases = Releases::release("1.0.0", SIGNED_AS_OLDER, Package::Whole);
     let app = app_for(&releases);
-    assert_eq!(step_after_start(&app).await, UpdateStep::UpToDate);
+    assert_eq!(
+        step_after_start(&app, &releases).await,
+        UpdateStep::UpToDate
+    );
     assert_eq!(releases.asked(), [MANIFEST]);
 }
 
@@ -336,12 +347,12 @@ async fn a_press_from_another_computer_during_a_check_goes_on_to_install_once() 
     let app = app_for(&releases);
     {
         let mut check = std::pin::pin!(check_for_update(app.handle()));
-        tokio::select! {
-            biased;
-            view = &mut check => panic!("the check ended at once: {view:?}"),
-            () = std::future::ready(()) => {}
+        {
+            let _held = releases.hold_answers();
+            let begun = check.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(begun.is_pending(), "the check ended at once: {begun:?}");
+            assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
         }
-        assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
         check.await;
     }
     assert!(failure(last_step(&app).await).contains("does not carry a valid crewdeck signature"));

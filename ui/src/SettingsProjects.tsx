@@ -2,12 +2,12 @@ import type { AgentKind, AgentModel, AgentStatusView, CareLevel, FinishMode, Pro
 
 import { ProjectChecks, type ProjectChecksProps } from "./SettingsChecks";
 import { ModelPicker, SettingsRow, SettingsSelect, SwitchControl } from "./SettingsControls";
+import { AddProjectRow, type AddProjectProps, ProjectRunsOn, type RunsOnProps } from "./SettingsRunsOn";
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import { ProjectSecondTarget, type SecondTargetProps } from "./SettingsSecondTarget";
 import { SharedCardsList, type SharedCardsProps } from "./SettingsSharedCards";
 import { ProjectTickets, type TicketsProps } from "./SettingsTickets";
 import {
-  addProjectCopy,
   agentCopy,
   builderModelChoices,
   careChoices,
@@ -174,6 +174,7 @@ export function ProjectRow({
   secondTarget,
   tickets,
   onWorkerLocationChange,
+  runsOn,
 }: {
   project: Project;
   removeState: ProjectRemoveState;
@@ -188,6 +189,7 @@ export function ProjectRow({
   secondTarget?: SecondTargetProps;
   tickets?: TicketsProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
+  runsOn?: RunsOnProps;
 }) {
   if (removeState.confirmingId === project.id) {
     return (
@@ -250,6 +252,7 @@ export function ProjectRow({
         </>
       }
     >
+      {runsOn && <ProjectRunsOn project={project} {...runsOn} />}
       {project.workerLocation === "cloud" && <div className="settings-row-sentence">{cloudWorkerNote}</div>}
       <div className="project-agent-status">{agentSentence}</div>
       <ProjectReview project={project} builderStatus={agentStatus} {...reviewProps} />
@@ -265,59 +268,6 @@ export function ProjectRow({
   );
 }
 
-export function AddProjectRow({
-  path,
-  error,
-  onPathChange,
-  onAdd,
-  onChoose,
-  computerName,
-}: {
-  path: string;
-  error: string | null;
-  onPathChange: (path: string) => void;
-  onAdd: (path: string) => void;
-  onChoose: () => void;
-  computerName: string | null;
-}) {
-  return (
-    <SettingsRow
-      key="add-project"
-      title={addProjectCopy.title}
-      sentence={
-        computerName === null
-          ? addProjectCopy.sentence
-          : `The full path of a folder on ${computerName} that is a git repository.`
-      }
-      error={error}
-      control={
-        <>
-          <input
-            className="settings-input mono project-path"
-            value={path}
-            placeholder="/path/to/repo"
-            aria-label="Project path"
-            onChange={(event) => onPathChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                onAdd(path);
-              }
-            }}
-          />
-          {computerName === null && (
-            <button type="button" className="btn secondary" onClick={onChoose}>
-              Choose folder
-            </button>
-          )}
-          <button type="button" className="btn primary" onClick={() => onAdd(path)}>
-            Add
-          </button>
-        </>
-      }
-    />
-  );
-}
-
 export interface ProjectsSectionProps {
   projects: Project[];
   removeState: ProjectRemoveState;
@@ -327,18 +277,14 @@ export interface ProjectsSectionProps {
   secondTarget?: SecondTargetProps;
   tickets?: TicketsProps;
   shared: SharedCardsProps;
-  newProjectPath: string;
-  addProjectError: string | null;
   statuses: AgentStatusView[] | null;
   onProjectAgentChange: (project: Project, agent: AgentKind) => void;
   onConfirmRemove: (project: Project) => void;
   onCancelRemove: () => void;
   onRemoveProject: (project: Project) => void;
-  onProjectPathChange: (path: string) => void;
-  onAddProject: (path: string) => void;
-  onChooseFolder: () => void;
+  adding: AddProjectProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
-  computerName: string | null;
+  runsOn: RunsOnProps;
 }
 
 export function ProjectsSection({
@@ -350,18 +296,14 @@ export function ProjectsSection({
   secondTarget,
   tickets,
   shared,
-  newProjectPath,
-  addProjectError,
   statuses,
   onProjectAgentChange,
   onConfirmRemove,
   onCancelRemove,
   onRemoveProject,
-  onProjectPathChange,
-  onAddProject,
-  onChooseFolder,
+  adding,
   onWorkerLocationChange,
-  computerName,
+  runsOn,
 }: ProjectsSectionProps) {
   const rowProps = {
     removeState,
@@ -375,10 +317,11 @@ export function ProjectsSection({
     secondTarget,
     tickets,
     onWorkerLocationChange,
+    runsOn,
   };
   return (
     <>
-      <p className="settings-intro">Projects are local git folders. Removing one never deletes files.</p>
+      <p className="settings-intro">Projects are git folders. Removing one never deletes files.</p>
       {projects.length ? projects.map((project) => (
         <ProjectRow
           key={project.id}
@@ -389,14 +332,7 @@ export function ProjectsSection({
       )) : (
         <div className="settings-row quiet-row">No projects yet</div>
       )}
-      <AddProjectRow
-        path={newProjectPath}
-        error={addProjectError}
-        onPathChange={onProjectPathChange}
-        onAdd={onAddProject}
-        onChoose={onChooseFolder}
-        computerName={computerName}
-      />
+      <AddProjectRow {...adding} />
       <SharedCardsList {...shared} />
     </>
   );

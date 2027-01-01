@@ -34,6 +34,27 @@ pub(super) fn forget_project(tx: &Transaction<'_>, project_id: ProjectId) -> Res
     Ok(())
 }
 
+pub(super) fn save(tx: &Transaction<'_>, target: &SecondTarget) -> Result<()> {
+    tx.execute(
+        "INSERT INTO second_targets
+             (project_id, branch, first_draft, first_label, first_assignee)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (project_id) DO UPDATE SET
+             branch = excluded.branch,
+             first_draft = excluded.first_draft,
+             first_label = excluded.first_label,
+             first_assignee = excluded.first_assignee",
+        params![
+            target.project_id.to_string(),
+            target.branch,
+            target.first_draft,
+            target.first_label,
+            target.first_assignee
+        ],
+    )?;
+    Ok(())
+}
+
 pub(super) fn end_pull_request(
     tx: &Transaction<'_>,
     task_id: TaskId,
@@ -114,23 +135,7 @@ impl Writer {
                     id: saved.project_id.to_string(),
                 });
             }
-            tx.execute(
-                "INSERT INTO second_targets
-                     (project_id, branch, first_draft, first_label, first_assignee)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (project_id) DO UPDATE SET
-                     branch = excluded.branch,
-                     first_draft = excluded.first_draft,
-                     first_label = excluded.first_label,
-                     first_assignee = excluded.first_assignee",
-                params![
-                    saved.project_id.to_string(),
-                    saved.branch,
-                    saved.first_draft,
-                    saved.first_label,
-                    saved.first_assignee
-                ],
-            )?;
+            save(tx, &saved)?;
             Ok(saved)
         })
         .await

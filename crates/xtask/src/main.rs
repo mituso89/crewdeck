@@ -5,20 +5,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crewdeck_types::{
-    AddComputer, AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AddedComputer,
-    AddedHook, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AllowAndRemember,
-    AnswerCard, AttachmentContent, Card, CardSharing, ClipboardPicture, CodeHostView, CommandError,
-    ComputerView, Conversation, CoreReply, CoreRequest, CreateSchedule, Direction, DroppedFiles,
-    FileDrag, HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
-    MergeFiles, MergeReview, MoveResult, MoveTask, MoveView, MovedTasks, NotificationsChanged,
-    OpenMovedTask, OtherComputer, OtherConversation, PictureSupport, Project, ProjectCheck,
-    ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey, SaveCodeHost, Schedule,
-    ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
-    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
-    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation,
-    SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task,
-    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateComputer, UpdateDirection, UpdateView,
-    UpdatedComputer,
+    AddComputer, AddDirection, AddHook, AddProject, AddProjectCheck, AddProjectOn, AddServiceKey,
+    AddedComputer, AddedHook, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
+    AllowAndRemember, AnswerCard, AttachmentContent, Card, CardSharing, ChangeComputer,
+    ChangedComputer, ClipboardPicture, CodeHostView, CommandError, ComputerSignIns, ComputerView,
+    Conversation, CoreReply, CoreRequest, CreateSchedule, Direction, DroppedFiles, FileDrag,
+    HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
+    MergeFiles, MergeReview, MessageSent, MessageTo, MoveResult, MoveTask, MoveView, MovedTasks,
+    NotificationsChanged, OpenMovedTask, OtherComputer, OtherConversation, PictureSupport, Project,
+    ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey,
+    SaveCodeHost, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
+    SetFinishMode, SetHookEnabled, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel,
+    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards,
+    SetWorkerLocation, SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged,
+    SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateComputer,
+    UpdateDirection, UpdateView, UpdatedComputer, WaitingMessage,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -148,6 +149,13 @@ fn schema_document() -> Value {
     generator.subschema_for::<UpdatedComputer>();
     generator.subschema_for::<OtherComputer>();
     generator.subschema_for::<OtherConversation>();
+    generator.subschema_for::<MessageTo>();
+    generator.subschema_for::<MessageSent>();
+    generator.subschema_for::<WaitingMessage>();
+    generator.subschema_for::<AddProjectOn>();
+    generator.subschema_for::<ChangeComputer>();
+    generator.subschema_for::<ChangedComputer>();
+    generator.subschema_for::<ComputerSignIns>();
     generator.subschema_for::<AllowAndRemember>();
     generator.subschema_for::<ProjectCommand>();
     generator.subschema_for::<RememberedCommand>();

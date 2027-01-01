@@ -173,6 +173,27 @@ fn insert(
     Ok((direction(conn, id)?, true))
 }
 
+pub(crate) fn texts_of_project(conn: &Connection, project_id: ProjectId) -> Result<Vec<String>> {
+    let kept = in_scope(conn, Some(project_id))?;
+    Ok(kept.into_iter().map(|direction| direction.text).collect())
+}
+
+pub(crate) fn replace_of_project(
+    conn: &Connection,
+    project_id: ProjectId,
+    texts: &[String],
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM directions WHERE project_id = ?1",
+        [project_id.to_string()],
+    )?;
+    for text in texts {
+        insert(conn, Some(project_id), &checked_text(text)?, now)?;
+    }
+    Ok(())
+}
+
 impl Reader {
     pub fn directions(&self) -> Result<Vec<Direction>> {
         collect(

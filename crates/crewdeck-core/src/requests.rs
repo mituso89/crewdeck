@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use crate::agent_checks::{check_agent, check_agents, picture_support};
 use crate::legacy_key::{LegacyKey, LegacyKeyState};
 use crate::numbered::RunningRequests;
+use crate::runs_on::project_folder;
 use crate::{
     AgentChecks, AgentProfiles, CodeHosts, Hooks, SecretStore, ServiceKeys, TaskMover,
     add_project_check, answer_card, attachment_content, card_sharing, clean_check_folder,
@@ -107,6 +108,8 @@ impl Look {
             | CoreCommand::CardSharing { .. }
             | CoreCommand::CreatingLink
             | CoreCommand::Settings
+            | CoreCommand::LeavingProject { .. }
+            | CoreCommand::SignIns
             | CoreCommand::CheckAgents
             | CoreCommand::CheckAgent { .. }
             | CoreCommand::CodeHosts
@@ -133,6 +136,7 @@ impl Look {
             | CoreCommand::SetReviewerAgent(_)
             | CoreCommand::RemoveAnthropicKey
             | CoreCommand::AddProject(_)
+            | CoreCommand::PlaceProject(_)
             | CoreCommand::RemoveProject(_)
             | CoreCommand::SetProjectCare(_)
             | CoreCommand::SetProjectReviewerModel(_)
@@ -164,7 +168,7 @@ impl Look {
     }
 }
 
-fn refused(error: impl std::fmt::Display) -> CommandError {
+pub(crate) fn refused(error: impl std::fmt::Display) -> CommandError {
     CommandError {
         message: error.to_string(),
     }
@@ -402,6 +406,14 @@ impl Core {
                 self.add_project(input).await?;
                 return Ok(Outcome::Look(Look::Settings));
             }
+            CoreCommand::PlaceProject(input) => {
+                self.settle_assistant(false).await?;
+                CoreAnswer::Project(self.place_project(*input).await?)
+            }
+            CoreCommand::LeavingProject { project_id } => CoreAnswer::LeavingProject(
+                read(store, move |reader| reader.leaving_project(project_id)).await?,
+            ),
+            CoreCommand::SignIns => CoreAnswer::SignIns(on_heap(|| self.sign_ins()).await?),
             CoreCommand::RemoveProject(input) => {
                 self.hooks.remove_project(input.project_id).await?;
                 return Ok(Outcome::Look(Look::Settings));
@@ -509,15 +521,7 @@ impl Core {
     }
 
     async fn add_project(&self, input: AddProject) -> Result<(), CommandError> {
-        let root = crewdeck_git::repo_root(Path::new(&input.path))
-            .await
-            .map_err(refused)?;
-        let name = root
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| refused("the repository folder must have a name"))?;
-        let path = root.to_string_lossy().into_owned();
+        let (name, path) = project_folder(Path::new(&input.path)).await?;
         stored(self.store.writer().create_project(name, path).await)?;
         Ok(())
     }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crewdeck_core::{AgentProfiles, Core, CoreParts, Host, MemorySecretStore, SecretStore};
 use crewdeck_store::Store;
-use crewdeck_types::{AddDirection, CoreCommand, CoreRequest, DeviceId, RequestId};
+use crewdeck_types::{CoreCommand, CoreRequest, DeviceId, RequestId};
 
 pub(crate) fn open_core(data_dir: &Path, host: Arc<dyn Host>) -> Arc<Core> {
     open_core_with_secrets(data_dir, host, Arc::new(MemorySecretStore::default()))
@@ -34,11 +34,4 @@ pub(crate) fn numbered(device_id: DeviceId, command: CoreCommand) -> CoreRequest
         device_id,
         command,
     }
-}
-
-pub(crate) fn direction(text: &str) -> CoreCommand {
-    CoreCommand::AddDirection(AddDirection {
-        project_id: None,
-        text: text.to_owned(),
-    })
 }

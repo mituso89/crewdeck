@@ -28,20 +28,22 @@ crewdeck sends it to the computer that the task belongs to, and that computer do
 To send a message, pick the project in the message box.
 A project on another computer shows the name of the computer after its own name, for example `harbor (mac-mini)`.
 The assistant of that computer gets the message.
+You choose the computer of a project when you add it; see [The computer a project runs on](runs-on.md).
 
-If the connection breaks while you send something, crewdeck cannot always know whether it arrived.
+If the connection breaks while you answer or change something, crewdeck cannot always know whether it arrived.
 It then says so, and does not send it a second time by itself.
 Look at the task before you try again.
+A message to the assistant waits instead, and never arrives twice; see [When that computer is out of reach](runs-on.md#when-that-computer-is-out-of-reach).
 
 ## Settings of another computer
 
 When you have added a computer, Settings shows `Settings of` at the top left.
 Choose the computer there, and the page shows and changes the settings of crewdeck on that computer.
 
-- Type the full path of a folder when you add a project there; crewdeck cannot open a folder window for another computer.
+- To add a project there, see [Add a project](runs-on.md#add-a-project).
 - Commands that you copy from this page, for example to sign in to an agent, must run on that computer.
-- A service key that you type is sent over the SSH connection and kept in the key store of that computer.
-  This computer does not keep it.
+  Settings > Computers shows [commands that sign in there from this computer](runs-on.md#sign-ins-on-another-computer).
+- A key that you type is kept on that computer only; see [Keys stay where they belong](runs-on.md#keys-stay-where-they-belong).
 - Keyboard, Computers and updates of the app belong to this window, so they are only in the settings of this computer.
 
 ## Notifications
@@ -64,7 +66,8 @@ crewdeck keeps showing what the computer last showed, with the time.
 The name gets a dashed line and the time, and the task board says which computer is out of reach.
 
 You can read its cards, tasks and conversation, but you cannot change anything there.
-Answers, notes and requests are off, and a message to one of its projects is not sent; the text stays in the message box.
+Answers and notes are off.
+A message to one of its projects [waits in a list](runs-on.md#when-that-computer-is-out-of-reach) until the computer is connected again.
 A task record that is already open stays open.
 Another one, the changes of a merge card and its settings can be opened when the computer is connected again.
 
@@ -80,7 +83,9 @@ The copy is saved at most every 30 seconds while something changes, when a new c
 
 It never has service keys, sign-ins, access tokens, settings, attached files, task records or the changes of a merge card.
 
-`Remove` in Settings > Computers deletes this copy together with the computer.
+A message that [waits for a computer](runs-on.md#when-that-computer-is-out-of-reach) is kept in the same database, with its attached files, until it arrives or you take it out of the list.
+
+`Remove` in Settings > Computers deletes this copy and the messages that wait, together with the computer.
 As with everything that crewdeck deletes from its database, traces can stay in the database files until their space is used again.
 Nothing changes on the other computer.
 

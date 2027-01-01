@@ -35,6 +35,11 @@ export interface AddProjectCheck {
   minutes: number;
 }
 
+export interface AddProjectOn {
+  computerId?: ComputerId | null;
+  source: ProjectSource;
+}
+
 export interface AddServiceKey {
   service: string;
   name: string;
@@ -149,6 +154,17 @@ export type CardSharing =
 
 export type CareLevel = "quick" | "default";
 
+export interface ChangeComputer {
+  projectId: ProjectId;
+  from?: ComputerId | null;
+  to?: ComputerId | null;
+  source: ProjectSource;
+}
+
+export type ChangedComputer =
+  | { kind: "changed"; project: Project }
+  | { kind: "onBoth"; project: Project; reason: string };
+
 export type CheckId = string;
 
 export interface ClipboardPicture {
@@ -194,6 +210,13 @@ export interface ComputerProblem {
   versionsDiffer: boolean;
 }
 
+export interface ComputerSignIns {
+  signIns: SignInThere[];
+  codeHosts: CodeHostView[];
+}
+
+export type ComputerSystem = "linux" | "macOs" | "windows" | "other";
+
 export type ComputerTool = "git" | "gh";
 
 export interface ComputerView {
@@ -206,6 +229,24 @@ export interface ComputerView {
 export interface Conversation {
   messages: Exchange[];
   cards: Card[];
+}
+
+export interface CopiedCheck {
+  command: string;
+  minutes: number;
+}
+
+export interface CopiedSecondTarget {
+  branch: string;
+  firstDraft: boolean;
+  firstLabel?: string | null;
+  firstAssignee?: string | null;
+}
+
+export interface CopiedTickets {
+  organization: string;
+  azureProject: string;
+  sendComments: boolean;
 }
 
 export type CoreAnswer =
@@ -231,6 +272,9 @@ export type CoreAnswer =
   | { kind: "creatingLink"; value: CardId | null }
   | { kind: "sharedCard"; value: SharedCard }
   | { kind: "settings"; value: SettingsView }
+  | { kind: "project"; value: Project }
+  | { kind: "leavingProject"; value: LeavingProject }
+  | { kind: "signIns"; value: SignIns }
   | { kind: "agentStatuses"; value: AgentStatusView[] }
   | { kind: "agentStatus"; value: AgentStatusView }
   | { kind: "checkFolderRemoved"; value: boolean }
@@ -278,6 +322,9 @@ export type CoreCommand =
   | { kind: "checkAgents" }
   | { kind: "checkAgent"; input: { agent: AgentKind } }
   | { kind: "addProject"; input: AddProject }
+  | { kind: "placeProject"; input: PlaceProject }
+  | { kind: "leavingProject"; input: { projectId: ProjectId } }
+  | { kind: "signIns" }
   | { kind: "removeProject"; input: RemoveProject }
   | { kind: "setProjectCare"; input: SetProjectCare }
   | { kind: "setProjectReviewerModel"; input: SetProjectReviewerModel }
@@ -518,6 +565,13 @@ export interface KeyboardView {
   shown: string[];
 }
 
+export interface LeavingProject {
+  copy: ProjectCopy;
+  openTasks: number;
+  hooks: number;
+  schedules: number;
+}
+
 export type LocalMergeAction = "land" | "discard";
 
 export interface MergeFile {
@@ -555,6 +609,13 @@ export interface MergeReview {
   head: string;
   reviewed: boolean;
   findings: ReviewFinding[];
+}
+
+export type MessageSent = "arrived" | "waits";
+
+export interface MessageTo {
+  computerId: ComputerId;
+  message: SubmitText;
 }
 
 export interface MovePreview {
@@ -678,6 +739,11 @@ export type PictureSupport =
   | { type: "refused"; reason: string }
   | { type: "unknown"; reason: string };
 
+export interface PlaceProject {
+  source: ProjectSource;
+  copy?: ProjectCopy | null;
+}
+
 export interface Project {
   id: ProjectId;
   name: string;
@@ -704,7 +770,27 @@ export interface ProjectCommand {
   command: string;
 }
 
+export interface ProjectCopy {
+  name: string;
+  care: CareLevel;
+  workerLocation: WorkerLocation;
+  reviewerModel?: string | null;
+  claudeBuilderModel?: string | null;
+  crewAgent: AgentKind;
+  finishMode: FinishMode;
+  shareCards: boolean;
+  secondTarget?: CopiedSecondTarget | null;
+  tickets?: CopiedTickets | null;
+  checks: CopiedCheck[];
+  rememberedCommands: string[];
+  directions: string[];
+}
+
 export type ProjectId = string;
+
+export type ProjectSource =
+  | { kind: "folder"; path: string }
+  | { kind: "clone"; address: string; folder?: string | null };
 
 export type PullRequestEnd = "closed" | "merged";
 
@@ -925,6 +1011,21 @@ export interface SharedCard {
   sharedAtMs: number;
 }
 
+export interface SignInThere {
+  name: string;
+  status: AgentStatus;
+  detail?: string | null;
+  command?: string | null;
+  onItsOwnScreen: boolean;
+}
+
+export interface SignIns {
+  system: ComputerSystem;
+  agents: AgentStatusView[];
+  github: AgentStatus;
+  codeHosts: CodeHostView[];
+}
+
 export interface Snapshot {
   lastSeq: number;
   projects: Project[];
@@ -1113,6 +1214,17 @@ export type UpdatedComputer =
   | { kind: "restarts"; version: string }
   | { kind: "fits" }
   | { kind: "notUpdated"; problem: ComputerProblem };
+
+export interface WaitingMessage {
+  id: RequestId;
+  computerId: ComputerId;
+  projectId: ProjectId;
+  text: string;
+  files: string[];
+  problem?: string | null;
+  mayHaveArrived: boolean;
+  createdAtMs: number;
+}
 
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 

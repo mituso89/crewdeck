@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AddedHook, AgentStatusView, AttachmentContent, Card, CardId, CardSharing, CodeHostView,
-    Conversation, Direction, Hook, InboxMessage, MergeFileDiff, MergeFiles, MergeReview,
-    MoveResult, MoveView, MovedTasks, PictureSupport, Schedule, ServiceKey, SettingsView,
-    SharedCard, Snapshot, TaskRecord, TaskStartedAgain,
+    Conversation, Direction, Hook, InboxMessage, LeavingProject, MergeFileDiff, MergeFiles,
+    MergeReview, MoveResult, MoveView, MovedTasks, PictureSupport, Project, Schedule, ServiceKey,
+    SettingsView, SharedCard, SignIns, Snapshot, TaskRecord, TaskStartedAgain,
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -41,6 +41,9 @@ pub enum CoreAnswer {
     CreatingLink(Option<CardId>),
     SharedCard(SharedCard),
     Settings(SettingsView),
+    Project(Project),
+    LeavingProject(LeavingProject),
+    SignIns(SignIns),
     AgentStatuses(Vec<AgentStatusView>),
     AgentStatus(AgentStatusView),
     CheckFolderRemoved(bool),
