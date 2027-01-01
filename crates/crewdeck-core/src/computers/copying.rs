@@ -278,7 +278,7 @@ async fn tell_once(setup: &SshSetup, device_id: DeviceId, taken: &Taken) -> Resu
     let address = taken.told().address;
     let link = Link::open(setup, &address)
         .await
-        .map_err(|problem| problem.message)?;
+        .map_err(|problem| problem.in_words_alone(&address))?;
     let answer = ask_copy(&link, device_id, took_over(taken))
         .await
         .map_err(|error| error.message)?;

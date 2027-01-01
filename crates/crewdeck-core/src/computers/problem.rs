@@ -7,6 +7,11 @@ use crate::door::HOW_TO_LET_COMPUTERS_IN;
 const OTHER_SIDE_MAX_CHARS: usize = 300;
 const TOO_OLD_EXIT: i32 = 2;
 const LOST_ON_THE_WAY: &str = "UNKNOWN port 65535";
+const THEN_TRY_AGAIN: &str = " Then try again here.";
+
+fn then_the_cli_of(address: &str) -> String {
+    format!(" Then crewdeck shows here how to update crewdeck-cli on {address}.")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProblemKind {
@@ -80,6 +85,18 @@ impl LinkProblem {
         }
     }
 
+    pub fn in_words_alone(&self, address: &str) -> String {
+        let shown = self.shown(address);
+        let words = [THEN_TRY_AGAIN, &then_the_cli_of(address)]
+            .into_iter()
+            .find_map(|only_on_its_row| shown.message.strip_suffix(only_on_its_row))
+            .unwrap_or(&shown.message);
+        match shown.command {
+            Some(command) => format!("{words} The command is: {command}"),
+            None => words.to_owned(),
+        }
+    }
+
     pub fn of_ended_ssh(address: &str, exit: Option<i32>, errors: &str) -> Self {
         match exit {
             Some(255) | None => {
@@ -98,7 +115,7 @@ impl LinkProblem {
                     return Self::new(
                         ProblemKind::UnknownHostKey,
                         format!(
-                            "This computer does not know the host key of {address}, or of a computer on the way to it. crewdeck never accepts one for you. Run the command below in a terminal, compare the fingerprint, and answer yes only if it is right. Then try again here."
+                            "This computer does not know the host key of {address}, or of a computer on the way to it. crewdeck never accepts one for you. Run the command below in a terminal, compare the fingerprint, and answer yes only if it is right.{THEN_TRY_AGAIN}"
                         ),
                     );
                 }
@@ -106,7 +123,7 @@ impl LinkProblem {
                     return Self::new(
                         ProblemKind::SignInRefused,
                         format!(
-                            "{address} refused the sign-in. crewdeck never asks for a password. Run the command below in a terminal: it must sign in without a question. If it asks for a password, add your key there with ssh-copy-id. If it asks for the passphrase of your key, load the key with ssh-add. If it says that there were too many authentication failures, name the one key for it in your SSH settings with IdentityFile and IdentitiesOnly yes. Then try again here."
+                            "{address} refused the sign-in. crewdeck never asks for a password. Run the command below in a terminal: it must sign in without a question. If it asks for a password, add your key there with ssh-copy-id. If it asks for the passphrase of your key, load the key with ssh-add. If it says that there were too many authentication failures, name the one key for it in your SSH settings with IdentityFile and IdentitiesOnly yes.{THEN_TRY_AGAIN}"
                         ),
                     );
                 }
@@ -192,7 +209,7 @@ impl LinkProblem {
                 then_the_cli,
             } => {
                 let then = if then_the_cli {
-                    format!(" Then crewdeck shows here how to update crewdeck-cli on {address}.")
+                    then_the_cli_of(address)
                 } else {
                     String::new()
                 };
@@ -341,6 +358,20 @@ mod tests {
             let problem = LinkProblem::of_ended_ssh("box", Some(255), errors);
             assert_eq!(problem.trying_again_helps(), tries, "{errors}");
             assert_eq!(problem.shown("box").command.as_deref(), command, "{errors}");
+        }
+    }
+
+    #[test]
+    fn a_problem_in_words_alone_names_its_command_and_asks_for_no_new_try() {
+        for errors in [
+            "REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.",
+            "Host key verification failed.",
+            "Permission denied (publickey).",
+        ] {
+            let problem = LinkProblem::of_ended_ssh("my box", Some(255), errors);
+            let words = problem.in_words_alone("my box");
+            assert!(words.ends_with(". The command is: ssh 'my box'"), "{words}");
+            assert!(!words.contains("try again here"), "{words}");
         }
     }
 

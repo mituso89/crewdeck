@@ -231,14 +231,22 @@ impl TwoComputers {
         .await
     }
 
-    async fn when_not_told_because(&self, why: &str) {
-        self.when(|computer| {
-            matches!(
-                &computer.copy,
-                ComputerCopy::TakenOver { not_told_because: Some(reason), .. } if reason.contains(why)
-            )
-        })
-        .await;
+    async fn when_not_told_because(&self, why: &str) -> String {
+        let computer = self
+            .when(|computer| {
+                matches!(
+                    &computer.copy,
+                    ComputerCopy::TakenOver { not_told_because: Some(reason), .. } if reason.contains(why)
+                )
+            })
+            .await;
+        match computer.copy {
+            ComputerCopy::TakenOver {
+                not_told_because: Some(reason),
+                ..
+            } => reason,
+            other => panic!("{other:?}"),
+        }
     }
 
     async fn when_told(&self) -> Option<TakenOver> {
@@ -1434,5 +1442,40 @@ async fn a_computer_that_stops_answering_after_a_version_difference_can_be_taken
     two.when_out_of_reach().await;
     let taken = two.here.take_over(two.id).await.unwrap();
     assert_eq!(taken[0].name, "box (taken over)");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reason_on_a_taken_over_row_points_to_nothing_that_the_row_does_not_show() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    let config = two.side.path("ssh/config");
+    let accepts = fs::read_to_string(&config).unwrap();
+    fs::write(&config, accepts.replace("accept-new", "yes")).unwrap();
+    let known = two.side.path("known");
+    let key = fs::read(&known).unwrap();
+    fs::remove_file(&known).unwrap();
+
+    two.here.take_over(two.id).await.unwrap();
+    let reason = two
+        .when_not_told_because("does not know the host key")
+        .await;
+    assert!(reason.ends_with("The command is: ssh box"), "{reason}");
+    assert!(!reason.contains("try again here"), "{reason}");
+
+    two.start_there_again();
+    two.side.runs_a_newer_connection_version();
+    fs::write(&known, key).unwrap();
+    let reason = two.when_not_told_because("cannot talk to each other").await;
+    assert!(
+        reason.ends_with("Update crewdeck on this computer, under Settings > General."),
+        "{reason}"
+    );
+    let on_an_ordinary_row = problem(&two.here, "box").await.message;
+    assert!(
+        on_an_ordinary_row.ends_with("Then crewdeck shows here how to update crewdeck-cli on box."),
+        "{on_an_ordinary_row}"
+    );
     two.here.stop().await;
 }
