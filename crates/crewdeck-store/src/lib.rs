@@ -16,6 +16,7 @@ mod reader;
 mod second_targets;
 mod service_keys;
 mod shares;
+mod tickets;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -46,9 +47,11 @@ pub use leaving::{ExitGuard, Leaving, StaysHere};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};
+pub use tickets::{TaskTicket, TicketPlace, TicketWrite};
 pub use writer::{
     ClosingNote, LANDED_TOGETHER_REASON, LocalMergeCardDetails, LocalMergeDetails, NewAgentSession,
-    NewMovedTask, OpenedPullRequest, PullRequestCardDetails, RequestStart, Writer,
+    NewMovedTask, NewTicketWrite, OpenedPullRequest, PullRequestCardDetails, RequestStart,
+    TicketCard, TicketStart, Writer,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

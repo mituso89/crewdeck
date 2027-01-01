@@ -92,6 +92,21 @@ pub(crate) fn organization_address(url: &Url) -> Option<String> {
     cloud(url.path_segments()?.next()?)
 }
 
+pub(crate) fn project_name(url: &Url) -> Option<String> {
+    let mut path = url.path_segments()?;
+    if url.host_str() == Some(HOST) {
+        path.next()?;
+    }
+    let first = path.next()?;
+    let name = if first.eq_ignore_ascii_case(OLD_COLLECTION) {
+        path.next()?
+    } else {
+        first
+    };
+    let name = percent_decode_str(name).decode_utf8().ok()?.into_owned();
+    (is_name(&name) && !name.starts_with('_')).then_some(name)
+}
+
 pub(crate) fn is_request_url(url: &str) -> bool {
     split_request_url(url).is_some()
 }
@@ -116,8 +131,11 @@ fn cloud(organization: &str) -> Option<String> {
 
 fn segment(text: &str) -> Option<String> {
     let plain = percent_decode_str(text).decode_utf8().ok()?;
-    let is_name = !matches!(plain.as_ref(), "" | "." | "..") && !plain.contains(['/', '\\']);
-    is_name.then(|| encoded(&plain))
+    is_name(&plain).then(|| encoded(&plain))
+}
+
+fn is_name(plain: &str) -> bool {
+    !matches!(plain, "" | "." | "..") && !plain.contains(['/', '\\'])
 }
 
 #[cfg(test)]

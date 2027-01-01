@@ -8,8 +8,8 @@ use crate::{
     ReplaceServiceKey, RequestId, SaveCodeHost, ScheduleId, SecondTarget, ServiceKeyId,
     SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
     SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
-    SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation, ShareCard, SteerTask,
-    SubmitText, TaskId, UpdateDirection,
+    SetReviewerAgent, SetSchedulePaused, SetShareCards, SetTicketSettings, SetWorkerLocation,
+    ShareCard, SteerTask, SubmitText, TaskId, UpdateDirection,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -75,6 +75,8 @@ pub enum CoreCommand {
     SetProjectFinishMode(SetFinishMode),
     SetSecondTarget(SecondTarget),
     RemoveSecondTarget { project_id: ProjectId },
+    SetTicketSettings(SetTicketSettings),
+    RemoveTicketSettings { project_id: ProjectId },
     SetShareCards(SetShareCards),
     RememberCommand(ProjectCommand),
     ForgetCommand(ProjectCommand),
@@ -151,6 +153,7 @@ mod tests {
                 ("deleteProjectCheck", "checkId"),
                 ("cleanCheckFolder", "projectId"),
                 ("removeSecondTarget", "projectId"),
+                ("removeTicketSettings", "projectId"),
                 ("removeCodeHost", "codeHostId"),
                 ("deleteHook", "hookId"),
                 ("deleteServiceKey", "serviceKeyId"),
@@ -233,6 +236,14 @@ mod tests {
                         "firstDraft": true,
                         "firstLabel": "bug",
                         "firstAssignee": null
+                    }),
+                ),
+                (
+                    "setTicketSettings",
+                    json!({
+                        "projectId": ID,
+                        "address": "dev.azure.com/example/Shop",
+                        "sendComments": true
                     }),
                 ),
                 ("setShareCards", project("on", json!(true))),

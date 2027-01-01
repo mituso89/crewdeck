@@ -311,6 +311,8 @@ export type CoreCommand =
   | { kind: "setProjectFinishMode"; input: SetFinishMode }
   | { kind: "setSecondTarget"; input: SecondTarget }
   | { kind: "removeSecondTarget"; input: { projectId: ProjectId } }
+  | { kind: "setTicketSettings"; input: SetTicketSettings }
+  | { kind: "removeTicketSettings"; input: { projectId: ProjectId } }
   | { kind: "setShareCards"; input: SetShareCards }
   | { kind: "rememberCommand"; input: ProjectCommand }
   | { kind: "forgetCommand"; input: ProjectCommand }
@@ -908,6 +910,12 @@ export interface SetShareCards {
   on: boolean;
 }
 
+export interface SetTicketSettings {
+  projectId: ProjectId;
+  address: string;
+  sendComments: boolean;
+}
+
 export interface SetWorkerLocation {
   projectId: ProjectId;
   workerLocation: WorkerLocation;
@@ -919,6 +927,7 @@ export interface SettingsView {
   rememberedCommands: RememberedCommand[];
   projectChecks: ProjectCheck[];
   secondTargets: SecondTarget[];
+  ticketSettings: TicketSettings[];
   sharedCards: SharedCard[];
   creatingLink?: CardId | null;
   crewModels: AgentModel[];
@@ -1065,7 +1074,9 @@ export type TaskEventKind =
   | { type: "reviewed"; sessionId: AgentSessionId; review: Review }
   | { type: "checksStarted"; base: string; baseHead: string; head: string; commands: string[] }
   | { type: "checksEnded"; base: string; baseHead: string; head: string; failed: string[] }
-  | { type: "checksStopped"; base: string; baseHead: string; head: string };
+  | { type: "checksStopped"; base: string; baseHead: string; head: string }
+  | { type: "ticketLinked"; ticket: number }
+  | { type: "ticketWriteEnded"; write: TicketWriteKind; ticket?: number | null; result: TicketWriteResult; note: string };
 
 export type TaskId = string;
 
@@ -1101,6 +1112,17 @@ export interface TaskSummary {
   createdAtMs: number;
   updatedAtMs: number;
 }
+
+export interface TicketSettings {
+  projectId: ProjectId;
+  organization: string;
+  azureProject: string;
+  sendComments: boolean;
+}
+
+export type TicketWriteKind = "comment" | "state" | "create";
+
+export type TicketWriteResult = "sent" | "refused" | "failed";
 
 export interface Timer {
   id: TimerId;

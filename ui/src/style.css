@@ -2969,6 +2969,8 @@ button:focus-visible > .tip,
   width: 120px;
   min-width: 0;
 }
+.project-tickets { margin-top: 12px; }
+.project-tickets .remembered-add .btn { flex: none; }
 .project-checks { margin-top: 12px; }
 .check-minutes {
   display: inline-flex;

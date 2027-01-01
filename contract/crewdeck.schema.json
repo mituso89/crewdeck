@@ -2499,6 +2499,46 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "setTicketSettings"
+            },
+            "input": {
+              "$ref": "#/$defs/SetTicketSettings"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removeTicketSettings"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "projectId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "setShareCards"
             },
             "input": {
@@ -5470,6 +5510,25 @@
         "on"
       ]
     },
+    "SetTicketSettings": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "address": {
+          "type": "string"
+        },
+        "sendComments": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "address",
+        "sendComments"
+      ]
+    },
     "SetWorkerLocation": {
       "type": "object",
       "properties": {
@@ -5520,6 +5579,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/SecondTarget"
+          }
+        },
+        "ticketSettings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TicketSettings"
           }
         },
         "sharedCards": {
@@ -5592,6 +5657,7 @@
         "rememberedCommands",
         "projectChecks",
         "secondTargets",
+        "ticketSettings",
         "sharedCards",
         "crewModels",
         "notifyCards",
@@ -6984,6 +7050,56 @@
             "baseHead",
             "head"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ticketLinked"
+            },
+            "ticket": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "ticket"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ticketWriteEnded"
+            },
+            "write": {
+              "$ref": "#/$defs/TicketWriteKind"
+            },
+            "ticket": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "result": {
+              "$ref": "#/$defs/TicketWriteResult"
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "write",
+            "result",
+            "note"
+          ]
         }
       ]
     },
@@ -7126,6 +7242,45 @@
         "number",
         "createdAtMs",
         "updatedAtMs"
+      ]
+    },
+    "TicketSettings": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "organization": {
+          "type": "string"
+        },
+        "azureProject": {
+          "type": "string"
+        },
+        "sendComments": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "organization",
+        "azureProject",
+        "sendComments"
+      ]
+    },
+    "TicketWriteKind": {
+      "type": "string",
+      "enum": [
+        "comment",
+        "state",
+        "create"
+      ]
+    },
+    "TicketWriteResult": {
+      "type": "string",
+      "enum": [
+        "sent",
+        "refused",
+        "failed"
       ]
     },
     "Timer": {

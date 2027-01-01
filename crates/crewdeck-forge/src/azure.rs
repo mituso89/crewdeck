@@ -1,5 +1,6 @@
 mod address;
 mod policy;
+pub(crate) mod work_items;
 
 use std::path::Path;
 use std::time::Duration;
@@ -24,8 +25,12 @@ use crate::web::{self, Failure, WebApi};
 use crate::{Error, Result};
 use policy::{Evaluation, Status};
 
-pub(crate) use address::{Repository, is_azure_host, is_request_url, organization_address};
+pub(crate) use address::{
+    Repository, is_azure_host, is_request_url, organization_address, project_name,
+};
 
+#[cfg(feature = "scripted-azure")]
+const NO_SERVER_PORT: u16 = 0;
 const HOST: &str = "Azure DevOps";
 const API_FOLDER: &str = "_apis";
 const VERSION: (&str, &str) = ("api-version", "7.1");
@@ -405,10 +410,11 @@ fn api(address: &str, folder: &str, token: &SecretText, timeout: Duration) -> Re
 
 #[cfg(feature = "scripted-azure")]
 fn scripted_server(address: &str) -> String {
-    address.strip_prefix("dev.azure.com/scripted-").map_or_else(
-        || address.to_owned(),
-        |port| format!("http://127.0.0.1:{port}/scripted-{port}"),
-    )
+    let port = address
+        .strip_prefix("dev.azure.com/scripted-")
+        .and_then(|port| port.parse::<u16>().ok())
+        .unwrap_or(NO_SERVER_PORT);
+    format!("http://127.0.0.1:{port}/scripted-{port}")
 }
 
 fn malformed(detail: String) -> Error {
@@ -416,11 +422,7 @@ fn malformed(detail: String) -> Error {
 }
 
 fn merge_reply(failure: Failure) -> MergeReply {
-    let nothing_happened = match failure.status {
-        Some(status) => status < 500 && status != 408,
-        None => !failure.was_sent,
-    };
-    if !nothing_happened {
+    if !failure.proves_nothing_happened() {
         return MergeReply::Unclear;
     }
     MergeReply::Refused(match failure.error {
@@ -577,4 +579,30 @@ struct RawRef {
 struct Iteration {
     id: i64,
     source_ref_commit: RawCommit,
+}
+
+#[cfg(all(test, feature = "scripted-azure"))]
+mod tests {
+    use super::scripted_server;
+
+    #[test]
+    fn with_the_scripted_server_no_address_leads_to_the_real_host() {
+        assert_eq!(
+            scripted_server("dev.azure.com/scripted-4321"),
+            "http://127.0.0.1:4321/scripted-4321"
+        );
+        for address in [
+            "dev.azure.com/example",
+            "dev.azure.com/scripted-",
+            "dev.azure.com/scripted-1.example.com",
+            "dev.azure.com/scripted-1@example.com",
+            "example.visualstudio.com",
+        ] {
+            assert_eq!(
+                scripted_server(address),
+                "http://127.0.0.1:0/scripted-0",
+                "{address}"
+            );
+        }
+    }
 }

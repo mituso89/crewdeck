@@ -7,6 +7,7 @@ mod prompt;
 mod pull_request;
 mod review;
 mod seat;
+mod tickets;
 mod unhandled;
 
 use std::ffi::OsString;

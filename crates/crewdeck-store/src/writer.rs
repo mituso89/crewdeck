@@ -3,6 +3,7 @@ mod checks;
 mod moving;
 mod requests;
 mod second_targets;
+mod tickets;
 
 pub use batches::{ClosingNote, LANDED_TOGETHER_REASON};
 
@@ -25,6 +26,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub use moving::NewMovedTask;
 pub use requests::RequestStart;
 pub use second_targets::OpenedPullRequest;
+pub use tickets::{NewTicketWrite, TicketCard, TicketStart};
 
 use crate::notice_marks::needing_cards;
 use crate::queries::CardOrigin;
@@ -380,6 +382,7 @@ impl Writer {
             )?;
             checks::forget_project(tx, project_id)?;
             second_targets::forget_project(tx, project_id)?;
+            tickets::forget_project(tx, project_id)?;
             hooks::delete_of_project(tx, project_id)?;
             Ok(())
         })

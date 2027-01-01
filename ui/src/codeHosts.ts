@@ -37,7 +37,7 @@ export const codeHostKinds: Record<CodeHostKind, CodeHostKindCopy> = {
     add: {
       title: "Add an Azure DevOps organization",
       sentence:
-        "The token needs the scope Code: Read & write, for this one organization. crewdeck asks Azure DevOps once if the token works, then keeps it with the service keys of this computer.",
+        "The token needs the scope Code: Read & write, for this one organization. For tickets it also needs Work Items: Read & write. crewdeck asks Azure DevOps once if the token works, then keeps it with the service keys of this computer.",
     },
   },
 };

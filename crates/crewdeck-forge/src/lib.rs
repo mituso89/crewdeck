@@ -12,6 +12,7 @@ mod pr;
 mod process;
 mod share;
 mod text;
+mod tickets;
 mod together;
 mod two_targets;
 mod web;
@@ -47,6 +48,7 @@ pub use pr::{
     ReviewDecision,
 };
 pub use text::short_public_line;
+pub use tickets::{CommentStep, TicketAnswer, TicketOutcome, Tickets, azure_project_address};
 pub use together::{JointMerge, OfferedMerge, offered_merge};
 pub use two_targets::FirstPullRequest;
 

@@ -45,6 +45,7 @@ const settingsView: SettingsView = {
   rememberedCommands: [],
   projectChecks: [],
   secondTargets: [],
+  ticketSettings: [],
   sharedCards: [],
   crewModels: [{ agent: "devin", model: "swe-2" }],
   notifyCards: true,

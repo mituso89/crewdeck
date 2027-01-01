@@ -25,6 +25,7 @@ clap = { version = "4.5.53", features = ["derive"] }
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+crewdeck-forge = { workspace = true, features = ["scripted-azure"] }
 tempfile.workspace = true
 rusqlite.workspace = true
 crewdeck-types = { workspace = true, features = ["crash-points"] }

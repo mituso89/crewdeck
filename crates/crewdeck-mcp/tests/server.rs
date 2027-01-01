@@ -154,14 +154,17 @@ async fn binds_loopback_with_os_picked_port() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn lists_exactly_the_three_tools() {
+async fn lists_exactly_the_four_tools() {
     let rig = Rig::start(1).await;
     let grant = rig.server.register(rig.task(0)).await.expect("grant");
     let client = rig.client(&grant).await;
     let tools = client.list_all_tools().await.expect("list tools");
     let mut names: Vec<_> = tools.iter().map(|tool| tool.name.to_string()).collect();
     names.sort();
-    assert_eq!(names, vec!["post_card", "read_task", "report_status"]);
+    assert_eq!(
+        names,
+        vec!["post_card", "read_task", "read_ticket", "report_status"]
+    );
     client.cancel().await.expect("cancel");
     rig.stop().await;
 }
@@ -725,7 +728,7 @@ async fn assistant_client(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn assistant_route_lists_exactly_the_nine_tools() {
+async fn assistant_route_lists_exactly_its_tools() {
     let rig = Rig::start(0).await;
     let backend = FakeAssistantBackend::new(false);
     let grant = rig
@@ -739,11 +742,16 @@ async fn assistant_route_lists_exactly_the_nine_tools() {
     assert_eq!(
         names,
         vec![
+            "change_ticket_state",
+            "comment_on_ticket",
             "create_task",
+            "create_ticket",
             "interrupt_crewmate",
+            "link_ticket",
             "post_card",
             "read_attachment",
             "read_state",
+            "read_ticket",
             "recover_crewmate",
             "save_direction",
             "settle_task",
@@ -1184,5 +1192,54 @@ async fn an_unclear_shell_report_is_refused() {
     let oversized = changed("tool_input", json!("x".repeat(300 * 1024)));
     assert_eq!(send_shell_report(&grant, &key, oversized).await, 413);
     assert_eq!(grant.shell_folders.take("call-1"), None);
+    rig.stop().await;
+}
+
+struct ScriptedTickets;
+
+impl crewdeck_mcp::TicketReader for ScriptedTickets {
+    fn read_ticket(&self, task_id: TaskId, ticket: Option<u64>) -> crewdeck_mcp::TicketReading<'_> {
+        Box::pin(async move { Ok(json!({"task": task_id, "ticket": ticket})) })
+    }
+}
+
+async fn read_ticket(
+    rig: &Rig,
+    grant: &SessionGrant,
+    arguments: Value,
+) -> rmcp::model::CallToolResult {
+    let client = rig.client(grant).await;
+    let request = CallToolRequestParams::new("read_ticket").with_arguments(json_args(arguments));
+    let result = client.call_tool(request).await.expect("read ticket");
+    client.cancel().await.expect("cancel");
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crewmate_reads_tickets_only_for_its_own_task_and_a_reviewer_reads_none() {
+    let rig = Rig::start(2).await;
+    let builder = rig.server.register(rig.task(1)).await.expect("grant");
+    let early = read_ticket(&rig, &builder, json!({})).await;
+    assert_eq!(early.is_error, Some(true));
+
+    rig.server.serve_tickets(Arc::new(ScriptedTickets));
+    let read = read_ticket(&rig, &builder, json!({"ticket": 4312})).await;
+    assert_eq!(
+        read.structured_content,
+        Some(json!({"task": rig.task(1), "ticket": 4312}))
+    );
+    for wrong in [json!({"ticket": 0}), json!({"ticket": 1_u64 << 40})] {
+        let refused = read_ticket(&rig, &builder, wrong).await;
+        assert_eq!(refused.is_error, Some(true));
+    }
+
+    let session_id = rig.reviewer(rig.task(0), "review-acp").await;
+    let reviewer = rig
+        .server
+        .register_session(rig.task(0), session_id, SessionRole::Reviewer)
+        .await
+        .expect("grant");
+    let refused = read_ticket(&rig, &reviewer, json!({})).await;
+    assert_eq!(refused.is_error, Some(true));
     rig.stop().await;
 }

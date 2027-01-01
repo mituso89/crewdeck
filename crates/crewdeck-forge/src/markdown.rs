@@ -53,7 +53,7 @@ fn one_line(text: &str, homes: &[String]) -> String {
     without_empty(lines(runs, homes, Place::Block)).join(" ")
 }
 
-fn html_to_markdown(html: &str, homes: &[String]) -> String {
+pub(crate) fn html_to_markdown(html: &str, homes: &[String]) -> String {
     let document = Document::fragment(html);
     let root = document.root();
     let mut writer = Writer::new(homes);

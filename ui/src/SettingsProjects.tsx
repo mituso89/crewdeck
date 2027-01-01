@@ -5,6 +5,7 @@ import { ModelPicker, SettingsRow, SettingsSelect, SwitchControl } from "./Setti
 import { ProjectRememberedCommands, type RememberedCommandsProps } from "./SettingsRememberedCommands";
 import { ProjectSecondTarget, type SecondTargetProps } from "./SettingsSecondTarget";
 import { SharedCardsList, type SharedCardsProps } from "./SettingsSharedCards";
+import { ProjectTickets, type TicketsProps } from "./SettingsTickets";
 import {
   addProjectCopy,
   agentCopy,
@@ -171,6 +172,7 @@ export function ProjectRow({
   remembered,
   required,
   secondTarget,
+  tickets,
   onWorkerLocationChange,
 }: {
   project: Project;
@@ -184,6 +186,7 @@ export function ProjectRow({
   remembered?: RememberedCommandsProps;
   required?: ProjectChecksProps;
   secondTarget?: SecondTargetProps;
+  tickets?: TicketsProps;
   onWorkerLocationChange: (project: Project, location: string) => void;
 }) {
   if (removeState.confirmingId === project.id) {
@@ -210,6 +213,7 @@ export function ProjectRow({
   const { settingError, onFinishModeChange, onShareCardsChange, ...reviewProps } = review;
   const error = settingError?.projectId === project.id ? settingError : null;
   const secondTargetError = error?.setting === "secondTarget" ? error.message : null;
+  const ticketsError = error?.setting === "tickets" ? error.message : null;
   const agentSentence = agentCopy(project.crewAgent, agentStatus, review.checking).sentence;
   return (
     <SettingsRow
@@ -217,7 +221,7 @@ export function ProjectRow({
       title={copy.title}
       sentence={copy.sentence}
       monoSentence
-      error={secondTargetError ? null : error?.message}
+      error={secondTargetError || ticketsError ? null : error?.message}
       control={
         <>
           <span className="control-label">Crew agent</span>
@@ -253,6 +257,7 @@ export function ProjectRow({
       {secondTarget && project.finishMode === "pullRequest" && (
         <ProjectSecondTarget project={project} error={secondTargetError} {...secondTarget} />
       )}
+      {tickets && <ProjectTickets project={project} error={ticketsError} {...tickets} />}
       {required && <ProjectChecks project={project} {...required} />}
       <ProjectSharing project={project} onShareCardsChange={onShareCardsChange} />
       {remembered && <ProjectRememberedCommands project={project} {...remembered} />}
@@ -320,6 +325,7 @@ export interface ProjectsSectionProps {
   remembered?: RememberedCommandsProps;
   required?: ProjectChecksProps;
   secondTarget?: SecondTargetProps;
+  tickets?: TicketsProps;
   shared: SharedCardsProps;
   newProjectPath: string;
   addProjectError: string | null;
@@ -342,6 +348,7 @@ export function ProjectsSection({
   remembered,
   required,
   secondTarget,
+  tickets,
   shared,
   newProjectPath,
   addProjectError,
@@ -366,6 +373,7 @@ export function ProjectsSection({
     remembered,
     required,
     secondTarget,
+    tickets,
     onWorkerLocationChange,
   };
   return (

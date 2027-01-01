@@ -9,7 +9,7 @@ use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, DeviceId,
-    KeyState, NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId, UpdateView,
+    KeyState, Keys, NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId, UpdateView,
 };
 use tokio::sync::watch;
 
@@ -22,10 +22,10 @@ use crate::{
     add_project_check, answer_card, attachment_content, card_sharing, clean_check_folder,
     command_error, conversation, create_schedule, crew_models, delete_project_check,
     delete_schedule, merge_file_diff, merge_files, merge_review, open_forge, read,
-    remove_card_link, remove_second_target, schedules, set_builder_model, set_care,
-    set_check_minutes, set_reviewer_agent, set_reviewer_model, set_schedule_paused,
-    set_second_target, settle_assistant_agent, share_card, snapshot, start_task_again, steer_task,
-    submit_text, task_record,
+    remove_card_link, remove_second_target, remove_ticket_settings, schedules, set_builder_model,
+    set_care, set_check_minutes, set_reviewer_agent, set_reviewer_model, set_schedule_paused,
+    set_second_target, set_ticket_settings, settle_assistant_agent, share_card, snapshot,
+    start_task_again, steer_task, submit_text, task_record,
 };
 
 pub type Crew = CrewSupervisor<AcpRuntime>;
@@ -148,6 +148,8 @@ impl Look {
             | CoreCommand::SetProjectFinishMode(_)
             | CoreCommand::SetSecondTarget(_)
             | CoreCommand::RemoveSecondTarget { .. }
+            | CoreCommand::SetTicketSettings(_)
+            | CoreCommand::RemoveTicketSettings { .. }
             | CoreCommand::SetShareCards(_)
             | CoreCommand::RememberCommand(_)
             | CoreCommand::ForgetCommand(_)
@@ -468,6 +470,15 @@ impl Core {
                 remove_second_target(store, project_id).await?;
                 return Ok(Outcome::Look(Look::Settings));
             }
+            CoreCommand::SetTicketSettings(input) => {
+                let keys = Keys::new(Arc::<ServiceKeys>::clone(&self.service_keys));
+                set_ticket_settings(store, keys, input).await?;
+                return Ok(Outcome::Look(Look::Settings));
+            }
+            CoreCommand::RemoveTicketSettings { project_id } => {
+                remove_ticket_settings(store, project_id).await?;
+                return Ok(Outcome::Look(Look::Settings));
+            }
             CoreCommand::SetShareCards(input) => {
                 let changed = writer
                     .set_project_share_cards(input.project_id, input.on)
@@ -543,18 +554,26 @@ impl Core {
 
     async fn settings(&self) -> Result<SettingsView, CommandError> {
         let creating_link = self.forge.creating_link();
-        let (stored, projects, remembered_commands, project_checks, second_targets, shared_cards) =
-            read(&self.store, |reader| {
-                Ok((
-                    reader.settings()?,
-                    reader.projects()?,
-                    reader.remembered_commands()?,
-                    reader.project_checks()?,
-                    reader.second_targets()?,
-                    reader.shared_cards()?,
-                ))
-            })
-            .await?;
+        let (
+            stored,
+            projects,
+            remembered_commands,
+            project_checks,
+            second_targets,
+            ticket_settings,
+            shared_cards,
+        ) = read(&self.store, |reader| {
+            Ok((
+                reader.settings()?,
+                reader.projects()?,
+                reader.remembered_commands()?,
+                reader.project_checks()?,
+                reader.second_targets()?,
+                reader.ticket_settings()?,
+                reader.shared_cards()?,
+            ))
+        })
+        .await?;
         let anthropic_key = match self.legacy_key.state(Arc::clone(&self.secrets)).await {
             LegacyKeyState::Saved => Some(KeyState::Saved),
             LegacyKeyState::Missing => None,
@@ -568,6 +587,7 @@ impl Core {
             remembered_commands,
             project_checks,
             second_targets,
+            ticket_settings,
             shared_cards,
             creating_link,
             crew_models: crew_models(),

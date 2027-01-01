@@ -133,6 +133,8 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     changeFinishMode,
     saveSecondTarget,
     turnOffSecondTarget,
+    saveTickets,
+    turnOffTickets,
     changeShareCards,
     removingLink,
     linkError,
@@ -287,11 +289,19 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     onRemove: turnOffSecondTarget,
   };
 
+  const tickets = {
+    settings: view?.ticketSettings ?? [],
+    hosts: codeHosts.list ?? [],
+    onSave: saveTickets,
+    onRemove: turnOffTickets,
+  };
+
   const projectRowProps = {
     review,
     remembered,
     required,
     secondTarget,
+    tickets,
     removeState,
     onAgentChange: changeProjectAgent,
     onConfirm: startRemoveProject,
@@ -505,6 +515,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
                   remembered={remembered}
                   required={required}
                   secondTarget={secondTarget}
+                  tickets={tickets}
                   shared={shared}
                   newProjectPath={newProjectPath}
                   addProjectError={addProjectError}

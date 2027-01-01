@@ -8,6 +8,7 @@ mod moving;
 mod second_targets;
 mod service;
 mod service_keys;
+mod tickets;
 
 use std::collections::HashSet;
 use std::fs;
@@ -48,6 +49,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use copies::CopiesCommand;
 use second_targets::SecondTargetCommand;
+use tickets::TicketsCommand;
 
 macro_rules! print_line {
     ($($line:tt)*) => {{
@@ -114,6 +116,10 @@ enum Command {
     SecondTarget {
         #[command(subcommand)]
         command: SecondTargetCommand,
+    },
+    Tickets {
+        #[command(subcommand)]
+        command: TicketsCommand,
     },
     ReviewerModel {
         model: String,
@@ -403,6 +409,7 @@ impl Command {
             Self::Check { command } => !matches!(command, CheckCommand::List { .. }),
             Self::Copies { command } => !matches!(command, CopiesCommand::List { .. }),
             Self::SecondTarget { command } => !matches!(command, SecondTargetCommand::Show { .. }),
+            Self::Tickets { command } => !matches!(command, TicketsCommand::Show { .. }),
             Self::Schedule { command } => match command {
                 ScheduleCommand::Create { .. }
                 | ScheduleCommand::Pause { .. }
@@ -422,8 +429,12 @@ impl Command {
     }
 }
 
+fn is_agent_session() -> bool {
+    std::env::var_os(AGENT_SESSION_VAR).is_some()
+}
+
 async fn execute(cli: Cli) -> Result<(), String> {
-    if cli.command.acts_as_user() && std::env::var_os(AGENT_SESSION_VAR).is_some() {
+    if cli.command.acts_as_user() && is_agent_session() {
         return Err(
             "this command acts as the user, so the assistant and crewmates are not allowed to use it; the user can run it in their own terminal"
                 .to_owned(),
@@ -449,6 +460,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::SecondTarget { command } => {
             second_targets::run(&data_dir, cli.project, command).await
         }
+        Command::Tickets { command } => tickets::run(&data_dir, cli.project, command).await,
         Command::ReviewerModel { model } => reviewer_model(&data_dir, cli.project, &model).await,
         Command::BuilderModel { model } => {
             builder_model(&data_dir, cli.project, model.as_deref()).await
@@ -1642,7 +1654,12 @@ async fn cards(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<
 }
 
 async fn read_snapshot(data_dir: &Path) -> Result<Snapshot, String> {
-    let snapshot = read_database(data_dir, Reader::snapshot).await?;
+    let look = if is_agent_session() {
+        Reader::snapshot_for_agents
+    } else {
+        Reader::snapshot
+    };
+    let snapshot = read_database(data_dir, look).await?;
     Ok(snapshot.unwrap_or_else(empty_snapshot))
 }
 
@@ -1888,6 +1905,7 @@ mod tests {
                         ["schedule", "list"],
                         ["check", "list"],
                         ["second-target", "show"],
+                        ["tickets", "show"],
                         ["copies", "list"],
                     ]
                     .contains(&path);

@@ -478,6 +478,11 @@ Add one in Settings > Hooks.
 
 [Hooks](hooks.md) explains the kinds of hook, what a message holds, how it is signed, and when a hook is paused.
 
+## Azure DevOps tickets
+
+crewdeck can read a ticket on Azure DevOps, comment on it, change its state and create a new one.
+[Azure DevOps tickets](tickets.md) says how to set it up, and what goes by itself and what asks you first.
+
 ## Schedules
 
 A schedule gives the assistant the same message again and again, for example every weekday at 09:00: `update dependencies and open a PR`.
@@ -1887,7 +1892,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
 - Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.
-- Of the [service keys](#service-keys) you can save, crewdeck uses only the ones for its [code hosts](code-hosts.md) and [hooks](hooks.md).
+- Of the [service keys](#service-keys) you can save, crewdeck uses only the ones for its [code hosts](code-hosts.md), which also serve [Azure DevOps tickets](tickets.md), and for its [hooks](hooks.md).
 - Hooks have their own list of [known limits](hooks.md#known-limits).
 - A command that you allow runs as you, so it can ask your key store for a saved service key in a way that crewdeck does not recognise.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
