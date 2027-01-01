@@ -116,7 +116,7 @@ Until that worked, the row says why the last try failed.
 When another crewdeck answers at that address, for example on a new machine with the same name, the old one still counts as not told.
 If the old computer comes back under another address, add it there: crewdeck tells it the number first.
 
-The old crewdeck then stops: its assistant and crewmates end, and it refuses every change.
+The old crewdeck then stops its own work: its own assistant and crewmates end, and it refuses every change to that work.
 Nothing there is deleted:
 
 - At its next start it puts its own record aside in the folder `set-aside` of its data folder and begins with an empty crewdeck.
@@ -161,6 +161,8 @@ You also need it when you switched the copy off, or removed the computer, while 
 - A command that you allow for a crewmate yourself is not held back; see [Permission cards](guide.md#permission-cards).
 - A computer that only slept counts as one that kept running, so switch it off or quit crewdeck there before you press `Take over`.
 - Work that a computer took over from another one is not in its live copy, so finish it before you rely on that copy.
+- Work that the old computer took over earlier from another one goes on there until crewdeck is started again: finish it before that start, because its rows are then gone from crewdeck and its files stay in the folder `taken-over` of its data folder.
+- `crewdeck-cli run` does not go on with work that was taken over, so when it hears that its own work was taken over, the earlier work can no longer be finished in crewdeck there.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
 - Right after crewdeck stops there, its last answer can still say that it runs: `Take over` comes back by itself after about 20 seconds, or press `Check again`.

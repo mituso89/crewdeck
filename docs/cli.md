@@ -56,6 +56,7 @@ It also prints `assistant resumed its session` or `assistant started a fresh ses
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
 Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
 When [another computer took over](live-copy.md#when-the-old-computer-comes-back) the work of this one, `run` prints one line, stops the assistant and the crewmates, and keeps running until you stop it.
+When this computer had taken over work itself, a second line says to finish that work before the next start.
 On Ctrl-C it removes the control file, stops the control server, which gives a request that is still running up to five seconds, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 On Linux and macOS, closing the terminal and the signal `SIGTERM` do the same as Ctrl-C, before and after the ready line.
 To keep the core running after the terminal is closed, and to start it after a restart, use [`service`](#service).
@@ -537,7 +538,7 @@ crewdeck-cli --data-dir ./data copies forget <COPY_ID>
 ```
 
 `copies list` shows which of your other computers keep a [live copy](live-copy.md) of this crewdeck, and whether crewdeck has heard from each one since it started.
-It also says why nothing leaves this computer, and what never reached the computer that took over.
+It also says why nothing leaves this computer, what never reached the computer that took over, and which work to finish before crewdeck is started again.
 `copies forget` forgets a computer that is gone for good, so that work can leave this one again; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
 Both require a running [core](#process-model).
 

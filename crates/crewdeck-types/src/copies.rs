@@ -9,6 +9,7 @@ pub struct CopiesView {
     pub holders: Vec<CopyHolder>,
     pub nothing_leaves: Option<String>,
     pub taken_over: Option<TakenOver>,
+    pub finish_first: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

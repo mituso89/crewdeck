@@ -711,6 +711,11 @@ impl CopySource {
         } else {
             self.may_leave().await.err().map(|stays| stays.0)
         };
+        let finish_first = if report.as_ref().is_some_and(|report| report.stopped) {
+            self.finish_first().await?
+        } else {
+            None
+        };
         let heard = self.heard();
         Ok(CopiesView {
             holders: holders
@@ -725,7 +730,18 @@ impl CopySource {
                 .collect(),
             nothing_leaves,
             taken_over: report,
+            finish_first,
         })
+    }
+
+    async fn finish_first(&self) -> Result<Option<String>, CommandError> {
+        let names = read(&self.store, |reader| reader.names_of_taken_over()).await?;
+        Ok((!names.is_empty()).then(|| {
+            format!(
+                "Finish the work of {} before you start crewdeck again here, because it is then gone from crewdeck and its files stay in the folder {TAKEN_FOLDER} of crewdeck's data folder",
+                names.join(" and ")
+            )
+        }))
     }
 
     pub async fn forget_holder(&self, device_id: DeviceId) -> Result<(), CommandError> {

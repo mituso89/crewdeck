@@ -1109,6 +1109,12 @@
               "type": "null"
             }
           ]
+        },
+        "finishFirst": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

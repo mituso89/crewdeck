@@ -714,6 +714,20 @@ fn print_first_session(seat: &AssistantSeat) {
     }
 }
 
+async fn print_taken_over(core: &Core) {
+    print_line!(
+        "another computer took over the work of this one, so the assistant and the crewmates stop here"
+    );
+    match core.copies.view().await {
+        Ok(copies) => {
+            if let Some(what) = copies.finish_first {
+                print_line!("{}", clean_line(&what));
+            }
+        }
+        Err(error) => print_error_line!("crewdeck-cli: {}", error.message),
+    }
+}
+
 async fn follow_assistant_setting(
     mut seat: AssistantSeat,
     core: Arc<Core>,
@@ -726,14 +740,15 @@ async fn follow_assistant_setting(
     let mut stopped = core.copies.stopped();
     loop {
         core.set_crew(seat.crew());
-        let mut retry_if_down = tokio::select! {
+        let asked = tokio::select! {
             biased;
             _ = quit.wait_for(|quit| *quit) => break,
-            _ = stopped.wait_for(|stopped| *stopped) => {
-                print_line!("another computer took over the work of this one, so the assistant and the crewmates stop here");
-                break;
-            }
-            Some(retry_if_down) = changed.recv() => retry_if_down,
+            _ = stopped.wait_for(|stopped| *stopped) => None,
+            Some(retry_if_down) = changed.recv() => Some(retry_if_down),
+        };
+        let Some(mut retry_if_down) = asked else {
+            print_taken_over(&core).await;
+            break;
         };
         while let Ok(retry) = changed.try_recv() {
             retry_if_down |= retry;

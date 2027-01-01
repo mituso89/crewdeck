@@ -104,10 +104,11 @@ export function forgetText(name: string): string {
   return `Do this only when ${name} is gone for good. If ${name} took over the work, both computers would push and merge.`;
 }
 
-export function stoppedText({ by, number, stopped, folder }: TakenOver): string {
+export function stoppedText({ by, number, stopped, folder }: TakenOver, finishFirst?: string | null): string {
   const what = `${by} took over the work of this computer (take over ${number}).`;
   if (stopped) {
-    return `${what} crewdeck stopped here; start it again to begin with an empty crewdeck. What is here now is kept aside.`;
+    const first = finishFirst ? ` ${finishFirst}.` : "";
+    return `${what} crewdeck stopped here; start it again to begin with an empty crewdeck. What is here now is kept aside.${first}`;
   }
   return folder ? `${what} What was here is kept aside in ${folder}.` : what;
 }
