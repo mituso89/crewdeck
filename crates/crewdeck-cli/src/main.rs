@@ -2,6 +2,7 @@ mod checks;
 mod code_hosts;
 mod connect;
 mod hooks;
+mod installed;
 mod moving;
 mod second_targets;
 mod service;
@@ -1920,6 +1921,7 @@ mod tests {
             url: format!("http://{}", listener.local_addr().unwrap()),
             token: "secret".to_owned(),
             device_id: crewdeck_types::DeviceId::new(),
+            running: crewdeck_core::LinkVersion::of_this_crewdeck(),
         };
         let core = tokio::spawn(async move { axum::serve(listener, routes).await });
         let sent = send(&control, CoreCommand::Settings, CONTROL_ANSWER_WAIT).await;

@@ -868,10 +868,24 @@
             "string",
             "null"
           ]
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateThere"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "versionsDiffer": {
+          "type": "boolean"
         }
       },
       "required": [
-        "message"
+        "message",
+        "versionsDiffer"
       ]
     },
     "ComputerTool": {
@@ -5437,6 +5451,22 @@
             "kind",
             "folder"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "newerData"
+            },
+            "folder": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "folder"
+          ]
         }
       ]
     },
@@ -6737,6 +6767,17 @@
         "notInstalled"
       ]
     },
+    "UpdateComputer": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "address"
+      ]
+    },
     "UpdateDirection": {
       "type": "object",
       "properties": {
@@ -6875,6 +6916,42 @@
         }
       ]
     },
+    "UpdateThere": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "button"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "command"
+            },
+            "command": {
+              "type": "string"
+            },
+            "startAgain": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "command",
+            "startAgain"
+          ]
+        }
+      ]
+    },
     "UpdateView": {
       "type": "object",
       "properties": {
@@ -6898,6 +6975,54 @@
       "required": [
         "version",
         "step"
+      ]
+    },
+    "UpdatedComputer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "restarts"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "version"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fits"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notUpdated"
+            },
+            "problem": {
+              "$ref": "#/$defs/ComputerProblem"
+            }
+          },
+          "required": [
+            "kind",
+            "problem"
+          ]
+        }
       ]
     },
     "Weekday": {

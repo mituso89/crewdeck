@@ -7,6 +7,7 @@ mod window;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
@@ -18,7 +19,7 @@ use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AgentKind, ClipboardPicture, CommandError, CoreAnswer, CoreCommand, DeviceId, DroppedFiles,
     KeyboardView, Keys, NotificationProblem, NotificationsChanged, SetKeyBindings, StartupView,
-    StoreChanged, keys_stay_in_memory,
+    StoreChanged, UpdateView, keys_stay_in_memory,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::DialogExt;
@@ -27,19 +28,23 @@ use tokio::sync::watch;
 pub use attachments::{checked_picture, read_dropped};
 pub use computers::{
     add_computer, check_computer, computer_suggestions, computers, remove_computer,
-    request_on_computer,
+    request_on_computer, update_computer,
 };
 pub use notices::{
     CardWatch, Notice, NoticeError, NoticeService, Notices, OtherCardWatch, SystemNotices,
     WslNotices, notices_for, system_notices,
 };
-pub use updates::{ReadyUpdate, Updates, check_for_update, download_update, update_view};
+pub use updates::{
+    ReadyUpdate, Updates, check_for_update, download_update, start_update, update_view,
+};
 
 type FollowAssistant = Box<dyn Fn(bool) + Send + Sync>;
+type UpdateApp = Box<dyn Fn(bool) -> Option<UpdateView> + Send + Sync>;
 
 struct AppHost {
     notices: Arc<Notices>,
     follow_assistant: FollowAssistant,
+    update: UpdateApp,
 }
 
 impl Host for AppHost {
@@ -49,6 +54,10 @@ impl Host for AppHost {
 
     fn follow_assistant_setting(&self, retry_if_down: bool) {
         (self.follow_assistant)(retry_if_down);
+    }
+
+    fn update(&self, start: bool) -> Option<UpdateView> {
+        (self.update)(start)
     }
 }
 
@@ -62,6 +71,7 @@ struct StateParts {
     inside_wsl: bool,
     notices: Arc<Notices>,
     follow_assistant: FollowAssistant,
+    update: UpdateApp,
 }
 
 pub struct AppState {
@@ -78,6 +88,7 @@ impl AppState {
             check_root.to_path_buf(),
             AgentProfiles::default(),
             Box::new(|_| {}),
+            Box::new(|_| None),
             DeviceId::new(),
         )
     }
@@ -87,6 +98,7 @@ impl AppState {
         check_root: PathBuf,
         profiles: AgentProfiles,
         follow_assistant: FollowAssistant,
+        update: UpdateApp,
         device_id: DeviceId,
     ) -> Result<Self, StoreError> {
         let inside_wsl = inside_wsl();
@@ -102,6 +114,7 @@ impl AppState {
                 inside_wsl,
                 notices: Arc::new(Notices::new(system_notices(inside_wsl))),
                 follow_assistant,
+                update,
             },
         )
     }
@@ -135,6 +148,7 @@ impl AppState {
                 inside_wsl: inside_wsl(),
                 notices,
                 follow_assistant: Box::new(|_| {}),
+                update: Box::new(|_| None),
             },
         )
     }
@@ -150,10 +164,12 @@ impl AppState {
             inside_wsl,
             notices,
             follow_assistant,
+            update,
         } = parts;
         let host = AppHost {
             notices: Arc::clone(&notices),
             follow_assistant,
+            update,
         };
         let core = Core::new(CoreParts {
             store: Arc::new(Store::open(path)?),
@@ -466,6 +482,9 @@ struct StartupLockSlot(std::sync::Mutex<Option<DataDirLock>>);
 #[derive(Default)]
 struct StartupRetrySlot(tokio::sync::Mutex<()>);
 
+#[derive(Default)]
+struct NewerData(AtomicBool);
+
 fn install_ready_state(
     app: &AppHandle,
     data_dir: PathBuf,
@@ -473,11 +492,19 @@ fn install_ready_state(
     device_id: DeviceId,
 ) -> Result<(), StoreError> {
     let follower = app.clone();
+    let updated = app.clone();
     let state = AppState::open_with_system_secrets(
         &data_dir.join(crewdeck_core::DB_FILE),
         cache_dir,
         app.state::<AgentProfiles>().inner().clone(),
         Box::new(move |retry| follow_assistant_setting(follower.clone(), retry)),
+        Box::new(move |start| {
+            Some(if start {
+                start_update(&updated)
+            } else {
+                update_view(&updated)
+            })
+        }),
         device_id,
     )?;
     let core = Arc::clone(&state.core);
@@ -578,7 +605,39 @@ fn current_startup_view(app: &AppHandle) -> StartupView {
         .try_state::<StartupConfig>()
         .map(|config| config.data_dir.to_string_lossy().into_owned())
         .unwrap_or_default();
-    StartupView::Busy { folder }
+    if app.state::<NewerData>().0.load(Ordering::SeqCst) {
+        StartupView::NewerData { folder }
+    } else {
+        StartupView::Busy { folder }
+    }
+}
+
+fn start_with_lock(app: &AppHandle, lock: DataDirLock) -> Result<StartupView, StartupError> {
+    let config = app.state::<StartupConfig>();
+    let device_id = lock.device_id()?;
+    let installed = install_ready_state(
+        app,
+        config.data_dir.clone(),
+        config.cache_dir.clone(),
+        device_id,
+    );
+    let newer_data = matches!(installed, Err(StoreError::DatabaseTooNew { .. }));
+    app.state::<NewerData>()
+        .0
+        .store(newer_data, Ordering::SeqCst);
+    if let Err(error) = installed {
+        if !newer_data {
+            return Err(error.into());
+        }
+        eprintln!("crewdeck: {error}");
+    } else {
+        app.state::<StartupLockSlot>()
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(lock);
+    }
+    Ok(current_startup_view(app))
 }
 
 #[expect(
@@ -600,11 +659,7 @@ async fn retry_startup_command(app: AppHandle) -> Result<StartupView, CommandErr
     if app.try_state::<AppState>().is_some() {
         return Ok(StartupView::Ready);
     }
-    let (data_dir, cache_dir) = {
-        let config = app.state::<StartupConfig>();
-        (config.data_dir.clone(), config.cache_dir.clone())
-    };
-    let lock_dir = data_dir.clone();
+    let lock_dir = app.state::<StartupConfig>().data_dir.clone();
     let attempt = tokio::task::spawn_blocking(move || attempt_startup(&lock_dir))
         .await
         .map_err(|error| CommandError {
@@ -615,19 +670,9 @@ async fn retry_startup_command(app: AppHandle) -> Result<StartupView, CommandErr
         })?;
     match attempt {
         StartupAttempt::Busy { folder } => Ok(StartupView::Busy { folder }),
-        StartupAttempt::Ready(lock) => {
-            let device_id = lock.device_id().map_err(|error| CommandError {
-                message: error.to_string(),
-            })?;
-            install_ready_state(&app, data_dir, cache_dir, device_id)
-                .map_err(|error| command_error(&error))?;
-            app.state::<StartupLockSlot>()
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .replace(lock);
-            Ok(StartupView::Ready)
-        }
+        StartupAttempt::Ready(lock) => start_with_lock(&app, lock).map_err(|error| CommandError {
+            message: error.to_string(),
+        }),
     }
 }
 
@@ -700,6 +745,8 @@ async fn end_agents<R: Runtime>(app: &AppHandle<R>) {
 pub enum StartupError {
     #[error(transparent)]
     DataFolder(#[from] crewdeck_core::Error),
+    #[error(transparent)]
+    Store(#[from] StoreError),
     #[error("{0}")]
     App(String),
 }
@@ -747,10 +794,11 @@ pub fn run() -> Result<(), StartupError> {
             std::fs::create_dir_all(&cache)?;
             app.manage(StartupConfig {
                 data_dir: data_dir.clone(),
-                cache_dir: cache.clone(),
+                cache_dir: cache,
             });
             app.manage(StartupLockSlot::default());
             app.manage(StartupRetrySlot::default());
+            app.manage(NewerData::default());
             app.manage(SeatSlot::default());
             app.manage(AssistantQuit(watch::Sender::new(false)));
             app.manage(TimerSlot::default());
@@ -774,13 +822,7 @@ pub fn run() -> Result<(), StartupError> {
             match attempt_startup(&data_dir)? {
                 StartupAttempt::Busy { .. } => {}
                 StartupAttempt::Ready(lock) => {
-                    let device_id = lock.device_id()?;
-                    app.state::<StartupLockSlot>()
-                        .0
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .replace(lock);
-                    install_ready_state(&app.handle().clone(), data_dir, cache, device_id)?;
+                    start_with_lock(app.handle(), lock)?;
                 }
             }
             Ok(())
@@ -796,6 +838,7 @@ pub fn run() -> Result<(), StartupError> {
             computers::computer_suggestions_command,
             computers::add_computer_command,
             computers::check_computer_command,
+            computers::update_computer_command,
             computers::remove_computer_command,
             computers::other_computers_command,
             computers::other_conversations_command,
@@ -917,6 +960,7 @@ mod tests {
                 follow_assistant: Box::new(move |retry| {
                     follow_assistant_setting(follower.clone(), retry);
                 }),
+                update: Box::new(|_| None),
             },
         )
         .unwrap()

@@ -452,6 +452,35 @@ fn a_run_that_fails_on_a_bad_agent_command_leaves_no_control_file() {
 }
 
 #[test]
+fn a_database_of_a_newer_crewdeck_is_refused_in_plain_words_and_left_alone() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join(crewdeck_core::DB_FILE);
+    let store = Store::open(&path).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(store.close());
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 9999)
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    for args in [&["run"][..], &["tasks"]] {
+        let output = run_cli(data.path(), args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains("made by a newer crewdeck")
+                && stderr.contains("update crewdeck on this computer"),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
 fn a_damaged_database_is_a_one_line_error_and_the_file_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");

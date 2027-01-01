@@ -1013,6 +1013,7 @@ dependencies = [
  "jiff 1.1.0",
  "reqwest",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

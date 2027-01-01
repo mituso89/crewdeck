@@ -32,6 +32,8 @@ const connected: ComputerConnection = {
 const refused = {
   message: "mac-mini refused the sign-in.",
   command: "ssh mac-mini",
+  update: null,
+  versionsDiffer: false,
 };
 
 let list: ComputerView[];
@@ -181,7 +183,7 @@ describe("Settings > Computers", () => {
     await render([
       computer("c1", "build", {
         kind: "notConnected",
-        problem: { message: "The connection to build was lost.", command: null },
+        problem: { message: "The connection to build was lost.", command: null, update: null, versionsDiffer: false },
         tryingAgain: true,
       }),
       computer("c2", "mac-mini", { kind: "notConnected", problem: refused, tryingAgain: false }),

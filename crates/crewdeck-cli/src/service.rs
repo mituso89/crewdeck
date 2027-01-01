@@ -69,6 +69,32 @@ pub(crate) async fn carry_out(command: ServiceCommand, data_dir: &Path) -> Resul
     }
 }
 
+pub(crate) async fn runs_with(data_dir: &Path) -> bool {
+    let runs = if cfg!(target_os = "linux") {
+        match Systemd::find() {
+            Ok(manager) => runs_with_folder(&manager, data_dir).await,
+            Err(error) => Err(error),
+        }
+    } else if cfg!(target_os = "macos") {
+        match Launchd::find().await {
+            Ok(manager) => runs_with_folder(&manager, data_dir).await,
+            Err(error) => Err(error),
+        }
+    } else {
+        Ok(false)
+    };
+    runs.unwrap_or(false)
+}
+
+async fn runs_with_folder<M: ServiceManager>(manager: &M, data_dir: &Path) -> Result<bool, String> {
+    let Some(definition) = read_definition(manager.file())? else {
+        return Ok(false);
+    };
+    let data_dir = data_dir.canonicalize().map_err(|error| error.to_string())?;
+    let folder_arguments = manager.data_dir_arguments(plain_path(&data_dir)?);
+    Ok(definition.contains(&folder_arguments) && manager.state().await?.running)
+}
+
 async fn carry_out_with<M: ServiceManager>(
     manager: &M,
     command: ServiceCommand,

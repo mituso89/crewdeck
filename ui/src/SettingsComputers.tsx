@@ -15,7 +15,8 @@ import {
   publicHostText,
   removeComputerText,
 } from "./computers";
-import { SettingsRow, SwitchControl } from "./SettingsControls";
+import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
+import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
 
@@ -42,22 +43,10 @@ export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
   );
 }
 
-function CommandToRun({ command }: { command: string }) {
-  return (
-    <div className="signin-help">
-      Run this in a terminal:
-      <code className="command-pill">{command}</code>
-      <button type="button" className="copy-btn" onClick={() => void navigator.clipboard.writeText(command)}>
-        Copy
-      </button>
-    </div>
-  );
-}
-
 export function ComputerRow({ computer, actions }: { computer: ComputerView; actions: ComputerActions }) {
   const [removing, setRemoving] = useState(false);
   const { busy, error, setError, run } = useBusyAction();
-  const { connection, name } = computer;
+  const { address, connection, name } = computer;
   const chip = computerChip(computer);
   const missing = connection.kind === "connected" ? missingText(connection.about) : null;
   const keep = () => {
@@ -120,6 +109,13 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
       {!removing && missing && <div className="agent-warning">{missing}</div>}
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
+      )}
+      {!removing && connection.kind !== "connected" && (
+        <UpdateThere
+          address={address}
+          name={name}
+          problem={connection.kind === "notConnected" ? connection.problem : null}
+        />
       )}
       {!removing && connection.kind !== "connecting" && connection.publicHost && (
         <div className="agent-warning">{publicHostText(connection.publicHost)}</div>
@@ -185,6 +181,7 @@ export function AddComputerRow({ actions }: { actions: ComputerActions }) {
           <div role="alert">
             <div className="settings-error">{notAdded.problem.message}</div>
             {notAdded.problem.command && <CommandToRun command={notAdded.problem.command} />}
+            <UpdateThere address={address.trim()} name={address.trim()} problem={notAdded.problem} isNew />
             {notAdded.publicHost && <div className="agent-warning">{publicHostText(notAdded.publicHost)}</div>}
           </div>
         )}

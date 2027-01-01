@@ -12,6 +12,7 @@ use tokio::task::JoinHandle;
 use super::locked;
 use super::problem::LinkProblem;
 use super::ssh::{SshSetup, says_not_found};
+use super::updating::version_problem;
 use super::wire::{
     LINK_ANSWER_MAX_BYTES, LINK_HELLO_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
     LinkHello, LinkRequest, LinkResult,
@@ -45,6 +46,14 @@ impl Drop for Link {
 
 impl Link {
     pub async fn open(setup: &SshSetup, address: &str) -> Result<Self, LinkProblem> {
+        let (link, hello) = Self::reach(setup, address).await?;
+        match hello.outdated() {
+            None => Ok(link),
+            Some(outdated) => Err(version_problem(&link, &outdated).await),
+        }
+    }
+
+    pub async fn reach(setup: &SshSetup, address: &str) -> Result<(Self, LinkHello), LinkProblem> {
         let ssh = setup.ready().await?;
         let mut tree = ssh.start(address)?;
         let (Some(input), Some(output), Some(errors)) =
@@ -58,11 +67,11 @@ impl Link {
             output: BufReader::new(output),
             errors: tokio::spawn(read_kept(errors, ERRORS_MAX_BYTES)),
         };
-        tokio::time::timeout(OPEN_WAIT, opening.greeting())
+        let hello = tokio::time::timeout(OPEN_WAIT, opening.greeting())
             .await
             .unwrap_or_else(|_| Err(LinkProblem::too_slow(address)))?;
         let Opening { tree, output, .. } = opening;
-        Ok(Self::running(address, tree, input, output))
+        Ok((Self::running(address, tree, input, output), hello))
     }
 
     fn running(
@@ -92,6 +101,10 @@ impl Link {
             ended,
             running,
         }
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
     }
 
     pub async fn ask(&self, ask: LinkAsk) -> Result<LinkResult, LinkProblem> {
@@ -159,7 +172,7 @@ struct Opening<'a> {
 }
 
 impl Opening<'_> {
-    async fn greeting(&mut self) -> Result<(), LinkProblem> {
+    async fn greeting(&mut self) -> Result<LinkHello, LinkProblem> {
         for _ in 0..LINES_BEFORE_HELLO {
             let Some(line) = next_line(&mut self.output, LINK_HELLO_MAX_BYTES).await else {
                 return Err(self.ended().await);
@@ -168,7 +181,7 @@ impl Opening<'_> {
                 return Err(LinkProblem::no_cli(self.address));
             }
             if let Some(hello) = parsed::<LinkHello>(&line) {
-                return LinkProblem::of_versions(self.address, &hello).map_or(Ok(()), Err);
+                return Ok(hello);
             }
         }
         Err(LinkProblem::broken(self.address))

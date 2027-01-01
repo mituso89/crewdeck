@@ -8,6 +8,7 @@ mod place;
 mod problem;
 mod saved;
 mod ssh;
+mod updating;
 mod wire;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,6 +17,7 @@ use crewdeck_store::Store;
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, Computer, ComputerConnection, ComputerId,
     ComputerView, CoreAnswer, CoreCommand, DeviceId, OtherComputer, OtherConversation,
+    UpdateComputer, UpdatedComputer,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -30,9 +32,10 @@ use place::{Place, Seen, Signals};
 use saved::SavedComputers;
 pub use ssh::SshSetup;
 use ssh::computer_address;
+use updating::{UPDATE_WAIT, update_there};
 pub use wire::{
-    LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal,
-    LinkRequest, LinkResult,
+    CliInstall, CliPackage, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
+    LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion,
 };
 
 pub struct Computers {
@@ -211,6 +214,24 @@ impl Computers {
         place.show(ComputerConnection::Connecting);
         place.wake.notify_one();
         Ok(self.list())
+    }
+
+    pub async fn update_there(
+        &self,
+        input: &UpdateComputer,
+    ) -> Result<UpdatedComputer, CommandError> {
+        let address =
+            computer_address(&input.address).map_err(|message| CommandError { message })?;
+        let updated = update_there(&self.setup, &address, UPDATE_WAIT).await;
+        for kept in self.kept().iter() {
+            if kept.place.computer.address == address {
+                if !matches!(updated, UpdatedComputer::NotUpdated { .. }) {
+                    kept.place.show(ComputerConnection::Connecting);
+                }
+                kept.place.wake.notify_one();
+            }
+        }
+        Ok(updated)
     }
 
     pub async fn remove(&self, id: ComputerId) -> Result<Vec<ComputerView>, CommandError> {

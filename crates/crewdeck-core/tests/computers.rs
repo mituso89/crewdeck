@@ -5,6 +5,9 @@
     reason = "test helpers fail fast on setup errors"
 )]
 
+#[path = "computers/updating.rs"]
+mod updating;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -19,7 +22,7 @@ use crewdeck_types::{
 };
 use tempfile::TempDir;
 
-const HELLO: &str = r#"echo '{"crewdeckLink":2,"version":"0.7.0"}'"#;
+const HELLO: &str = r#"echo '{"crewdeckLink":3,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {

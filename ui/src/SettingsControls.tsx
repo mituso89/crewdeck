@@ -164,3 +164,15 @@ export function ModelPicker({ value, choices, canType, disabled, ariaLabel, onCh
     </SettingsSelect>
   );
 }
+
+export function CommandToRun({ intro = "Run this in a terminal:", command }: { intro?: ReactNode; command: string }) {
+  return (
+    <div className="signin-help">
+      {intro}
+      <code className="command-pill">{command}</code>
+      <button type="button" className="copy-btn" onClick={() => void navigator.clipboard.writeText(command)}>
+        Copy
+      </button>
+    </div>
+  );
+}

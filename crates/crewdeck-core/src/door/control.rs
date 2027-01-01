@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use crewdeck_types::DeviceId;
 use serde::{Deserialize, Serialize};
 
+use crate::LinkVersion;
+
 pub const CONTROL_FILE: &str = "cli-control.json";
 const TOKEN_BYTES: usize = 32;
 
@@ -15,6 +17,8 @@ pub struct Control {
     pub url: String,
     pub token: String,
     pub device_id: DeviceId,
+    #[serde(default)]
+    pub running: LinkVersion,
 }
 
 pub(super) struct ControlFile(PathBuf);

@@ -17,7 +17,8 @@ use crewdeck_types::{
     SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
     SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation,
     SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task,
-    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateDirection, UpdateView,
+    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateComputer, UpdateDirection, UpdateView,
+    UpdatedComputer,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -143,6 +144,8 @@ fn schema_document() -> Value {
     generator.subschema_for::<ComputerView>();
     generator.subschema_for::<AddComputer>();
     generator.subschema_for::<AddedComputer>();
+    generator.subschema_for::<UpdateComputer>();
+    generator.subschema_for::<UpdatedComputer>();
     generator.subschema_for::<OtherComputer>();
     generator.subschema_for::<OtherConversation>();
     generator.subschema_for::<AllowAndRemember>();

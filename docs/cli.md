@@ -592,7 +592,9 @@ It reads one JSON request per line from standard input, passes each one to the r
 It can work on several requests at once, so answers can come in another order; each one carries the number of its request.
 While [`let-computers-in`](#let-computers-in-onoff) is off, every answer is a refusal.
 When no core is running, the answer says so and the command does not fail.
-It ends when standard input ends.
+Before the first answer it prints one line with its own connection version and that of the running core; see [Versions and updates](computers.md#versions-and-updates).
+When these two differ, it answers only the question about an update; any other request ends it with an error.
+Otherwise it ends when standard input ends.
 
 ## Process model
 
@@ -603,7 +605,7 @@ The core that [`service`](#service) starts is a `crewdeck-cli run` core too, so 
 A second `run` on a locked data folder exits with the one-line error `crewdeck is already running on this data folder (<data>)`.
 A second app on that folder opens its window with a notice and a retry button instead.
 Both retry the lock for up to two seconds so a short `say` or `answer` probe cannot make startup fail.
-While `run` owns the lock, it removes any stale control files, starts a private loopback control API (the door), and writes `<data>/cli-control.json` with its URL and bearer token.
+While `run` owns the lock, it removes any stale control files, starts a private loopback control API (the door), and writes `<data>/cli-control.json` with its URL, bearer token, and connection version.
 The control API is available while the assistant is still starting, so messages and answers queue durably in the inbox.
 The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.

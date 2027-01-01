@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_core::{
@@ -10,7 +11,7 @@ use crewdeck_core::{
 };
 use crewdeck_types::{
     AGENT_SESSION_VAR, CommandError, CoreAnswer, CoreCommand, CoreReply, CoreRequest, DeviceId,
-    NotificationProblem,
+    NotificationProblem, UpdateStep, UpdateView,
 };
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 use reqwest::{Response, StatusCode};
@@ -29,6 +30,25 @@ impl Host for QuietHost {
     }
 
     fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+}
+
+struct HostWithUpdater(AtomicBool);
+
+impl Host for HostWithUpdater {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+
+    fn update(&self, start: bool) -> Option<UpdateView> {
+        self.0.fetch_or(start, Ordering::SeqCst);
+        Some(UpdateView {
+            version: "0.7.0".to_owned(),
+            block: None,
+            step: UpdateStep::Checking,
+        })
+    }
 }
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -154,6 +174,7 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
             LinkAsk::About,
             LinkAsk::Changed { after: None },
             LinkAsk::Request { request: snapshot },
+            LinkAsk::Update { start: false },
         ] {
             let answer: LinkResult = post(&control, "/link", &control.token, &ask)
                 .await
@@ -176,9 +197,46 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
                 LinkResult::Reply { .. } => {
                     assert!(let_in && matches!(ask, LinkAsk::Request { .. }));
                 }
+                LinkResult::Update { app, .. } => {
+                    assert!(let_in && matches!(ask, LinkAsk::Update { .. }));
+                    assert_eq!(app, None);
+                }
                 LinkResult::NotDone { error } => panic!("{error:?}"),
             }
         }
+    }
+    door.close().await;
+    core.store.close().await;
+}
+
+#[tokio::test]
+async fn only_a_connected_computer_that_is_let_in_starts_the_update_of_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(HostWithUpdater(AtomicBool::new(false)));
+    let core = open_core(dir.path(), Arc::clone(&host) as Arc<dyn Host>);
+    let door = open_door(&core, DeviceId::new()).await;
+    let control = control(dir.path());
+    for (let_in, start, started) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        core.store
+            .writer()
+            .set_let_computers_in(let_in)
+            .await
+            .unwrap();
+        let ask = LinkAsk::Update { start };
+        let answer: LinkResult = post(&control, "/link", &control.token, &ask)
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            matches!(answer, LinkResult::Update { app: Some(_), .. }),
+            let_in
+        );
+        assert_eq!(host.0.load(Ordering::SeqCst), started);
     }
     door.close().await;
     core.store.close().await;

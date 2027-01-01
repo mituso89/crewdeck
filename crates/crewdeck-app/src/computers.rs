@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, ComputerId, ComputerView, CoreAnswer, CoreCommand,
-    OtherComputer, OtherConversation,
+    OtherComputer, OtherConversation, UpdateComputer, UpdatedComputer,
 };
 use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
@@ -26,6 +26,18 @@ pub async fn add_computer(
         .core
         .checks
         .unless_quit(async move { computers.add(&input).await })
+        .await?
+}
+
+pub async fn update_computer(
+    state: &AppState,
+    input: UpdateComputer,
+) -> Result<UpdatedComputer, CommandError> {
+    let computers = Arc::clone(&state.computers);
+    state
+        .core
+        .checks
+        .unless_quit(async move { computers.update_there(&input).await })
         .await?
 }
 
@@ -83,6 +95,14 @@ pub(crate) async fn add_computer_command(
     input: AddComputer,
 ) -> Result<AddedComputer, CommandError> {
     add_computer(&state, input).await
+}
+
+#[tauri::command(rename = "update_computer")]
+pub(crate) async fn update_computer_command(
+    state: tauri::State<'_, AppState>,
+    input: UpdateComputer,
+) -> Result<UpdatedComputer, CommandError> {
+    update_computer(&state, input).await
 }
 
 #[tauri::command(rename = "check_computer")]

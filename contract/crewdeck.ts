@@ -190,6 +190,8 @@ export type ComputerId = string;
 export interface ComputerProblem {
   message: string;
   command?: string | null;
+  update?: UpdateThere | null;
+  versionsDiffer: boolean;
 }
 
 export type ComputerTool = "git" | "gh";
@@ -927,7 +929,8 @@ export interface Snapshot {
 
 export type StartupView =
   | { kind: "ready" }
-  | { kind: "busy"; folder: string };
+  | { kind: "busy"; folder: string }
+  | { kind: "newerData"; folder: string };
 
 export interface SteerTask {
   taskId: TaskId;
@@ -1055,6 +1058,10 @@ export type TimerId = string;
 
 export type UpdateBlock = "debianPackage" | "unpackedAppImage" | "notInstalled";
 
+export interface UpdateComputer {
+  address: string;
+}
+
 export interface UpdateDirection {
   directionId: DirectionId;
   projectId?: ProjectId | null;
@@ -1070,11 +1077,20 @@ export type UpdateStep =
   | { kind: "installing"; version: string }
   | { kind: "failed"; message: string };
 
+export type UpdateThere =
+  | { kind: "button" }
+  | { kind: "command"; command: string; startAgain: boolean };
+
 export interface UpdateView {
   version: string;
   block?: UpdateBlock | null;
   step: UpdateStep;
 }
+
+export type UpdatedComputer =
+  | { kind: "restarts"; version: string }
+  | { kind: "fits" }
+  | { kind: "notUpdated"; problem: ComputerProblem };
 
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";
 
