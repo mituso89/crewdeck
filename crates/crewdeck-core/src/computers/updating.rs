@@ -16,9 +16,18 @@ const DOWNLOADS: &str = "https://github.com/mituso89/crewdeck/releases/download"
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const START_AGAIN: &str = "If it is updated already, start it again there.";
 
-enum NoAnswer {
-    Refused(LinkProblem),
-    Failed(LinkProblem),
+struct NoAnswer {
+    refusal: Option<LinkRefusal>,
+    problem: LinkProblem,
+}
+
+impl From<LinkProblem> for NoAnswer {
+    fn from(problem: LinkProblem) -> Self {
+        Self {
+            refusal: None,
+            problem,
+        }
+    }
 }
 
 type Updater = (Option<UpdateView>, Option<CliInstall>);
@@ -26,18 +35,14 @@ type Updater = (Option<UpdateView>, Option<CliInstall>);
 async fn ask(link: &Link, start: bool) -> Result<Updater, NoAnswer> {
     match link
         .ask_within(LinkAsk::Update { start }, ANSWER_WAIT)
-        .await
+        .await?
     {
-        Ok(LinkResult::Update { app, cli }) => Ok((app, cli)),
-        Ok(LinkResult::Refused { reason, message }) => {
-            let refusal = LinkProblem::of_refusal(link.address(), reason, &message);
-            Err(match reason {
-                LinkRefusal::Failed => NoAnswer::Failed(refusal),
-                _ => NoAnswer::Refused(refusal),
-            })
-        }
-        Ok(_) => Err(NoAnswer::Failed(LinkProblem::broken(link.address()))),
-        Err(problem) => Err(NoAnswer::Failed(problem)),
+        LinkResult::Update { app, cli } => Ok((app, cli)),
+        LinkResult::Refused { reason, message } => Err(NoAnswer {
+            refusal: Some(reason),
+            problem: LinkProblem::of_refusal(link.address(), reason, &message),
+        }),
+        _ => Err(LinkProblem::broken(link.address()).into()),
     }
 }
 
@@ -55,8 +60,13 @@ pub(super) async fn with_way_to_update(
             ..problem
         },
         Ok((app, cli)) => by_command(problem, app.as_ref(), cli),
-        Err(NoAnswer::Refused(refusal)) => problem.and(&refusal.message),
-        Err(NoAnswer::Failed(_)) => problem.and(START_AGAIN),
+        Err(no_answer) => LinkProblem {
+            kind: ProblemKind::Refused,
+            ..match no_answer.refusal {
+                None | Some(LinkRefusal::Failed) => problem.and(START_AGAIN),
+                Some(_) => problem.and(&no_answer.problem.message),
+            }
+        },
     }
 }
 
@@ -84,21 +94,32 @@ async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, Link
     }
     let mut start = true;
     let mut coming = None;
+    let mut installing = false;
     loop {
-        let (app, cli) = match (ask(&link, start).await, coming.take()) {
-            (Ok(updater), version) => {
-                coming = version;
-                updater
+        let (app, cli) = match ask(&link, start).await {
+            Ok(updater) => updater,
+            Err(no_answer) => {
+                let closed = match no_answer.refusal {
+                    Some(LinkRefusal::TurnedOff) => false,
+                    Some(_) => true,
+                    None => installing,
+                };
+                return match coming {
+                    Some(version) if closed => Ok(UpdatedComputer::Restarts { version }),
+                    _ if no_answer.refusal.is_none() && !start => Err(LinkProblem {
+                        update: Some(UpdateThere::Button),
+                        ..LinkProblem::lost(address).and("The update may still go on there.")
+                    }),
+                    _ => Err(problem.and(&no_answer.problem.message)),
+                };
             }
-            (Err(_), Some(version)) => return Ok(UpdatedComputer::Restarts { version }),
-            (Err(NoAnswer::Refused(refusal)), None) => return Err(problem.and(&refusal.message)),
-            (Err(NoAnswer::Failed(failure)), None) => return Err(problem.and(&failure.message)),
         };
         start = false;
         let step = match app {
             Some(app) if app.block.is_none() => app.step,
             app => return Err(by_command(problem, app.as_ref(), cli)),
         };
+        installing = matches!(step, UpdateStep::Installing { .. });
         match step {
             UpdateStep::Downloading { version, .. } | UpdateStep::Installing { version } => {
                 coming = Some(plain(&version));
@@ -187,7 +208,7 @@ fn command(cli: CliInstall) -> Option<String> {
             let folder = format!("crewdeck-cli_{VERSION}_linux_{arch}");
             let file = format!("{folder}.tar.gz");
             let install = format!(
-                "tar -xzf {file} && {sudo}install {folder}/crewdeck-cli \"$(command -v crewdeck-cli)\""
+                "tar -xzf {file} && {sudo}install {folder}/crewdeck-cli \"$(readlink -f \"$(command -v crewdeck-cli)\")\""
             );
             (file, install, "crewdeck-cli".to_owned())
         }
@@ -236,13 +257,13 @@ mod tests {
                 CliPackage::LinuxX64,
                 true,
                 true,
-                "crewdeck-cli_1.2.3_linux_x64.tar.gz && tar -xzf crewdeck-cli_1.2.3_linux_x64.tar.gz && sudo install crewdeck-cli_1.2.3_linux_x64/crewdeck-cli \"$(command -v crewdeck-cli)\" && crewdeck-cli service off && crewdeck-cli service on",
+                "crewdeck-cli_1.2.3_linux_x64.tar.gz && tar -xzf crewdeck-cli_1.2.3_linux_x64.tar.gz && sudo install crewdeck-cli_1.2.3_linux_x64/crewdeck-cli \"$(readlink -f \"$(command -v crewdeck-cli)\")\" && crewdeck-cli service off && crewdeck-cli service on",
             ),
             (
                 CliPackage::LinuxArm64,
                 false,
                 false,
-                "crewdeck-cli_1.2.3_linux_arm64.tar.gz && tar -xzf crewdeck-cli_1.2.3_linux_arm64.tar.gz && install crewdeck-cli_1.2.3_linux_arm64/crewdeck-cli \"$(command -v crewdeck-cli)\"",
+                "crewdeck-cli_1.2.3_linux_arm64.tar.gz && tar -xzf crewdeck-cli_1.2.3_linux_arm64.tar.gz && install crewdeck-cli_1.2.3_linux_arm64/crewdeck-cli \"$(readlink -f \"$(command -v crewdeck-cli)\")\"",
             ),
             (
                 CliPackage::Debian,
@@ -268,6 +289,49 @@ mod tests {
                 format!("{from}/{expected}")
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_command_replaces_the_file_that_a_link_on_the_path_leads_to() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for folder in ["on-path", "unpacked", "tools"] {
+            std::fs::create_dir(at(folder)).unwrap();
+        }
+        let program = |name: &str, text: &str| {
+            std::fs::write(at(name), text).unwrap();
+            std::fs::set_permissions(at(name), PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        program("unpacked/crewdeck-cli", "old");
+        symlink(at("unpacked/crewdeck-cli"), at("on-path/crewdeck-cli")).unwrap();
+        program(
+            "tools/curl",
+            "#!/bin/sh\nfile=${2##*/}\nfolder=${file%.tar.gz}\nmkdir \"$folder\"\nprintf new > \"$folder/crewdeck-cli\"\ntar -czf \"$file\" \"$folder\"\n",
+        );
+
+        let ran = std::process::Command::new("sh")
+            .args(["-c", &command_for(CliPackage::LinuxX64, false, false)])
+            .env("TMPDIR", dir.path())
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}:/usr/bin:/bin",
+                    at("on-path").display(),
+                    at("tools").display()
+                ),
+            )
+            .output()
+            .unwrap();
+
+        assert!(ran.status.success(), "{ran:?}");
+        assert!(at("on-path/crewdeck-cli").is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(at("unpacked/crewdeck-cli")).unwrap(),
+            "new"
+        );
     }
 
     #[test]

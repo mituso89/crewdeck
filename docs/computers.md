@@ -122,11 +122,12 @@ The same is shown under `Add a computer` when a computer could not be added for 
 The app there downloads its newest release, closes and opens again, and this computer then connects by itself.
 Crewmates there stop with it and go on after the restart.
 When that release is newer than crewdeck here, the row can then name this computer as the one to update.
+When the connection is lost before the install starts, the row says so, and the update may still go on there.
 Nothing is ever updated without a press.
 
 The command downloads the version that runs on this computer from crewdeck's releases on GitHub and puts it in the place of the old one.
 It fits how crewdeck was installed there: the Linux download with only the CLI, the Debian package, or the macOS app in one of the two Applications folders.
-When crewdeck runs there as [a service](no-screen.md), the command also starts it again; otherwise the row tells you to do it.
+When crewdeck runs there as [a service](no-screen.md) on its default data folder, the command also starts it again; otherwise the row tells you to do it.
 This computer writes the command itself and takes no text for it from the other computer.
 
 - crewdeck there must be running and must [let your other computers in](#let-your-other-computers-in), also for an update.

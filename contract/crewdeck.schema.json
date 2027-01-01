@@ -878,10 +878,14 @@
               "type": "null"
             }
           ]
+        },
+        "versionsDiffer": {
+          "type": "boolean"
         }
       },
       "required": [
-        "message"
+        "message",
+        "versionsDiffer"
       ]
     },
     "ComputerTool": {

@@ -18,6 +18,7 @@ type BeforeInstaller = Arc<dyn Fn() + Send + Sync>;
 struct Progress {
     step: Option<UpdateStep>,
     found: Option<Update>,
+    install_found: bool,
     installing: bool,
     quitting: bool,
 }
@@ -70,22 +71,32 @@ impl Updates {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn begin_check(&self) -> bool {
+    fn begin_check(&self, install_found: bool) -> bool {
         let mut progress = self.progress();
+        if progress.step == Some(UpdateStep::Checking) {
+            progress.install_found |= install_found;
+            return false;
+        }
         let busy = matches!(
             progress.step,
-            Some(
-                UpdateStep::Checking
-                    | UpdateStep::Downloading { .. }
-                    | UpdateStep::Installing { .. }
-            )
+            Some(UpdateStep::Downloading { .. } | UpdateStep::Installing { .. })
         );
         if busy || self.target.is_err() {
             return false;
         }
         progress.found = None;
+        progress.install_found = install_found;
         progress.step = Some(UpdateStep::Checking);
         true
+    }
+
+    fn end_check(&self, update: Update) -> bool {
+        let mut progress = self.progress();
+        progress.step = Some(UpdateStep::Available {
+            version: update.version.clone(),
+        });
+        progress.found = Some(update);
+        progress.install_found
     }
 
     fn begin_download(&self) -> Option<Update> {
@@ -199,7 +210,7 @@ async fn find_update<R: Runtime>(
 }
 
 pub async fn check_for_update<R: Runtime>(app: &AppHandle<R>) -> UpdateView {
-    if app.state::<Updates>().begin_check() {
+    if app.state::<Updates>().begin_check(false) {
         finish_check(app).await;
     }
     update_view(app)
@@ -213,9 +224,11 @@ async fn finish_check<R: Runtime>(app: &AppHandle<R>) {
     announce(app);
     match find_update(app, target).await {
         Ok(Some(update)) => {
-            let version = update.version.clone();
-            updates.progress().found = Some(update);
-            move_to(app, UpdateStep::Available { version });
+            let install = updates.end_check(update);
+            announce(app);
+            if install {
+                tauri::async_runtime::spawn(install_update(app.clone()));
+            }
         }
         Ok(None) => move_to(app, UpdateStep::UpToDate),
         Err(error) => fail(app, &error, check_message(&error)),
@@ -223,12 +236,9 @@ async fn finish_check<R: Runtime>(app: &AppHandle<R>) {
 }
 
 pub fn start_update<R: Runtime>(app: &AppHandle<R>) -> UpdateView {
-    if app.state::<Updates>().begin_check() {
+    if app.state::<Updates>().begin_check(true) {
         let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            finish_check(&app).await;
-            install_update(app).await;
-        });
+        tauri::async_runtime::spawn(async move { finish_check(&app).await });
     }
     update_view(app)
 }

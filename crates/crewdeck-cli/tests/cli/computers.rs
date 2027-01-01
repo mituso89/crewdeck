@@ -3,7 +3,7 @@
 mod one_window;
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -557,6 +557,61 @@ async fn a_cli_with_an_older_connection_version_is_named_with_the_command_to_upd
         refused.message.contains("does not let other computers in"),
         "{refused:?}"
     );
+}
+
+#[test]
+fn only_a_service_on_the_default_data_folder_is_one_the_command_can_start_again() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let systemctl = side.path("systemd/systemctl");
+    fs::create_dir_all(side.path("systemd/user")).unwrap();
+    fs::write(
+        &systemctl,
+        "#!/bin/sh\ncase \"$*\" in *ActiveState*) echo active;; *UnitFileState*) echo enabled;; esac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    let folder = side.data_dir().canonicalize().unwrap();
+    fs::write(
+        side.path("systemd/user/crewdeck.service"),
+        format!(
+            "[Service]\nExecStart=:\"/bin/crewdeck-cli\" --data-dir \"{}\" run\n",
+            folder.display()
+        ),
+    )
+    .unwrap();
+
+    for (data_home, runs_as_service) in [("data", true), ("other-data", false)] {
+        let mut command = cli_command(&side.data_dir());
+        let mut connect = command
+            .arg("connect")
+            .env("XDG_CONFIG_HOME", side.dir.path())
+            .env("XDG_DATA_HOME", side.path(data_home))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", side.path("systemd").display()),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = connect.stdin.take().unwrap();
+        input
+            .write_all(b"{\"id\":1,\"ask\":{\"kind\":\"update\",\"start\":false}}\n")
+            .unwrap();
+        let answer = BufReader::new(connect.stdout.take().unwrap())
+            .lines()
+            .nth(1)
+            .unwrap()
+            .unwrap();
+        drop(input);
+        connect.wait().unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            answer["result"]["cli"]["runsAsService"], runs_as_service,
+            "{data_home}: {answer}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

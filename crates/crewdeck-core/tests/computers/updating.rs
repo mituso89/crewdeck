@@ -7,6 +7,12 @@ use super::OtherSide;
 const OLDER: &str = r#"{"crewdeckLink":1,"version":"0.6.9"}"#;
 const CLI: &str = r#"{"package":"linuxX64","needsAdmin":true,"runsAsService":true}"#;
 
+const DOWNLOADING: &str = r#"{"kind":"downloading","version":"0.9.0","percent":40}"#;
+
+fn refused(reason: &str) -> String {
+    format!(r#"{{"kind":"refused","reason":"{reason}","message":""}}"#)
+}
+
 fn app(step: &str) -> String {
     format!(
         r#"{{"kind":"update","app":{{"version":"0.6.9","block":null,"step":{step}}},"cli":{CLI}}}"#
@@ -155,8 +161,7 @@ async fn a_crewdeck_there_that_does_not_answer_still_names_the_computer_to_updat
         ("notRunning", "crewdeck is not running on mac-mini"),
         ("turnedOff", "does not let other computers in"),
     ] {
-        let refused = format!(r#"{{"kind":"refused","reason":"{reason}","message":""}}"#);
-        let side = side_that_answers(OLDER, std::slice::from_ref(&refused));
+        let side = side_that_answers(OLDER, &[refused(reason)]);
         let problem = side.problem().await;
         assert!(
             problem.message.contains("Update crewdeck on mac-mini.")
@@ -175,7 +180,8 @@ async fn a_press_starts_the_update_once_and_follows_it_until_the_app_closes() {
         OLDER,
         &[
             app(r#"{"kind":"checking"}"#),
-            app(r#"{"kind":"downloading","version":"0.9.0","percent":40}"#),
+            app(DOWNLOADING),
+            refused("notRunning"),
         ],
     );
     let restarts = UpdatedComputer::Restarts {
@@ -186,14 +192,60 @@ async fn a_press_starts_the_update_once_and_follows_it_until_the_app_closes() {
     assert_eq!(asked.matches(r#""start":true"#).count(), 1, "{asked}");
     assert_eq!(asked.matches(r#""start":false"#).count(), 2, "{asked}");
 
-    let side = side_that_answers(
-        OLDER,
-        &[
-            app(r#"{"kind":"installing","version":"0.9.0"}"#),
-            app(r#"{"kind":"idle"}"#),
-        ],
-    );
-    assert_eq!(side.update().await, restarts);
+    let installing = app(r#"{"kind":"installing","version":"0.9.0"}"#);
+    for answers in [
+        vec![app(DOWNLOADING), refused("cannotAnswerOthers")],
+        vec![app(DOWNLOADING), refused("failed")],
+        vec![installing.clone(), app(r#"{"kind":"idle"}"#)],
+        vec![installing],
+    ] {
+        let side = side_that_answers(OLDER, &answers);
+        assert_eq!(side.update().await, restarts, "{answers:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_connection_lost_before_the_install_is_not_called_a_restart() {
+    for step in [DOWNLOADING, r#"{"kind":"checking"}"#] {
+        let side = side_that_answers(OLDER, &[app(step)]);
+        assert_eq!(
+            side.not_updated().await,
+            (
+                "The connection to mac-mini was lost. The update may still go on there.".to_owned(),
+                Some(UpdateThere::Button)
+            ),
+            "{step}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_switch_turned_off_during_the_update_is_a_refusal() {
+    for step in [DOWNLOADING, r#"{"kind":"installing","version":"0.9.0"}"#] {
+        let side = side_that_answers(OLDER, &[app(step), refused("turnedOff")]);
+        let (message, update) = side.not_updated().await;
+        assert!(
+            message.contains("does not let other computers in"),
+            "{message}"
+        );
+        assert_eq!(update, None);
+    }
+}
+
+#[tokio::test]
+async fn only_an_answer_about_the_versions_counts_as_a_version_problem() {
+    let newer = r#"{"crewdeckLink":99,"version":"9.9.9"}"#;
+    for (hello, answers, versions_differ) in [
+        (OLDER, vec![app(r#"{"kind":"idle"}"#)], true),
+        (OLDER, vec![only_cli(CLI)], true),
+        (OLDER, vec![blocked_app("notInstalled")], true),
+        (newer, vec![], true),
+        (OLDER, vec![refused("notRunning")], false),
+        (OLDER, vec![], false),
+    ] {
+        let problem = side_that_answers(hello, &answers).problem().await;
+        assert_eq!(problem.versions_differ, versions_differ, "{problem:?}");
+    }
 }
 
 #[tokio::test]

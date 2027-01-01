@@ -18,6 +18,13 @@ const older: ComputerProblem = {
   message: "crewdeck 0.7.0 on mac-mini and crewdeck 0.8.0 here cannot talk to each other. Update crewdeck on mac-mini.",
   command: null,
   update: { kind: "button" },
+  versionsDiffer: true,
+};
+const notRunning: ComputerProblem = {
+  message: "crewdeck is not running on mac-mini.",
+  command: null,
+  update: null,
+  versionsDiffer: false,
 };
 const byCommand: ComputerProblem = {
   ...older,
@@ -96,11 +103,34 @@ describe("a computer with an older crewdeck", () => {
     expect(update()?.disabled).toBe(true);
     expect(text()).toContain("Updating there...");
 
-    await change([row({ message: "crewdeck is not running on mac-mini.", command: null, update: null })]);
+    await change([row(notRunning)]);
     expect(text()).toContain("Updating there...");
     await act(async () => finish({ kind: "restarts", version: "0.8.0" }));
     expect(text()).toContain("crewdeck on mac-mini closed to install version 0.8.0 and opens again.");
     expect(update()).toBeNull();
+  });
+
+  it.each([
+    ["the same button", older],
+    ["a command", byCommand],
+    ["this computer as the one to update", { ...older, message: "Update crewdeck on this computer.", update: null }],
+  ])("shows %s when the versions still differ after the restart", async (_, next) => {
+    const closed = "closed to install version 0.8.0";
+    await render([row(older)]);
+    await act(async () => update()?.click());
+    await act(async () => finish({ kind: "restarts", version: "0.8.0" }));
+    await change([row(older)]);
+    expect(text()).toContain(closed);
+    await change([{ ...row(older), connection: { kind: "connecting" } }]);
+    expect(text()).toContain(closed);
+    await change([row(notRunning)]);
+    expect(text()).toContain(closed);
+
+    await change([row(next)]);
+    expect(text()).not.toContain(closed);
+    expect(text()).toContain(next.message);
+    expect(update() !== null).toBe(next.update?.kind === "button");
+    expect(container.querySelector(".command-pill") !== null).toBe(next.update?.kind === "command");
   });
 
   it("says why it was not updated and can be pressed again", async () => {

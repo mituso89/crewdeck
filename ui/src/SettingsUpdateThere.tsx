@@ -10,12 +10,20 @@ import { useBusyAction } from "./useBusyAction";
 interface UpdateThereProps {
   address: string;
   name: string;
-  update: ComputerProblem["update"];
+  problem: ComputerProblem | null;
   isNew?: boolean;
 }
 
-export function UpdateThere({ address, name, update, isNew = false }: UpdateThereProps) {
+export function UpdateThere({ address, name, problem, isNew = false }: UpdateThereProps) {
   const [updated, setUpdated] = useState<UpdatedComputer | null>(null);
+  const reported = JSON.stringify(problem);
+  const [lastReported, setLastReported] = useState(reported);
+  if (reported !== lastReported) {
+    setLastReported(reported);
+    if (problem?.versionsDiffer) {
+      setUpdated(null);
+    }
+  }
   const { busy, error, run } = useBusyAction();
   const start = () => {
     setUpdated(null);
@@ -28,14 +36,14 @@ export function UpdateThere({ address, name, update, isNew = false }: UpdateTher
       </div>
     );
   }
-  const problem = updated?.problem;
-  const way = problem ? problem.update : update;
+  const notUpdated = updated?.problem;
+  const way = (notUpdated ?? problem)?.update;
   return (
     <>
       {error && <div className="settings-error">{error}</div>}
-      {problem && (
+      {notUpdated && (
         <div className="settings-error" role="alert">
-          {problem.message}
+          {notUpdated.message}
         </div>
       )}
       {(busy || way?.kind === "button") && (

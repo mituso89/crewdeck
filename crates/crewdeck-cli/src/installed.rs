@@ -20,8 +20,17 @@ pub(crate) async fn cli_install(data_dir: &Path) -> CliInstall {
     CliInstall {
         package,
         needs_admin,
-        runs_as_service: service::runs_with(data_dir).await,
+        runs_as_service: is_default(data_dir) && service::runs_with(data_dir).await,
     }
+}
+
+fn is_default(data_dir: &Path) -> bool {
+    let default = crewdeck_core::default_data_dir().and_then(|folder| folder.canonicalize().ok());
+    default.is_some_and(|default| {
+        data_dir
+            .canonicalize()
+            .is_ok_and(|folder| folder == default)
+    })
 }
 
 fn mac_app(program: &Path) -> Option<&Path> {

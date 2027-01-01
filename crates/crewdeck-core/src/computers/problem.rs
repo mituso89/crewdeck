@@ -70,6 +70,7 @@ impl LinkProblem {
             message: self.message.clone(),
             command,
             update: self.update.clone(),
+            versions_differ: self.kind == ProblemKind::Versions,
         }
     }
 

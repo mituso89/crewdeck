@@ -225,6 +225,9 @@ impl Computers {
         let updated = update_there(&self.setup, &address).await;
         for kept in self.kept().iter() {
             if kept.place.computer.address == address {
+                if !matches!(updated, UpdatedComputer::NotUpdated { .. }) {
+                    kept.place.show(ComputerConnection::Connecting);
+                }
                 kept.place.wake.notify_one();
             }
         }

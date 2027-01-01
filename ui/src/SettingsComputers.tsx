@@ -110,8 +110,12 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
       )}
-      {!removing && connection.kind === "notConnected" && (
-        <UpdateThere address={address} name={name} update={connection.problem.update} />
+      {!removing && connection.kind !== "connected" && (
+        <UpdateThere
+          address={address}
+          name={name}
+          problem={connection.kind === "notConnected" ? connection.problem : null}
+        />
       )}
       {!removing && connection.kind !== "connecting" && connection.publicHost && (
         <div className="agent-warning">{publicHostText(connection.publicHost)}</div>
@@ -177,7 +181,7 @@ export function AddComputerRow({ actions }: { actions: ComputerActions }) {
           <div role="alert">
             <div className="settings-error">{notAdded.problem.message}</div>
             {notAdded.problem.command && <CommandToRun command={notAdded.problem.command} />}
-            <UpdateThere address={address.trim()} name={address.trim()} update={notAdded.problem.update} isNew />
+            <UpdateThere address={address.trim()} name={address.trim()} problem={notAdded.problem} isNew />
             {notAdded.publicHost && <div className="agent-warning">{publicHostText(notAdded.publicHost)}</div>}
           </div>
         )}

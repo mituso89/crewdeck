@@ -191,6 +191,7 @@ export interface ComputerProblem {
   message: string;
   command?: string | null;
   update?: UpdateThere | null;
+  versionsDiffer: boolean;
 }
 
 export type ComputerTool = "git" | "gh";

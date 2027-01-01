@@ -296,6 +296,10 @@ async fn no_connection_says_so() {
 async fn step_after_start(app: &App<MockRuntime>) -> UpdateStep {
     assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
     assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+    last_step(app).await
+}
+
+async fn last_step(app: &App<MockRuntime>) -> UpdateStep {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let step = update_view(app.handle()).step;
@@ -324,6 +328,30 @@ async fn one_press_from_another_computer_looks_and_downloads_by_itself() {
     let app = app_for(&releases);
     assert_eq!(step_after_start(&app).await, UpdateStep::UpToDate);
     assert_eq!(releases.asked(), [MANIFEST]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_from_another_computer_during_a_check_goes_on_to_install_once() {
+    let releases = Releases::release("9.9.9", SIGNED_BY_ANOTHER_KEY, Package::Whole);
+    let app = app_for(&releases);
+    {
+        let mut check = std::pin::pin!(check_for_update(app.handle()));
+        tokio::select! {
+            biased;
+            view = &mut check => panic!("the check ended at once: {view:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(start_update(app.handle()).step, UpdateStep::Checking);
+        check.await;
+    }
+    assert!(failure(last_step(&app).await).contains("does not carry a valid crewdeck signature"));
+    assert_eq!(releases.asked(), [MANIFEST, DOWNLOAD]);
+
+    let found = check_for_update(app.handle()).await.step;
+    assert!(matches!(found, UpdateStep::Available { .. }), "{found:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(update_view(app.handle()).step, found);
+    assert_eq!(releases.asked(), [MANIFEST, DOWNLOAD, MANIFEST]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
