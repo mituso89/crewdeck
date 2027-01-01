@@ -506,22 +506,58 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
         ["cargo build", "cargo test", "cargo check"]
     );
 
+    let add_hook = |name: &str| {
+        CoreCommand::AddHook(AddHook {
+            name: name.to_owned(),
+            project_id: Some(project_id),
+            kind: HookKind::Webhook,
+            events: vec![HookEvent::TaskFinished],
+            address: Some(SecretText::new("https://hooks.invalid/secret".to_owned())),
+            command: None,
+        })
+    };
+    let create_schedule = |name: &str| {
+        CoreCommand::CreateSchedule(CreateSchedule {
+            project_id,
+            name: name.to_owned(),
+            text: "Look at the open issues".to_owned(),
+            rule: ScheduleRule::parse("weekdays", "09:00", "UTC").unwrap(),
+        })
+    };
+    let hooks_and_schedules = async || {
+        let Ok(CoreAnswer::Hooks(hooks)) = all.core.answer(CoreCommand::Hooks).await else {
+            panic!("no hooks");
+        };
+        let Ok(CoreAnswer::Schedules(schedules)) = all.core.answer(CoreCommand::Schedules).await
+        else {
+            panic!("no schedules");
+        };
+        (hooks, schedules)
+    };
     let changed = while_it_clones(&all, &side, clone_into("second"), async {
+        for change in [add_hook("Team chat"), create_schedule("Morning")] {
+            all.core.answer(change).await.unwrap();
+        }
+    })
+    .await;
+    let ChangedComputer::OnBoth { reason, .. } = changed else {
+        panic!("{changed:?}");
+    };
+    assert!(
+        reason.contains("hooks and schedules were added or removed"),
+        "{reason}"
+    );
+    let (hooks, schedules) = hooks_and_schedules().await;
+    assert_eq!(hooks[0].name, "Team chat");
+    assert_eq!(schedules[0].name, "Morning");
+
+    let (hook_id, schedule_id) = (hooks[0].id, schedules[0].id);
+    let changed = while_it_clones(&all, &side, clone_into("third"), async {
         for change in [
-            CoreCommand::AddHook(AddHook {
-                name: "Team chat".to_owned(),
-                project_id: Some(project_id),
-                kind: HookKind::Webhook,
-                events: vec![HookEvent::TaskFinished],
-                address: Some(SecretText::new("https://hooks.invalid/secret".to_owned())),
-                command: None,
-            }),
-            CoreCommand::CreateSchedule(CreateSchedule {
-                project_id,
-                name: "Morning".to_owned(),
-                text: "Look at the open issues".to_owned(),
-                rule: ScheduleRule::parse("weekdays", "09:00", "UTC").unwrap(),
-            }),
+            CoreCommand::DeleteHook { hook_id },
+            add_hook("New team chat"),
+            CoreCommand::DeleteSchedule { schedule_id },
+            create_schedule("New morning"),
         ] {
             all.core.answer(change).await.unwrap();
         }
@@ -534,16 +570,13 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
         reason.contains("hooks and schedules were added or removed"),
         "{reason}"
     );
-    let Ok(CoreAnswer::Hooks(hooks)) = all.core.answer(CoreCommand::Hooks).await else {
-        panic!("no hooks");
-    };
-    assert_eq!(hooks[0].name, "Team chat");
-    let Ok(CoreAnswer::Schedules(schedules)) = all.core.answer(CoreCommand::Schedules).await else {
-        panic!("no schedules");
-    };
-    assert_eq!(schedules[0].name, "Morning");
+    let (hooks, schedules) = hooks_and_schedules().await;
+    assert_eq!(hooks.len(), 1);
+    assert_eq!(hooks[0].name, "New team chat");
+    assert_eq!(schedules.len(), 1);
+    assert_eq!(schedules[0].name, "New morning");
 
-    let changed = while_it_clones(&all, &side, clone_into("third"), async {
+    let changed = while_it_clones(&all, &side, clone_into("fourth"), async {
         for change in [CoreCommand::ForgetCommand, CoreCommand::RememberCommand] {
             let change = change(remembered("cargo build"));
             all.core.answer(change).await.unwrap();

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,9 +8,9 @@ use crewdeck_git::CloneAddress;
 use crewdeck_process::group_output;
 use crewdeck_types::{
     AddProjectOn, AgentKind, AgentStatus, AgentStatusView, ChangeComputer, ChangedComputer,
-    CommandError, ComputerId, ComputerSignIns, ComputerSystem, CoreAnswer, CoreCommand,
+    CommandError, ComputerId, ComputerSignIns, ComputerSystem, CoreAnswer, CoreCommand, HookId,
     LeavingProject, PlaceProject, Project, ProjectCopy, ProjectId, ProjectSource, RemoveProject,
-    SignInThere, SignIns,
+    ScheduleId, SignInThere, SignIns,
 };
 
 use crate::agent_checks::check_agents;
@@ -113,6 +114,11 @@ async fn github_sign_in() -> AgentStatus {
     }
 }
 
+struct LeftBehind {
+    hooks: HashSet<HookId>,
+    schedules: HashSet<ScheduleId>,
+}
+
 pub struct AllComputers {
     pub core: Arc<Core>,
     pub computers: Arc<Computers>,
@@ -181,12 +187,16 @@ impl AllComputers {
                 counted(leaving.open_tasks as usize, "open task", "open tasks")
             )));
         }
+        let left_behind = self.left_behind(from, project_id).await?;
         let place = PlaceProject {
             source,
             copy: Some(leaving.copy.clone()),
         };
         let project = self.place(to, place).await?;
-        if let Some(reason) = self.why_it_stays(from, project_id, leaving).await {
+        if let Some(reason) = self
+            .why_it_stays(from, project_id, leaving.copy, left_behind)
+            .await
+        {
             return Ok(ChangedComputer::OnBoth { project, reason });
         }
         let remove = CoreCommand::RemoveProject(RemoveProject { project_id });
@@ -213,11 +223,37 @@ impl AllComputers {
         }
     }
 
+    async fn left_behind(
+        &self,
+        from: Option<ComputerId>,
+        project_id: ProjectId,
+    ) -> Result<LeftBehind, CommandError> {
+        let CoreAnswer::Hooks(hooks) = self.ask(from, CoreCommand::Hooks).await? else {
+            return Err(refused(OTHER_ANSWER));
+        };
+        let CoreAnswer::Schedules(schedules) = self.ask(from, CoreCommand::Schedules).await? else {
+            return Err(refused(OTHER_ANSWER));
+        };
+        Ok(LeftBehind {
+            hooks: hooks
+                .into_iter()
+                .filter(|hook| hook.project_id == Some(project_id))
+                .map(|hook| hook.id)
+                .collect(),
+            schedules: schedules
+                .into_iter()
+                .filter(|schedule| schedule.project_id == project_id)
+                .map(|schedule| schedule.id)
+                .collect(),
+        })
+    }
+
     async fn why_it_stays(
         &self,
         from: Option<ComputerId>,
         project_id: ProjectId,
-        first: LeavingProject,
+        sent: ProjectCopy,
+        left_behind: LeftBehind,
     ) -> Option<String> {
         let not_checked = |what: &str, error: &CommandError| {
             format!(
@@ -228,14 +264,22 @@ impl AllComputers {
         let mut reasons = Vec::new();
         match self.leaving(from, project_id).await {
             Ok(now) => {
-                let left_behind = in_words(changed_left_behind(&first, &now));
-                let copied = in_words(changed_copy(first.copy, now.copy));
-                reasons.extend(copied.map(|parts| {
+                reasons.extend(in_words(changed_copy(sent, now.copy)).map(|parts| {
                     format!(
                         "Its {parts} changed there in the meantime, and the new copy does not have these changes. Make them on the new computer too."
                     )
                 }));
-                reasons.extend(left_behind.map(|parts| {
+            }
+            Err(error) => {
+                reasons.push(not_checked(
+                    "its settings changed there in the meantime",
+                    &error,
+                ));
+            }
+        }
+        match self.left_behind(from, project_id).await {
+            Ok(now) => {
+                reasons.extend(in_words(changed_left_behind(&left_behind, &now)).map(|parts| {
                     format!(
                         "Its {parts} were added or removed there in the meantime. They do not go along; make them again on the new computer."
                     )
@@ -243,7 +287,7 @@ impl AllComputers {
             }
             Err(error) => {
                 reasons.push(not_checked(
-                    "its settings changed there in the meantime",
+                    "its hooks or schedules were added or removed there in the meantime",
                     &error,
                 ));
             }
@@ -272,7 +316,7 @@ impl AllComputers {
     }
 }
 
-fn changed_left_behind(first: &LeavingProject, now: &LeavingProject) -> Vec<&'static str> {
+fn changed_left_behind(first: &LeftBehind, now: &LeftBehind) -> Vec<&'static str> {
     let mut changed = Vec::new();
     if first.hooks != now.hooks {
         changed.push("hooks");
