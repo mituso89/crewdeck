@@ -460,6 +460,7 @@ It shows whether each one can be reached, its crewdeck version, its agents, its 
 
 Their tasks and cards then appear in this window, with the name of the computer, and you can answer and steer them from here.
 [One window for all your computers](one-window.md) explains what you see, and what happens when a computer is out of reach.
+A started task can [move from one of them to another](move-to-a-computer.md).
 
 The switch `Let my other computers in` in the same place is for the other direction, and it is off until you turn it on.
 It lets anyone who can sign in to this computer over SSH as you use this crewdeck from another computer.
@@ -1003,7 +1004,7 @@ The record shows the task's status, key, and title above five tabs:
 - `Worker`: the worker's transcript (the brief it got, its replies and status reports, the cards it sent, and every steer it got after the brief, whether from you or the assistant), a status line, and a field to steer the worker. Press Enter to send.
 
 `Cancel task` and `Mark done` send that request to the assistant, which settles the task the usual way, including review and merge questions.
-`Move` appears on an open task that a crewmate has started on, and sends it to your other computer; see [Moving a task to another computer](#moving-a-task-to-another-computer).
+`Move to a computer` appears on an open task that a crewmate has started on, and sends it to your other computer; see [Moving a task to another computer](#moving-a-task-to-another-computer).
 `Start again` appears on a discarded task; see [Starting a discarded task again](#starting-a-discarded-task-again).
 `Open card` shows the task's waiting card in the deck.
 Escape or the close button closes the record.
@@ -1336,10 +1337,15 @@ A task that starts from saved work always runs on this computer, also when the p
 
 ### Moving a task to another computer
 
-You can start a task on one computer and go on with it on another one.
-The task travels through the project's GitHub repository, with Devin, Claude and Codex crewmates alike.
+You can start a task on one computer and go on with it on another one, with Devin, Claude and Codex crewmates alike.
+There are two ways:
 
-Both computers need:
+- **Straight to a computer.** When both computers are on and one is in Settings > Computers of the other, crewdeck sends the task through that connection, and it goes on there at once.
+  This works with every code host and stores nothing on it; see [Move a task to a computer](move-to-a-computer.md).
+- **Through GitHub.** When the other computer is off or not in that list, the task waits in the project's GitHub repository until you open it there.
+  The rest of this section is about this way.
+
+For the GitHub way, both computers need:
 
 - crewdeck, with this project added
 - an `origin` remote on github.com that this computer may push to
@@ -1349,7 +1355,8 @@ The computer that sends the task also needs Git 2.31 or newer.
 
 **On the first computer.**
 
-1. Open the task's record and press `Move`.
+1. Open the task's record and press `Move to a computer`.
+   If you have added other computers, crewdeck asks where to; choose `Through GitHub`.
 2. crewdeck shows everything it would send, and who can read the repository. Nothing has been sent yet.
 3. Read it, then press `Move to GitHub`, or press `Not now` to go back.
 
@@ -1404,7 +1411,7 @@ In the title, brief, report and answers, such tokens and your home folder path a
 An attached file with a well-known secret name, such as `.env`, is left out, and so is an attached text file that holds a token or a file that crewdeck no longer keeps; the preview names each one with the reason.
 These checks know common names and formats only, so read the preview yourself.
 
-`Move` explains why and sends nothing when:
+crewdeck explains why and sends nothing when:
 
 - no crewmate has started on the task yet, or the task is finished
 - the task already has a pull request
@@ -1419,13 +1426,13 @@ These checks know common names and formats only, so read the preview yourself.
 `Open here` explains why and changes nothing when the target branch on that computer does not exist or is older than the one the task started from; pull it and press `Open here` again.
 
 If crewdeck stops in the middle of a move, no crewmate goes on with the task.
-Open its record and press `Move` again: crewdeck asks GitHub whether the task arrived and either finishes the move or shows a new preview.
-If you want to keep the task here instead, press `Move`, then `Not now` when the preview appears, and ask the assistant to go on.
+Open its record and press `Move to a computer` again: crewdeck asks GitHub whether the task arrived and either finishes the move or shows a new preview.
+If you want to keep the task here instead, press `Move to a computer`, then `Not now` when the preview appears, and ask the assistant to go on.
 If crewdeck stops while it opens a task, open it again on the same computer.
 
 An upload may take ten minutes; then crewdeck stops it, together with the programs that Git started for it.
 On Windows, or when crewdeck itself is ended during the upload, such a program can keep running and still finish the upload later.
-GitHub then holds an earlier version of the task, and `Move` refuses to send a newer one: it says so and keeps the task open here.
+GitHub then holds an earlier version of the task, and crewdeck refuses to send a newer one: it says so and keeps the task open here.
 Look first whether another computer opened the earlier version.
 To send the newer version instead, delete the earlier one with the command below and move the task again.
 A computer that opened the earlier version then lists the newer one under `Moved tasks` too, and `Open here` starts a separate task from it.
@@ -1901,7 +1908,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
-- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so does [showing them in one window](one-window.md#limits).
+- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so do [showing them in one window](one-window.md#limits) and [moving a task between them](move-to-a-computer.md#limits).
 - Projects that [run on another computer](runs-on.md) have their own list of [limits](runs-on.md#limits).
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
