@@ -300,13 +300,14 @@ function ChangeComputerForm({
   }
   const change: PlaceProjectAt = async (to, source) => {
     const changed = await changeComputer({ projectId: project.id, from, to, source });
+    const before = placeInText(computers, from);
     const now = placeInText(computers, to);
     const notice =
       changed.kind === "changed"
         ? `${project.name} now runs on ${now}.`
-        : `${project.name} was added on ${now}, but it could not be removed from ${
-            computer?.name ?? "this computer"
-          }: ${changed.reason} Remove it there, so that it does not run in two places.`;
+        : `${project.name} was added on ${now}, but it could not be removed from ${before}: ${
+            changed.reason
+          } Then remove it from ${before}, so that it does not run in two places.`;
     onDone({ project: changed.project, computerId: to, notice, movedId: project.id });
   };
   return (

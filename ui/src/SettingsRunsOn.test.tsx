@@ -209,7 +209,7 @@ describe("changing the computer of a project", () => {
     ]);
     expect(onChanged).toHaveBeenCalledExactlyOnceWith({
       notice:
-        "harbor was added on this computer, but it could not be removed from mac-mini: The connection was lost. Remove it there, so that it does not run in two places.",
+        "harbor was added on this computer, but it could not be removed from mac-mini: The connection was lost. Then remove it from mac-mini, so that it does not run in two places.",
       project,
       computerId: null,
       movedId: "project-1",
