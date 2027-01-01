@@ -1005,12 +1005,13 @@ async fn work_that_the_old_computer_took_over_itself_is_named_on_both_computers(
     let listed = run_cli(&two.side.data_dir(), &["copies", "list"]);
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     assert!(listed.contains(&format!("  work  {named}")), "{listed}");
-    let first = "Finish the work of mac-mini (taken over) before you start crewdeck again here";
-    assert!(listed.contains(first), "{listed}");
+    let closed = "The work of mac-mini (taken over) can no longer be finished in crewdeck here, and its files stay in the folder taken-over";
+    assert!(listed.contains(closed), "{listed}");
+    assert!(!listed.contains("Finish the work"), "{listed}");
     let core = two.core.as_ref().unwrap();
     crate::support::wait_for(
-        || core.stdout().contains(first),
-        "the old crewdeck to say what to finish first",
+        || core.stdout().contains(closed),
+        "the old crewdeck to say that the earlier work cannot be finished there",
     );
     two.here.stop().await;
 }
@@ -1317,7 +1318,7 @@ async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
     let listed = run_cli(&two.side.data_dir(), &["copies", "list"]);
     let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
     assert!(listed.contains("took over the work"), "{listed}");
-    assert!(!listed.contains("Finish the work"), "{listed}");
+    assert!(!listed.contains("The work of"), "{listed}");
 
     two.cut_the_power();
     two.start_there_again();

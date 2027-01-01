@@ -69,6 +69,7 @@ pub struct CopySource {
     kept: watch::Sender<u64>,
     something_waits: AtomicBool,
     stopped: watch::Sender<bool>,
+    opens_taken_over_work: AtomicBool,
 }
 
 #[derive(Debug)]
@@ -141,6 +142,7 @@ impl CopySource {
             kept: watch::Sender::new(0),
             something_waits: AtomicBool::new(something_waits),
             stopped: watch::Sender::new(false),
+            opens_taken_over_work: AtomicBool::new(false),
             store,
         });
         source
@@ -152,6 +154,10 @@ impl CopySource {
     #[must_use]
     pub fn stopped(&self) -> watch::Receiver<bool> {
         self.stopped.subscribe()
+    }
+
+    pub(crate) fn note_taken_over_work_opens(&self) {
+        self.opens_taken_over_work.store(true, Ordering::Release);
     }
 
     pub(crate) fn wanted(&self) -> watch::Receiver<u64> {
@@ -711,8 +717,8 @@ impl CopySource {
         } else {
             self.may_leave().await.err().map(|stays| stays.0)
         };
-        let finish_first = if report.as_ref().is_some_and(|report| report.stopped) {
-            self.finish_first().await?
+        let earlier_work = if report.as_ref().is_some_and(|report| report.stopped) {
+            self.earlier_work().await?
         } else {
             None
         };
@@ -730,18 +736,27 @@ impl CopySource {
                 .collect(),
             nothing_leaves,
             taken_over: report,
-            finish_first,
+            earlier_work,
         })
     }
 
-    async fn finish_first(&self) -> Result<Option<String>, CommandError> {
+    async fn earlier_work(&self) -> Result<Option<String>, CommandError> {
         let names = read(&self.store, |reader| reader.names_of_taken_over()).await?;
-        Ok((!names.is_empty()).then(|| {
-            format!(
-                "Finish the work of {} before you start crewdeck again here, because it is then gone from crewdeck and its files stay in the folder {TAKEN_FOLDER} of crewdeck's data folder",
-                names.join(" and ")
-            )
-        }))
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let names = names.join(" and ");
+        Ok(Some(
+            if self.opens_taken_over_work.load(Ordering::Acquire) {
+                format!(
+                    "Finish the work of {names} before you start crewdeck again here, because it is then gone from crewdeck and its files stay in the folder {TAKEN_FOLDER} of crewdeck's data folder"
+                )
+            } else {
+                format!(
+                    "The work of {names} can no longer be finished in crewdeck here, and its files stay in the folder {TAKEN_FOLDER} of crewdeck's data folder"
+                )
+            },
+        ))
     }
 
     pub async fn forget_holder(&self, device_id: DeviceId) -> Result<(), CommandError> {

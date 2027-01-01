@@ -221,7 +221,7 @@ export interface CopiesView {
   holders: CopyHolder[];
   nothingLeaves?: string | null;
   takenOver?: TakenOver | null;
-  finishFirst?: string | null;
+  earlierWork?: string | null;
 }
 
 export interface CopyHolder {

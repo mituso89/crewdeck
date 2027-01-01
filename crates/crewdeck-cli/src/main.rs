@@ -720,7 +720,7 @@ async fn print_taken_over(core: &Core) {
     );
     match core.copies.view().await {
         Ok(copies) => {
-            if let Some(what) = copies.finish_first {
+            if let Some(what) = copies.earlier_work {
                 print_line!("{}", clean_line(&what));
             }
         }

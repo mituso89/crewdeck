@@ -1110,7 +1110,7 @@
             }
           ]
         },
-        "finishFirst": {
+        "earlierWork": {
           "type": [
             "string",
             "null"

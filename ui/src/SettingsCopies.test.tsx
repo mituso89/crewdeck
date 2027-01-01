@@ -247,13 +247,13 @@ describe("copies of this computer", () => {
   });
 
   it("says what to finish before the next start only when this computer took over work itself", async () => {
-    const finishFirst = "Finish the work of box (taken over) before you start crewdeck again here";
+    const earlierWork = "Finish the work of box (taken over) before you start crewdeck again here";
     const stopped = { ...report, stopped: true, folder: null };
-    copies = { holders: [], takenOver: stopped, finishFirst };
+    copies = { holders: [], takenOver: stopped, earlierWork };
     await render({ kind: "off" });
-    expect(text()).toContain(`What is here now is kept aside. ${finishFirst}.`);
+    expect(text()).toContain(`What is here now is kept aside. ${earlierWork}.`);
     await act(async () => root.render(null));
-    copies = { holders: [], takenOver: stopped, finishFirst: null };
+    copies = { holders: [], takenOver: stopped, earlierWork: null };
     await render({ kind: "off" });
     expect(text()).toContain("What is here now is kept aside.");
     expect(text()).not.toContain("Finish the work");

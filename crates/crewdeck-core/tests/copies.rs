@@ -13,7 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crewdeck_core::{
-    AgentProfiles, CopyAnswer, CopyAsk, Core, CoreParts, Host, MemorySecretStore, open_store,
+    AgentProfiles, Computers, CopyAnswer, CopyAsk, Core, CoreParts, Host, MemorySecretStore,
+    SshSetup, open_store,
 };
 use crewdeck_store::Store;
 use crewdeck_types::{
@@ -316,23 +317,31 @@ async fn work_that_was_taken_over_earlier_is_named_as_never_copied() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stopped_computer_says_to_finish_work_that_it_took_over_itself() {
+async fn a_stopped_computer_says_what_happens_to_work_that_it_took_over_itself() {
     let dir = tempfile::tempdir().unwrap();
     let (laptop, device_id) = (DeviceId::new(), DeviceId::new());
     let core = open_core(dir.path(), device_id);
     let taken = take_over_from_mac_mini(&core.store).await;
-    let finish_first = async |core: &Core| core.copies.view().await.unwrap().finish_first;
-    assert_eq!(finish_first(&core).await, None);
+    let earlier_work = async |core: &Core| core.copies.view().await.unwrap().earlier_work;
+    assert_eq!(earlier_work(&core).await, None);
 
     let heard = core.copies.answer(laptop, took_over(device_id, 1)).await;
     assert!(matches!(heard, Ok(CopyAnswer::Stopped { there: Some(_) })));
-    let first = finish_first(&core).await.unwrap();
+    let closed = earlier_work(&core).await.unwrap();
     assert!(
-        first.contains("mac-mini (taken over)") && first.contains("folder taken-over"),
-        "{first}"
+        closed.starts_with("The work of mac-mini (taken over) can no longer be finished")
+            && closed.contains("folder taken-over"),
+        "{closed}"
+    );
+    let _computers = Computers::new(&core, SshSetup::of_this_computer(dir.path()));
+    let open = earlier_work(&core).await.unwrap();
+    assert!(
+        open.starts_with("Finish the work of mac-mini (taken over) before you start crewdeck")
+            && open.contains("folder taken-over"),
+        "{open}"
     );
     core.store.writer().remove_computer(taken).await.unwrap();
-    assert_eq!(finish_first(&core).await, None);
+    assert_eq!(earlier_work(&core).await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

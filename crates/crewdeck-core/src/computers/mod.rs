@@ -105,6 +105,7 @@ impl Computers {
     #[must_use]
     pub fn new(core: &Core, setup: SshSetup) -> Self {
         let store = Arc::clone(&core.store);
+        core.copies.note_taken_over_work_opens();
         Self {
             setup,
             device_id: core.device_id,

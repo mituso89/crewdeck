@@ -285,7 +285,7 @@ export function CopiesOfThisComputer() {
       {view?.takenOver && (
         <SettingsRow
           title="Another computer took over"
-          sentence={stoppedText(view.takenOver, view.finishFirst)}
+          sentence={stoppedText(view.takenOver, view.earlierWork)}
           error={error}
           control={
             !view.takenOver.stopped && (

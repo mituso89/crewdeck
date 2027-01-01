@@ -68,7 +68,7 @@ fn print(copies: &CopiesView) {
     if let Some(report) = &copies.taken_over {
         print_report(report);
     }
-    if let Some(what) = &copies.finish_first {
+    if let Some(what) = &copies.earlier_work {
         println!("{}", clean_line(what));
     }
 }
