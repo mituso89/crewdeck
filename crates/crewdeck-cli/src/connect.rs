@@ -92,7 +92,7 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> Result<LinkResult, String> {
         );
     }
     let wait = match ask {
-        LinkAsk::Request { .. } => MOVE_ANSWER_WAIT,
+        LinkAsk::Request { .. } | LinkAsk::Copy { .. } => MOVE_ANSWER_WAIT,
         LinkAsk::About | LinkAsk::Changed { .. } | LinkAsk::Update { .. } => CONTROL_ANSWER_WAIT,
     };
     match post_to_door(&control, DOOR_LINK_PATH, &ask, wait).await {

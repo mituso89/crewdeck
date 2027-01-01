@@ -1,6 +1,7 @@
 mod checks;
 mod code_hosts;
 mod connect;
+mod copies;
 mod hooks;
 mod installed;
 mod moving;
@@ -45,6 +46,7 @@ use serde::de::DeserializeOwned;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::{broadcast, mpsc, watch};
 
+use copies::CopiesCommand;
 use second_targets::SecondTargetCommand;
 
 macro_rules! print_line {
@@ -150,6 +152,10 @@ enum Command {
     },
     LetComputersIn {
         state: Option<OnOff>,
+    },
+    Copies {
+        #[command(subcommand)]
+        command: CopiesCommand,
     },
     Schedule {
         #[command(subcommand)]
@@ -395,6 +401,7 @@ impl Command {
             | Self::AssistantAgent { agent: Some(_) }
             | Self::ReviewerAgent { agent: Some(_) } => true,
             Self::Check { command } => !matches!(command, CheckCommand::List { .. }),
+            Self::Copies { command } => !matches!(command, CopiesCommand::List { .. }),
             Self::SecondTarget { command } => !matches!(command, SecondTargetCommand::Show { .. }),
             Self::Schedule { command } => match command {
                 ScheduleCommand::Create { .. }
@@ -450,6 +457,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
         Command::AssistantAgent { agent } => assistant_agent(&data_dir, agent.as_deref()).await,
         Command::ReviewerAgent { agent } => reviewer_agent(&data_dir, agent.as_deref()).await,
         Command::LetComputersIn { state } => let_computers_in(&data_dir, state).await,
+        Command::Copies { command } => copies::run(&data_dir, command).await,
         Command::Cards { json } => cards(&data_dir, cli.project, json).await,
         Command::Answer { card_id, choice } => answer(&data_dir, &card_id, &choice).await,
         Command::Move { task_id, confirm } => moving::move_task(&data_dir, &task_id, confirm).await,
@@ -519,7 +527,8 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     remove_old_control_files(data_dir).map_err(|error| error.to_string())?;
     let device_id = lock.device_id().map_err(|error| error.to_string())?;
     let store = Arc::new(
-        Store::open(data_dir.join(crewdeck_core::DB_FILE)).map_err(|error| error.to_string())?,
+        crewdeck_core::open_store(&data_dir.join(crewdeck_core::DB_FILE))
+            .map_err(|error| error.to_string())?,
     );
     let settled = tokio::select! {
         biased;
@@ -548,6 +557,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
     let core = Arc::new(Core::new(CoreParts {
         store: Arc::clone(&store),
         data_dir: data_dir.to_path_buf(),
+        device_id,
         check_root: data_dir.to_path_buf(),
         secrets: system_secret_store(false),
         service_secrets: system_secret_store(inside_wsl),
@@ -713,11 +723,16 @@ async fn follow_assistant_setting(
     let mut printer = seat
         .subscribe()
         .map(|events| tokio::spawn(print_events(events)));
+    let mut stopped = core.copies.stopped();
     loop {
         core.set_crew(seat.crew());
         let mut retry_if_down = tokio::select! {
             biased;
             _ = quit.wait_for(|quit| *quit) => break,
+            _ = stopped.wait_for(|stopped| *stopped) => {
+                print_line!("another computer took over the work of this one, so the assistant and the crewmates stop here");
+                break;
+            }
             Some(retry_if_down) = changed.recv() => retry_if_down,
         };
         while let Ok(retry) = changed.try_recv() {

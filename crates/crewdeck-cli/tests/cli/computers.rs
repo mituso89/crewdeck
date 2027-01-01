@@ -1,7 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+mod copies;
 mod one_window;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -11,11 +13,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_core::{Computers, SshSetup};
+use crewdeck_core::{AgentProfiles, Computers, Core, CoreParts, Host, MemorySecretStore, SshSetup};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, AddComputer, AddedComputer, AgentKind, ComputerConnection, ComputerProblem,
-    DeviceId, UpdateComputer, UpdateThere, UpdatedComputer,
+    DeviceId, NotificationProblem, UpdateComputer, UpdateThere, UpdatedComputer,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -23,6 +25,16 @@ use tempfile::TempDir;
 use crate::support::{CoreRun, cli_command, immediate_turn, run_cli, start_core, wait_for_ready};
 
 const WAIT: Duration = Duration::from_secs(30);
+
+struct QuietHost;
+
+impl Host for QuietHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+}
 
 struct FarSide {
     dir: TempDir,
@@ -247,14 +259,30 @@ impl FarSide {
     fn computers(&self) -> Computers {
         let here = self.path("here");
         fs::create_dir_all(&here).unwrap();
-        let store = Arc::new(Store::open(here.join("crewdeck.db")).unwrap());
+        let core = self.core_here(AgentProfiles::default());
         let setup = SshSetup {
             program: "ssh".into(),
             user_config: Some(self.path("ssh/config")),
             system_config: None,
             folder: here.join("computers"),
         };
-        Computers::new(store, setup, DeviceId::new())
+        Computers::new(core, setup)
+    }
+
+    fn core_here(&self, profiles: AgentProfiles) -> Arc<Core> {
+        let here = self.path("here");
+        Arc::new(Core::new(CoreParts {
+            store: Arc::new(Store::open(here.join("crewdeck.db")).unwrap()),
+            data_dir: here.clone(),
+            device_id: DeviceId::new(),
+            check_root: here,
+            secrets: Arc::new(MemorySecretStore::default()),
+            service_secrets: Arc::new(MemorySecretStore::default()),
+            profiles,
+            check_profiles: HashMap::new(),
+            inside_wsl: false,
+            host: Arc::new(QuietHost),
+        }))
     }
 }
 
