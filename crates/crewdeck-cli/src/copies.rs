@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use clap::Subcommand;
-use crewdeck_types::{CopiesView, CoreAnswer, CoreCommand, TakenOver};
+use crewdeck_types::{CopiesView, CoreAnswer, CoreCommand, MissedKind, TakenOver};
 
 use crate::{CONTROL_ANSWER_WAIT, OTHER_ANSWER, clean_line, require_running_core, send};
 
@@ -83,7 +83,11 @@ fn print_report(report: &TakenOver) {
         println!("What never reached it:");
     }
     for missed in &report.missed {
-        let key = missed.task_key.as_deref().unwrap_or("conversation");
+        let key = match (&missed.task_key, missed.kind) {
+            (Some(key), _) => key,
+            (None, MissedKind::Message) => "conversation",
+            (None, _) => "work",
+        };
         println!("  {}  {}", clean_line(key), clean_line(&missed.text));
     }
     if report.more_missed > 0 {

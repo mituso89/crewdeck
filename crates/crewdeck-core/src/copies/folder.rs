@@ -8,7 +8,7 @@ use super::wire::CopiedProject;
 use super::{read_json, write_json};
 
 const COPIES_FOLDER: &str = "copies";
-const TAKEN_FOLDER: &str = "taken-over";
+pub(super) const TAKEN_FOLDER: &str = "taken-over";
 const LIST_FILE: &str = "copy.json";
 const CHECKED_FILE: &str = "next.db";
 const TOLD_FILE: &str = "told.json";

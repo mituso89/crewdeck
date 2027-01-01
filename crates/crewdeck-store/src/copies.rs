@@ -129,6 +129,18 @@ impl Reader {
         )
     }
 
+    pub fn names_of_taken_over(&self) -> Result<Vec<String>> {
+        collect(
+            &self.conn,
+            "SELECT computers.name FROM kept_copies
+             JOIN computers ON computers.id = kept_copies.computer_id
+             WHERE kept_copies.take_over_number > 0
+             ORDER BY computers.created_at_ms, computers.id",
+            [],
+            |row| row.get(0),
+        )
+    }
+
     pub fn unfinished_work(&self) -> Result<Vec<UnfinishedWork>> {
         self.projects()?
             .into_iter()

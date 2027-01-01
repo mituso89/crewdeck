@@ -17,11 +17,12 @@ use crewdeck_types::{
 use tokio::sync::watch;
 
 use super::aside::report_file;
+use super::folder::TAKEN_FOLDER;
 use super::pages::{PageMark, PageRun, Pages, read_marks, read_runs};
 use super::wire::{
     CommitsPart, CopiedProject, CopiedWork, CopyAnswer, CopyAsk, CopyPlan, WorkThere,
 };
-use super::{PART_MAX_BYTES, read_json, write_json};
+use super::{PART_MAX_BYTES, name_of_this_computer, read_json, write_json};
 use crate::{command_error, read, worktrees_dir};
 
 const SNAPSHOT_FOLDER: &str = "copy-out";
@@ -436,14 +437,21 @@ impl CopySource {
         snapshot: &mut Snapshot,
         changed: Vec<PageRun>,
     ) -> Result<CopyPlan, CommandError> {
-        let (take_over_number, unfinished) = read(&self.store, |reader| {
-            Ok((reader.take_over_number()?, reader.unfinished_work()?))
+        let (take_over_number, unfinished, taken_over) = read(&self.store, |reader| {
+            Ok((
+                reader.take_over_number()?,
+                reader.unfinished_work()?,
+                reader.names_of_taken_over()?,
+            ))
         })
         .await?;
         let mut projects = Vec::new();
         let mut works = Vec::new();
         let mut unread = Vec::new();
-        let mut left_out = Vec::new();
+        let mut left_out: Vec<_> = taken_over
+            .iter()
+            .map(|name| format!("The work of {name} is not in the copy"))
+            .collect();
         for work in unfinished {
             let project = work.project;
             let git = self.git(&project.repo_path);
@@ -630,8 +638,12 @@ impl CopySource {
         works: &[WorkThere],
     ) -> Result<Vec<Missed>, CommandError> {
         let since = copied_at_ms.unwrap_or_default();
-        let (mut missed, unfinished) = read(&self.store, move |reader| {
-            Ok((reader.missed_since(since)?, reader.unfinished_work()?))
+        let (mut missed, unfinished, taken_over) = read(&self.store, move |reader| {
+            Ok((
+                reader.missed_since(since)?,
+                reader.unfinished_work()?,
+                reader.names_of_taken_over()?,
+            ))
         })
         .await?;
         let at_ms = self.store.clock().now_ms();
@@ -679,6 +691,15 @@ impl CopySource {
                 }));
             }
         }
+        let here = name_of_this_computer();
+        missed.extend(taken_over.into_iter().map(|name| Missed {
+            at_ms,
+            kind: MissedKind::Task,
+            task_key: None,
+            text: format!(
+                "The work of {name} was not in the copy. Its files are still on the old computer ({here}), in the folder {TAKEN_FOLDER} of crewdeck's data folder"
+            ),
+        }));
         Ok(missed)
     }
 

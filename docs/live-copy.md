@@ -159,6 +159,8 @@ You also need it when you switched the copy off, or removed the computer, while 
   Then the old one hears the higher number and stops.
   See [Before you take over while only the network is down](#before-you-take-over-while-only-the-network-is-down).
 - A command that you allow for a crewmate yourself is not held back; see [Permission cards](guide.md#permission-cards).
+- A computer that only slept counts as one that kept running, so switch it off or quit crewdeck there before you press `Take over`.
+- Work that a computer took over from another one is not in its live copy, so finish it before you rely on that copy.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
 - Right after crewdeck stops there, its last answer can still say that it runs: `Take over` comes back by itself after about 20 seconds, or press `Check again`.

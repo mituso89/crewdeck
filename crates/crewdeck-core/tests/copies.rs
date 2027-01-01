@@ -17,7 +17,7 @@ use crewdeck_core::{
 };
 use crewdeck_store::Store;
 use crewdeck_types::{
-    CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody, InboxRecipient,
+    ComputerId, CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody, InboxRecipient,
     NotificationProblem, TakenOver, TaskState,
 };
 use requests::{direction, numbered};
@@ -254,6 +254,65 @@ async fn only_the_changed_pages_are_sent_again() {
         .await
         .unwrap();
     assert!(matches!(unknown, CopyAnswer::SendPages { .. }));
+}
+
+async fn take_over_from_mac_mini(store: &Store) -> ComputerId {
+    let writer = store.writer();
+    let name = "mac-mini".to_owned();
+    let computer = writer
+        .add_computer(name.clone(), name.clone())
+        .await
+        .unwrap();
+    writer.keep_copy_of(computer.id).await.unwrap();
+    writer.record_take_over(computer.id, 1, name).await.unwrap();
+    computer.id
+}
+
+async fn left_out(core: &Core, laptop: DeviceId) -> Vec<String> {
+    match core.copies.answer(laptop, start(None)).await.unwrap() {
+        CopyAnswer::Plan { plan } => plan.left_out,
+        _ => panic!("no plan"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_names_work_that_was_taken_over_until_its_row_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let core = open_core(dir.path(), DeviceId::new());
+    let writer = core.store.writer();
+    let plain = writer.add_computer("box".to_owned(), "box".to_owned());
+    writer.keep_copy_of(plain.await.unwrap().id).await.unwrap();
+    assert_eq!(left_out(&core, laptop).await, Vec::<String>::new());
+
+    let taken = take_over_from_mac_mini(&core.store).await;
+    assert_eq!(
+        left_out(&core, laptop).await,
+        ["The work of mac-mini (taken over) is not in the copy"]
+    );
+
+    writer.remove_computer(taken).await.unwrap();
+    assert_eq!(left_out(&core, laptop).await, Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_was_taken_over_earlier_is_named_as_never_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let (laptop, device_id) = (DeviceId::new(), DeviceId::new());
+    let core = open_core(dir.path(), device_id);
+    take_over_from_mac_mini(&core.store).await;
+
+    let heard = core.copies.answer(laptop, took_over(device_id, 1)).await;
+    let Ok(CopyAnswer::Stopped { there: Some(there) }) = heard else {
+        panic!("not stopped");
+    };
+    let [missed] = there.missed.as_slice() else {
+        panic!("{:?}", there.missed);
+    };
+    assert!(
+        missed.text.contains("mac-mini (taken over)") && missed.text.contains("folder taken-over"),
+        "{missed:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -975,6 +975,40 @@ async fn the_old_computer_names_a_task_whose_commits_hold_a_secret_file() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn work_that_the_old_computer_took_over_itself_is_named_on_both_computers() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let (store, _, _) = two.while_it_is_off().await;
+    let name = "mac-mini".to_owned();
+    let writer = store.writer();
+    let computer = writer.add_computer(name.clone(), name.clone());
+    let id = computer.await.unwrap().id;
+    writer.keep_copy_of(id).await.unwrap();
+    writer.record_take_over(id, 1, name).await.unwrap();
+    store.close().await;
+    two.start_there_again();
+    two.start_here_again().await;
+    assert_eq!(
+        two.what_is_left_out().await,
+        ["The work of mac-mini (taken over) is not in the copy"]
+    );
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let named = "The work of mac-mini (taken over) was not in the copy.";
+    assert!(
+        missed.iter().any(|missed| missed.text.starts_with(named)),
+        "{missed:?}"
+    );
+    let listed = run_cli(&two.side.data_dir(), &["copies", "list"]);
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    assert!(listed.contains(&format!("  work  {named}")), "{listed}");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_task_stopped_in_the_middle_of_a_rebase_is_named_after_the_take_over() {
     let mut two = TwoComputers::with_a_copy().await;
     two.cut_the_power();
