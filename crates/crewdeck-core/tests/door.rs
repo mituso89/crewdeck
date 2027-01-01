@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crewdeck_core::{
-    CONTROL_FILE, Control, Core, Door, DoorKeeper, Host, LinkAsk, LinkRefusal, LinkResult,
+    CONTROL_FILE, Control, CopyAsk, Core, Door, DoorKeeper, Host, LinkAsk, LinkRefusal, LinkResult,
 };
 use crewdeck_types::{
     AGENT_SESSION_VAR, CommandError, CoreAnswer, CoreCommand, CoreReply, CoreRequest, DeviceId,
@@ -19,8 +19,11 @@ use serde::Serialize;
 
 #[path = "support/core.rs"]
 mod core;
+#[path = "support/requests.rs"]
+mod numbered_requests;
 
-use core::{direction, numbered, open_core};
+use core::open_core;
+use numbered_requests::{direction, numbered};
 
 struct QuietHost;
 
@@ -175,6 +178,13 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
             LinkAsk::Changed { after: None },
             LinkAsk::Request { request: snapshot },
             LinkAsk::Update { start: false },
+            LinkAsk::Copy {
+                from: DeviceId::new(),
+                ask: Box::new(CopyAsk::Hello {
+                    name: "laptop".to_owned(),
+                    keeps: false,
+                }),
+            },
         ] {
             let answer: LinkResult = post(&control, "/link", &control.token, &ask)
                 .await
@@ -200,6 +210,9 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
                 LinkResult::Update { app, .. } => {
                     assert!(let_in && matches!(ask, LinkAsk::Update { .. }));
                     assert_eq!(app, None);
+                }
+                LinkResult::Copy { .. } => {
+                    assert!(let_in && matches!(ask, LinkAsk::Copy { .. }));
                 }
                 LinkResult::NotDone { error } => panic!("{error:?}"),
             }

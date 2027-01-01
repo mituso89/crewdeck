@@ -1,0 +1,260 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail fast on setup errors"
+)]
+
+#[path = "support/requests.rs"]
+mod requests;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crewdeck_core::{
+    AgentProfiles, CopyAnswer, CopyAsk, Core, CoreParts, Host, MemorySecretStore, open_store,
+};
+use crewdeck_store::Store;
+use crewdeck_types::{
+    CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody, InboxRecipient,
+    NotificationProblem, TakenOver,
+};
+use requests::{direction, numbered};
+
+struct QuietHost;
+
+impl Host for QuietHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+}
+
+fn open_core(dir: &Path, device_id: DeviceId) -> Arc<Core> {
+    Arc::new(Core::new(CoreParts {
+        store: Arc::new(open_store(&dir.join("crewdeck.db")).unwrap()),
+        data_dir: dir.to_path_buf(),
+        device_id,
+        check_root: dir.to_path_buf(),
+        secrets: Arc::new(MemorySecretStore::default()),
+        service_secrets: Arc::new(MemorySecretStore::default()),
+        profiles: AgentProfiles::default(),
+        check_profiles: HashMap::new(),
+        inside_wsl: false,
+        host: Arc::new(QuietHost),
+    }))
+}
+
+fn hello(keeps: bool) -> CopyAsk {
+    CopyAsk::Hello {
+        name: "laptop".to_owned(),
+        keeps,
+    }
+}
+
+fn start(have: Option<&str>) -> CopyAsk {
+    CopyAsk::Start {
+        name: "laptop".to_owned(),
+        have: have.map(str::to_owned),
+    }
+}
+
+fn took_over(of: DeviceId, number: i64) -> CopyAsk {
+    CopyAsk::TookOver {
+        of,
+        name: "laptop".to_owned(),
+        number,
+        copied_at_ms: Some(0),
+        works: Vec::new(),
+    }
+}
+
+async fn pages_to_send(core: &Core, laptop: DeviceId, have: Option<&str>) -> (String, u32, u32) {
+    match core.copies.answer(laptop, start(have)).await.unwrap() {
+        CopyAnswer::Plan { plan } => (
+            plan.copy,
+            plan.changed.iter().map(|run| run.count).sum(),
+            plan.page_count,
+        ),
+        _ => panic!("no plan"),
+    }
+}
+
+async fn keep(core: &Core, laptop: DeviceId, copy: &str) {
+    let kept = CopyAsk::Kept {
+        copy: copy.to_owned(),
+    };
+    core.copies.answer(laptop, kept).await.unwrap();
+}
+
+async fn with_a_copy_after_a_restart(dir: &Path, laptop: DeviceId) -> Arc<Core> {
+    let device_id = DeviceId::new();
+    let core = open_core(dir, device_id);
+    let (copy, _, _) = pages_to_send(&core, laptop, None).await;
+    keep(&core, laptop, &copy).await;
+    core.store.may_leave().await.unwrap();
+    core.store.close().await;
+    drop(core);
+    open_core(dir, device_id)
+}
+
+fn messages_to_the_assistant(store: &Store) -> Vec<String> {
+    store
+        .reader()
+        .unwrap()
+        .unacknowledged_inbox_messages(&InboxRecipient::Assistant)
+        .unwrap()
+        .into_iter()
+        .filter_map(|message| match message.body {
+            InboxMessageBody::TimerFired { payload, .. } => Some(payload),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_nothing_leaves_until_the_laptop_was_heard_and_then_the_assistant_is_told()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let core = with_a_copy_after_a_restart(dir.path(), laptop).await;
+    let timers = crewdeck_core::start_timers(Arc::clone(&core.store));
+
+    let stays = core.store.before_leaving().await.unwrap_err();
+    assert!(stays.0.contains("laptop keeps a copy"), "{stays}");
+    let request = numbered(DeviceId::new(), direction("work here goes on"));
+    assert!(core.carry_out(request).await.is_ok());
+    let view = core.copies.view().await.unwrap();
+    assert!(view.nothing_leaves.is_some());
+    assert!(!view.holders[0].heard);
+
+    core.copies.answer(laptop, hello(true)).await.unwrap();
+    assert_eq!(core.store.may_leave().await, Ok(()));
+    assert_eq!(core.copies.view().await.unwrap().nothing_leaves, None);
+    let told = async {
+        while messages_to_the_assistant(&core.store).is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), told)
+        .await
+        .unwrap();
+    assert!(messages_to_the_assistant(&core.store)[0].contains("can leave this computer again"));
+    timers.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_laptop_that_is_gone_for_good_can_be_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let core = with_a_copy_after_a_restart(dir.path(), laptop).await;
+    assert!(core.store.before_leaving().await.is_err());
+    let forget = CoreCommand::ForgetCopy { device_id: laptop };
+    let Ok(CoreAnswer::Copies(left)) = core.answer(forget).await else {
+        panic!("not forgotten");
+    };
+    assert!(left.holders.is_empty());
+    assert_eq!(core.store.before_leaving().await, Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_copy_is_made_before_something_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let core = open_core(dir.path(), DeviceId::new());
+    let (first, _, _) = pages_to_send(&core, laptop, None).await;
+    keep(&core, laptop, &first).await;
+    core.answer(direction("something new")).await.unwrap();
+
+    let store = Arc::clone(&core.store);
+    let leaving = tokio::spawn(async move { store.before_leaving().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!leaving.is_finished());
+    let (second, _, _) = pages_to_send(&core, laptop, Some(&first)).await;
+    assert_ne!(first, second);
+    assert!(!leaving.is_finished());
+    keep(&core, laptop, &second).await;
+    let left = tokio::time::timeout(Duration::from_secs(5), leaving).await;
+    assert_eq!(left.unwrap().unwrap(), Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_changed_pages_are_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let core = open_core(dir.path(), DeviceId::new());
+    let (first, sent, all) = pages_to_send(&core, laptop, None).await;
+    assert_eq!(sent, all);
+    keep(&core, laptop, &first).await;
+    let (same, sent, _) = pages_to_send(&core, laptop, Some(&first)).await;
+    assert_eq!((same, sent), (first.clone(), 0));
+
+    core.answer(direction("one change")).await.unwrap();
+    let (_, sent, all) = pages_to_send(&core, laptop, Some(&first)).await;
+    assert!(sent > 0 && sent < all / 4, "{sent} of {all}");
+
+    let unknown = core
+        .copies
+        .answer(laptop, start(Some("old")))
+        .await
+        .unwrap();
+    assert!(matches!(unknown, CopyAnswer::SendPages { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_higher_number_stops_this_computer_and_its_record_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let (laptop, device_id) = (DeviceId::new(), DeviceId::new());
+    let core = open_core(dir.path(), device_id);
+    core.answer(direction("only known here")).await.unwrap();
+
+    let other = core
+        .copies
+        .answer(laptop, took_over(DeviceId::new(), 1))
+        .await;
+    assert!(matches!(other, Ok(CopyAnswer::OtherComputer)));
+    assert!(core.store.before_leaving().await.is_ok());
+    let old = core.copies.answer(laptop, took_over(device_id, 0)).await;
+    assert!(matches!(old, Ok(CopyAnswer::Stopped { there: None })));
+    assert!(!*core.copies.stopped().borrow());
+
+    let heard = core.copies.answer(laptop, took_over(device_id, 1)).await;
+    let Ok(CopyAnswer::Stopped { there: Some(there) }) = heard else {
+        panic!("not stopped");
+    };
+    assert_eq!((there.number, there.by.as_str()), (1, "laptop"));
+    assert!(core.store.before_leaving().await.is_err());
+    assert!(core.answer(direction("too late")).await.is_err());
+    assert!(core.answer(CoreCommand::Directions).await.is_ok());
+    core.store.close().await;
+    drop(core);
+
+    let core = open_core(dir.path(), device_id);
+    let Ok(CoreReply::Done {
+        answer: CoreAnswer::Directions(directions),
+    }) = core
+        .carry_out(numbered(device_id, CoreCommand::Directions))
+        .await
+    else {
+        panic!("no directions");
+    };
+    assert!(directions.is_empty());
+    let reader = core.store.reader().unwrap();
+    assert_eq!(reader.take_over_number().unwrap(), 1);
+    assert!(reader.settings().unwrap().let_computers_in);
+    let report: TakenOver = core.copies.view().await.unwrap().taken_over.unwrap();
+    assert!(!report.stopped);
+    let aside = Path::new(&report.folder.unwrap()).join("crewdeck.db");
+    let aside = Store::open(aside).unwrap();
+    assert_eq!(aside.reader().unwrap().directions().unwrap().len(), 1);
+
+    let Ok(CoreAnswer::Copies(copies)) = core.answer(CoreCommand::CloseTakenOver).await else {
+        panic!("not closed");
+    };
+    assert_eq!(copies.taken_over, None);
+    let again = core.copies.answer(laptop, took_over(device_id, 1)).await;
+    assert!(matches!(again, Ok(CopyAnswer::Stopped { there: None })));
+    assert!(core.store.before_leaving().await.is_ok());
+}

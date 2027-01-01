@@ -1,4 +1,5 @@
 mod about;
+mod copying;
 mod keeper;
 mod link;
 mod names;
@@ -11,24 +12,29 @@ mod ssh;
 mod updating;
 mod wire;
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use crewdeck_git::clone_repository;
 use crewdeck_store::Store;
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, Computer, ComputerConnection, ComputerId,
-    ComputerView, CoreAnswer, CoreCommand, DeviceId, OtherComputer, OtherConversation,
-    UpdateComputer, UpdatedComputer,
+    ComputerProblem, ComputerView, CoreAnswer, CoreCommand, DeviceId, OtherComputer,
+    OtherConversation, ProjectId, UpdateComputer, UpdatedComputer,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub(crate) use about::answer_link;
+use copying::{KeptCopy, TakeOvers, tell_the_old_one};
 use keeper::{FirstLook, Keeper, ask_about};
-use link::Link;
+pub(crate) use link::Link;
 use names::ssh_names;
 use network::public_host;
 pub use noticed::NewCards;
-use place::{Place, Seen, Signals};
+use place::{KeptPart, Place, Seen, Signals};
 use saved::SavedComputers;
 pub use ssh::SshSetup;
 use ssh::computer_address;
@@ -38,37 +44,75 @@ pub use wire::{
     LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion,
 };
 
+use crate::Core;
+use crate::copies::{CopyFolder, Taken, TakenFolder, prepare_take_over};
+
+const SWITCH_OFF_WAIT: Duration = Duration::from_secs(5);
+
 pub struct Computers {
+    core: Arc<Core>,
     setup: SshSetup,
     device_id: DeviceId,
     store: Arc<Store>,
     saved: SavedComputers,
     changing: tokio::sync::Mutex<()>,
     kept: Mutex<Vec<Kept>>,
+    take_overs: TakeOvers,
     signals: Signals,
 }
 
 struct Kept {
     place: Arc<Place>,
     keeping: JoinHandle<()>,
+    telling: Option<JoinHandle<()>>,
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
         self.keeping.abort();
+        if let Some(telling) = &self.telling {
+            telling.abort();
+        }
     }
+}
+
+impl Kept {
+    async fn end(&mut self) {
+        self.keeping.abort();
+        let _ = (&mut self.keeping).await;
+        if let Some(telling) = &mut self.telling {
+            telling.abort();
+            let _ = telling.await;
+        }
+    }
+}
+
+fn refused(error: impl std::fmt::Display) -> CommandError {
+    CommandError {
+        message: error.to_string(),
+    }
+}
+
+fn taken_of(place: &Place) -> Result<Arc<Taken>, CommandError> {
+    place
+        .taken
+        .clone()
+        .ok_or_else(|| refused("the work of this computer was not taken over"))
 }
 
 impl Computers {
     #[must_use]
-    pub fn new(store: Arc<Store>, setup: SshSetup, device_id: DeviceId) -> Self {
+    pub fn new(core: Arc<Core>, setup: SshSetup) -> Self {
+        let store = Arc::clone(&core.store);
         Self {
             setup,
-            device_id,
+            device_id: core.device_id,
+            core,
             saved: SavedComputers::new(Arc::clone(&store)),
             store,
             changing: tokio::sync::Mutex::default(),
             kept: Mutex::default(),
+            take_overs: TakeOvers::default(),
             signals: Signals::new(),
         }
     }
@@ -86,17 +130,26 @@ impl Computers {
     pub async fn start(&self) -> Result<(), CommandError> {
         let _changing = self.changing.lock().await;
         let mut views = self.saved.last_views().await?;
-        let kept: Vec<Kept> = self
-            .saved
-            .list()
-            .await?
-            .into_iter()
-            .map(|computer| {
+        let mut copies = self.saved.copies().await?;
+        let computers = self.saved.list().await?;
+        let mut taken = HashMap::new();
+        for computer in &computers {
+            if let Some(copy) = copies.get(&computer.id)
+                && copy.take_over_number > 0
+            {
                 let seen = views.remove(&computer.id);
-                self.keep(computer, ComputerConnection::Connecting, seen, None)
-            })
-            .collect();
-        self.kept().extend(kept);
+                let opened = self.open_taken(computer.clone(), seen, copy.copied_at_ms);
+                taken.insert(computer.id, opened.await);
+            }
+        }
+        for computer in computers {
+            let kept = taken.remove(&computer.id).unwrap_or_else(|| {
+                let seen = views.remove(&computer.id);
+                let copied = copies.remove(&computer.id).map(|copy| copy.copied_at_ms);
+                self.keep(computer, ComputerConnection::Connecting, seen, copied, None)
+            });
+            self.kept().push(kept);
+        }
         self.tell();
         Ok(())
     }
@@ -188,7 +241,7 @@ impl Computers {
             public_host: public_host.clone(),
         };
         let first = FirstLook { link, public_host };
-        let kept = self.keep(computer, connected, None, Some(first));
+        let kept = self.keep(computer, connected, None, None, Some(first));
         self.kept().push(kept);
         self.tell();
         Ok(AddedComputer::Added {
@@ -236,18 +289,212 @@ impl Computers {
 
     pub async fn remove(&self, id: ComputerId) -> Result<Vec<ComputerView>, CommandError> {
         let _changing = self.changing.lock().await;
+        let place = self.place(id)?;
+        if let Some(taken) = &place.taken {
+            let open = taken.open_tasks().await?;
+            if open > 0 {
+                return Err(refused(format!(
+                    "{} still has {open} unfinished tasks here; finish or cancel them first",
+                    place.computer.name
+                )));
+            }
+        }
+        if place.copy.keeps() && place.is_live() {
+            self.switch_off(&place).await;
+        }
         self.saved.remove(id).await?;
-        self.kept().retain(|kept| kept.place.computer.id != id);
+        if let Some(mut kept) = self.take_out(id) {
+            kept.end().await;
+        }
+        if let Some(taken) = &place.taken {
+            taken.stop().await;
+            taken.remove_folder().map_err(refused)?;
+        }
+        place.copy.remove_folder().await.map_err(refused)?;
         self.tell();
         Ok(self.list())
+    }
+
+    fn take_out(&self, id: ComputerId) -> Option<Kept> {
+        let mut all = self.kept();
+        let at = all.iter().position(|kept| kept.place.computer.id == id)?;
+        Some(all.remove(at))
+    }
+
+    async fn switch_off(&self, place: &Place) {
+        place.copy.switch(false);
+        let _ = tokio::time::timeout(SWITCH_OFF_WAIT, place.say_no_copy(self.device_id)).await;
+    }
+
+    pub async fn set_copy(
+        &self,
+        id: ComputerId,
+        on: bool,
+    ) -> Result<Vec<ComputerView>, CommandError> {
+        let _changing = self.changing.lock().await;
+        let place = self.place(id)?;
+        if place.taken.is_some() {
+            return Err(refused("the work of this computer was taken over"));
+        }
+        self.saved.set_copy(id, on).await?;
+        if on != place.copy.keeps() {
+            place.copy.switch(on);
+        }
+        if !on {
+            place.copy.remove_folder().await.map_err(refused)?;
+        }
+        self.tell();
+        Ok(self.list())
+    }
+
+    pub async fn take_over(&self, id: ComputerId) -> Result<Vec<ComputerView>, CommandError> {
+        let _changing = self.changing.lock().await;
+        let place = self.place(id)?;
+        let name = place.computer.name.clone();
+        if place.taken.is_some() || !place.copy.keeps() {
+            return Err(refused(format!("there is no copy of {name} to take over")));
+        }
+        if place.is_live() {
+            return Err(refused(format!(
+                "{name} is connected, so its work can go on there. Take over is for a computer that is out of reach"
+            )));
+        }
+        let copied_at_ms = place.copy.copied_at_ms();
+        if let Some(mut kept) = self.take_out(id) {
+            kept.end().await;
+        }
+        let taken = TakenFolder::of(&self.core.data_dir, id);
+        let address = place.computer.address.clone();
+        let prepared = async {
+            let number = prepare_take_over(&place.copy.folder, &taken, address).await?;
+            self.saved.take_over(id, number, name).await
+        };
+        let kept = match prepared.await {
+            Ok(name) => {
+                if let Err(error) = place.copy.remove_folder().await {
+                    eprintln!("crewdeck: a used copy could not be removed: {error}");
+                }
+                let computer = Computer {
+                    name,
+                    ..place.computer.clone()
+                };
+                self.open_taken(computer, None, copied_at_ms).await
+            }
+            Err(error) => {
+                let computer = place.computer.clone();
+                let connection = ComputerConnection::Connecting;
+                let kept = self.keep(computer, connection, None, Some(copied_at_ms), None);
+                self.kept().push(kept);
+                self.tell();
+                return Err(error);
+            }
+        };
+        for kept in self.kept().iter() {
+            kept.place.copy.due.notify_one();
+        }
+        self.kept().push(kept);
+        self.tell();
+        Ok(self.list())
+    }
+
+    pub async fn set_project_folder(
+        &self,
+        id: ComputerId,
+        project_id: ProjectId,
+        folder: &Path,
+        leave_out: bool,
+    ) -> Result<Vec<ComputerView>, CommandError> {
+        let place = self.place(id)?;
+        let taken = taken_of(&place)?;
+        taken.set_folder(project_id, folder, leave_out).await?;
+        place.refresh(&taken).await;
+        Ok(self.list())
+    }
+
+    pub async fn clone_project(
+        &self,
+        id: ComputerId,
+        project_id: ProjectId,
+        into: &Path,
+    ) -> Result<Vec<ComputerView>, CommandError> {
+        let place = self.place(id)?;
+        let origin = taken_of(&place)?
+            .origin_of(project_id)
+            .ok_or_else(|| refused("this project has no origin to clone from"))?;
+        let name = origin
+            .trim_end_matches('/')
+            .rsplit(['/', ':', '\\'])
+            .next()
+            .map(|name| name.trim_end_matches(".git"))
+            .filter(|name| !matches!(*name, "" | "." | ".."))
+            .ok_or_else(|| refused("the origin of this project names no folder"))?;
+        let folder = clone_repository(&origin, &into.join(name))
+            .await
+            .map_err(refused)?;
+        self.set_project_folder(id, project_id, &folder, false)
+            .await
+    }
+
+    async fn open_taken(
+        &self,
+        computer: Computer,
+        seen: Option<Seen>,
+        copied_at_ms: Option<i64>,
+    ) -> Kept {
+        let folder = TakenFolder::of(&self.core.data_dir, computer.id);
+        match Taken::open(&self.core, folder, copied_at_ms).await {
+            Ok(taken) => {
+                self.take_overs.add(&taken);
+                let place = self.new_place(
+                    computer,
+                    ComputerConnection::Connecting,
+                    seen,
+                    None,
+                    Some(Arc::clone(&taken)),
+                );
+                let telling = tell_the_old_one(
+                    self.setup.clone(),
+                    self.device_id,
+                    Arc::clone(&taken),
+                    self.signals.clone(),
+                );
+                Kept {
+                    keeping: tokio::spawn(self.keeper(&place).keep_taken(taken)),
+                    telling: Some(tokio::spawn(telling)),
+                    place,
+                }
+            }
+            Err(error) => {
+                let problem = ComputerConnection::NotConnected {
+                    problem: ComputerProblem {
+                        message: format!(
+                            "The work that was taken over could not be opened: {}",
+                            error.message
+                        ),
+                        command: None,
+                        update: None,
+                        versions_differ: false,
+                    },
+                    trying_again: false,
+                    public_host: None,
+                };
+                Kept {
+                    place: self.new_place(computer, problem, seen, None, None),
+                    keeping: tokio::spawn(std::future::pending()),
+                    telling: None,
+                }
+            }
+        }
     }
 
     pub async fn stop(&self) {
         let ending: Vec<Kept> = std::mem::take(&mut *self.kept());
         for mut kept in ending {
-            kept.keeping.abort();
-            let _ = (&mut kept.keeping).await;
+            kept.end().await;
             kept.place.save().await;
+            if let Some(taken) = &kept.place.taken {
+                taken.stop().await;
+            }
         }
     }
 
@@ -256,23 +503,47 @@ impl Computers {
         computer: Computer,
         connection: ComputerConnection,
         seen: Option<Seen>,
+        copied: Option<Option<i64>>,
         first: Option<FirstLook>,
     ) -> Kept {
-        let place = Arc::new(Place::new(
+        let place = self.new_place(computer, connection, seen, copied, None);
+        Kept {
+            keeping: tokio::spawn(self.keeper(&place).keep_connected(first)),
+            place,
+            telling: None,
+        }
+    }
+
+    fn new_place(
+        &self,
+        computer: Computer,
+        connection: ComputerConnection,
+        seen: Option<Seen>,
+        copied: Option<Option<i64>>,
+        taken: Option<Arc<Taken>>,
+    ) -> Arc<Place> {
+        let folder = CopyFolder::of(&self.core.data_dir, computer.id);
+        let kept = KeptPart {
+            copy: KeptCopy::new(folder, copied),
+            taken,
+        };
+        Arc::new(Place::new(
             computer,
             connection,
             seen,
+            kept,
             Arc::clone(&self.store),
             self.signals.clone(),
-        ));
-        let keeper = Keeper {
+        ))
+    }
+
+    fn keeper(&self, place: &Arc<Place>) -> Keeper {
+        Keeper {
             setup: self.setup.clone(),
             device_id: self.device_id,
-            place: Arc::clone(&place),
-        };
-        Kept {
-            place,
-            keeping: tokio::spawn(keeper.keep_connected(first)),
+            store: Arc::clone(&self.store),
+            place: Arc::clone(place),
+            take_overs: self.take_overs.clone(),
         }
     }
 

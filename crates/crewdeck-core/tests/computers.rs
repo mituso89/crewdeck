@@ -14,13 +14,27 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_core::{Computers, SshSetup};
-use crewdeck_store::Store;
+use crewdeck_core::{Computers, Host, SshSetup};
 use crewdeck_types::{
     AddComputer, AddedComputer, AnswerCard, CardId, ComputerConnection, ComputerProblem,
-    ComputerView, CoreCommand, DeviceId, OtherComputer,
+    ComputerView, CoreCommand, NotificationProblem, OtherComputer,
 };
 use tempfile::TempDir;
+
+#[path = "support/core.rs"]
+mod support;
+
+use support::open_core;
+
+struct QuietHost;
+
+impl Host for QuietHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+}
 
 const HELLO: &str = r#"echo '{"crewdeckLink":3,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
@@ -57,9 +71,9 @@ impl OtherSide {
             system_config: None,
             folder: dir.path().join("computers"),
         };
-        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let core = open_core(dir.path(), Arc::new(QuietHost));
         Self {
-            computers: Computers::new(store, setup, DeviceId::new()),
+            computers: Computers::new(core, setup),
             dir,
         }
     }
@@ -164,6 +178,7 @@ while read -r line; do
   echo "$line" >> "$HOME/asked"
   id=${{line#*:}}; id=${{id%%,*}}
   case "$line" in
+    *'"kind":"copy"'*) result='{{"kind":"copy","answer":{{"kind":"noted"}}}}' ;;
     *'"kind":"about"'*) result='{ABOUT}' ;;
     *'"after":null'*) result='{{"kind":"changed","mark":"one"}}' ;;
     *'"kind":"changed"'*) continue ;;

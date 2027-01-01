@@ -7,11 +7,12 @@ use crewdeck_types::{
 };
 use tokio::sync::{Notify, watch};
 
+use super::copying::KeptCopy;
 use super::link::Link;
-use super::locked;
 use super::noticed::{NewCards, is_noticed, needing_notice, noticed_after, waiting_card};
 use super::problem::LinkProblem;
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
+use super::{Taken, locked};
 use crate::requests::Look;
 
 const SAVE_EVERY_MS: i64 = 30_000;
@@ -72,12 +73,19 @@ struct Shown {
     saved: Option<Seen>,
 }
 
+pub(super) struct KeptPart {
+    pub copy: KeptCopy,
+    pub taken: Option<Arc<Taken>>,
+}
+
 pub(super) struct Place {
     pub computer: Computer,
     pub wake: Notify,
     pub look_again: Notify,
+    pub copy: KeptCopy,
+    pub taken: Option<Arc<Taken>>,
+    pub signals: Signals,
     store: Arc<Store>,
-    signals: Signals,
     shown: Mutex<Shown>,
     saving: tokio::sync::Mutex<()>,
 }
@@ -87,11 +95,15 @@ impl Place {
         computer: Computer,
         connection: ComputerConnection,
         seen: Option<Seen>,
+        kept: KeptPart,
         store: Arc<Store>,
         signals: Signals,
     ) -> Self {
+        let KeptPart { copy, taken } = kept;
         Self {
             computer,
+            copy,
+            taken,
             wake: Notify::new(),
             look_again: Notify::new(),
             store,
@@ -111,11 +123,19 @@ impl Place {
     }
 
     pub fn view(&self) -> ComputerView {
+        let (address, copy) = match &self.taken {
+            Some(taken) => (taken.told().address, taken.view()),
+            None => (
+                self.computer.address.clone(),
+                self.copy.view(self.is_live()),
+            ),
+        };
         ComputerView {
             id: self.computer.id,
             name: self.computer.name.clone(),
-            address: self.computer.address.clone(),
+            address,
             connection: self.shown().connection.clone(),
+            copy,
         }
     }
 
@@ -150,6 +170,7 @@ impl Place {
 
     pub fn lost(&self, connection: ComputerConnection) {
         let was_live = self.shown().live.take().is_some();
+        self.copy_falls_behind();
         self.show(connection);
         if was_live {
             Signals::tell(&self.signals.views);
@@ -162,7 +183,7 @@ impl Place {
         }
     }
 
-    pub fn looked(&self, link: &Arc<Link>, view: LastView) {
+    pub async fn looked(&self, link: &Arc<Link>, view: LastView) {
         let at_ms = self.store.clock().now_ms();
         {
             let mut shown = self.shown();
@@ -179,7 +200,26 @@ impl Place {
             });
             shown.live = Some(Arc::clone(link));
         }
+        self.copy.due.notify_one();
+        if let Some(taken) = &self.taken {
+            self.refresh(taken).await;
+        }
         Signals::tell(&self.signals.views);
+    }
+
+    pub fn live_link(&self) -> Option<Arc<Link>> {
+        self.shown().live.clone()
+    }
+
+    pub async fn refresh(&self, taken: &Taken) {
+        match taken.refresh().await {
+            Ok(true) => Signals::tell(&self.signals.connections),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "crewdeck: the taken over work of {} could not be read: {}",
+                self.computer.name, error.message
+            ),
+        }
     }
 
     pub fn is_live(&self) -> bool {
@@ -313,7 +353,10 @@ impl Place {
                 Err(refused(problem.message))
             }
             Ok(
-                LinkResult::About { .. } | LinkResult::Changed { .. } | LinkResult::Update { .. },
+                LinkResult::About { .. }
+                | LinkResult::Changed { .. }
+                | LinkResult::Update { .. }
+                | LinkResult::Copy { .. },
             ) => Err(refused(LinkProblem::broken(address).message)),
             Err(problem) if changes_something && problem.may_have_arrived() => {
                 Err(refused(not_known(&problem.message)))

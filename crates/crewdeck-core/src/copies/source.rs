@@ -1,0 +1,718 @@
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use crewdeck_git::{CopiedCommits, Git};
+use crewdeck_store::{ExitGuard, HeldCopy, Leaving, StaysHere, Store};
+use crewdeck_types::{
+    CommandError, CopiesView, CopyHolder, DeviceId, InboxRecipient, Missed, MissedKind, TakenOver,
+    TaskId,
+};
+use tokio::sync::watch;
+
+use super::aside::report_file;
+use super::pages::{PageMark, PageRun, Pages, read_marks, read_runs};
+use super::wire::{
+    CommitsPart, CopiedProject, CopiedWork, CopyAnswer, CopyAsk, CopyPlan, WorkThere,
+};
+use super::{PART_MAX_BYTES, read_json, write_json};
+use crate::{command_error, read, worktrees_dir};
+
+const SNAPSHOT_FOLDER: &str = "copy-out";
+const COPY_WAIT: Duration = Duration::from_secs(20);
+const REACHED_WITHIN: Duration = Duration::from_secs(60);
+const MISSED_MOST: usize = 200;
+const NAME_MAX_CHARS: usize = 60;
+const SOME_COMPUTER: &str = "another computer";
+
+#[derive(Debug)]
+struct Heard {
+    at: Instant,
+    has_all_until: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct Snapshot {
+    copy: String,
+    pages: Pages,
+    changes: u64,
+    as_of: Instant,
+    made_at_ms: i64,
+    there: Option<(String, Vec<PageMark>)>,
+}
+
+impl Snapshot {
+    fn marks_of(self, copy: &str) -> Option<(String, Vec<PageMark>)> {
+        if self.copy == copy {
+            return Some((self.copy, self.pages.marks));
+        }
+        self.there.filter(|(there, _)| there == copy)
+    }
+}
+
+#[derive(Debug)]
+pub struct CopySource {
+    store: Arc<Store>,
+    data_dir: PathBuf,
+    device_id: DeviceId,
+    heard: Mutex<HashMap<DeviceId, Heard>>,
+    snapshots: tokio::sync::Mutex<HashMap<DeviceId, Snapshot>>,
+    wanted: watch::Sender<u64>,
+    kept: watch::Sender<u64>,
+    something_waits: AtomicBool,
+    stopped: watch::Sender<bool>,
+}
+
+#[derive(Debug)]
+struct Guard(Weak<CopySource>);
+
+impl ExitGuard for Guard {
+    fn may_leave(&self) -> Leaving<'_> {
+        Box::pin(async {
+            match self.0.upgrade() {
+                Some(source) => source.may_leave().await,
+                None => Err(StaysHere("crewdeck is closing".to_owned())),
+            }
+        })
+    }
+
+    fn before_leaving(&self) -> Leaving<'_> {
+        Box::pin(async {
+            match self.0.upgrade() {
+                Some(source) => source.before_leaving().await,
+                None => Err(StaysHere("crewdeck is closing".to_owned())),
+            }
+        })
+    }
+}
+
+fn refused(error: impl std::fmt::Display) -> CommandError {
+    CommandError {
+        message: error.to_string(),
+    }
+}
+
+fn shown_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_MAX_CHARS)
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        SOME_COMPUTER.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+async fn on_disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    tokio::task::spawn_blocking(work).await.map_err(refused)?
+}
+
+impl CopySource {
+    pub(crate) fn start(store: Arc<Store>, data_dir: &Path, device_id: DeviceId) -> Arc<Self> {
+        let folder = data_dir.join(SNAPSHOT_FOLDER);
+        if folder.exists()
+            && let Err(error) = std::fs::remove_dir_all(&folder)
+        {
+            eprintln!("crewdeck: an old copy of the database could not be removed: {error}");
+        }
+        let source = Arc::new(Self {
+            data_dir: data_dir.to_path_buf(),
+            device_id,
+            heard: Mutex::default(),
+            snapshots: tokio::sync::Mutex::default(),
+            wanted: watch::Sender::new(0),
+            kept: watch::Sender::new(0),
+            something_waits: AtomicBool::new(false),
+            stopped: watch::Sender::new(false),
+            store,
+        });
+        source
+            .store
+            .guard_exit(Arc::new(Guard(Arc::downgrade(&source))));
+        source
+    }
+
+    #[must_use]
+    pub fn stopped(&self) -> watch::Receiver<bool> {
+        self.stopped.subscribe()
+    }
+
+    pub(crate) fn wanted(&self) -> watch::Receiver<u64> {
+        self.wanted.subscribe()
+    }
+
+    pub(crate) fn refuse_when_stopped(&self) -> Result<(), CommandError> {
+        if !*self.stopped.borrow() {
+            return Ok(());
+        }
+        Err(refused(self.why_stopped()))
+    }
+
+    fn why_stopped(&self) -> String {
+        let by = self
+            .report()
+            .map_or_else(|| SOME_COMPUTER.to_owned(), |report| report.by);
+        format!(
+            "{by} took over the work of this computer, so crewdeck stopped here. Go on with the work there."
+        )
+    }
+
+    fn report(&self) -> Option<TakenOver> {
+        read_json(&report_file(&self.data_dir))
+    }
+
+    fn heard(&self) -> MutexGuard<'_, HashMap<DeviceId, Heard>> {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    async fn holders(&self) -> Result<Vec<HeldCopy>, CommandError> {
+        read(&self.store, |reader| reader.copy_holders()).await
+    }
+
+    fn not_heard<'a>(&self, holders: &'a [HeldCopy]) -> Vec<&'a str> {
+        let heard = self.heard();
+        holders
+            .iter()
+            .filter(|holder| !heard.contains_key(&holder.device_id))
+            .map(|holder| holder.name.as_str())
+            .collect()
+    }
+
+    async fn may_leave(&self) -> Result<(), StaysHere> {
+        if *self.stopped.borrow() {
+            return Err(StaysHere(self.why_stopped()));
+        }
+        let holders = self
+            .holders()
+            .await
+            .map_err(|error| StaysHere(error.message))?;
+        let not_heard = self.not_heard(&holders);
+        if not_heard.is_empty() {
+            return Ok(());
+        }
+        let names = not_heard.join(" and ");
+        Err(StaysHere(format!(
+            "{names} keeps a copy of this computer and may have taken over its work while crewdeck was not running here, so nothing leaves this computer until crewdeck has heard from {names} once. Work here goes on. Open crewdeck on {names}, or press Forget this copy under Settings > Computers on this computer if {names} is gone for good"
+        )))
+    }
+
+    async fn before_leaving(&self) -> Result<(), StaysHere> {
+        if let Err(stays) = self.may_leave().await {
+            self.something_waits
+                .store(!*self.stopped.borrow(), Ordering::Release);
+            return Err(stays);
+        }
+        let asked = Instant::now();
+        let is_behind = || {
+            self.heard().values().any(|heard| {
+                heard.at.elapsed() < REACHED_WITHIN
+                    && heard.has_all_until.is_none_or(|until| until < asked)
+            })
+        };
+        if !is_behind() {
+            return Ok(());
+        }
+        let mut kept = self.kept.subscribe();
+        self.wanted.send_modify(|times| *times += 1);
+        let newer_copy = async { while is_behind() && kept.changed().await.is_ok() {} };
+        let _ = tokio::time::timeout(COPY_WAIT, newer_copy).await;
+        self.may_leave().await
+    }
+
+    async fn note_heard(&self, device_id: DeviceId) -> Result<(), CommandError> {
+        let heard = Heard {
+            at: Instant::now(),
+            has_all_until: None,
+        };
+        let is_first = match self.heard().entry(device_id) {
+            Entry::Occupied(mut known) => {
+                known.get_mut().at = heard.at;
+                false
+            }
+            Entry::Vacant(new) => {
+                new.insert(heard);
+                true
+            }
+        };
+        if is_first {
+            self.store.writer().tell_changed();
+        }
+        if self.something_waits.load(Ordering::Acquire)
+            && self.not_heard(&self.holders().await?).is_empty()
+        {
+            self.let_go().await?;
+        }
+        Ok(())
+    }
+
+    async fn let_go(&self) -> Result<(), CommandError> {
+        if !self.something_waits.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        self.store
+            .writer()
+            .schedule_timer(
+                InboxRecipient::Assistant,
+                self.store.clock().now_ms(),
+                "Work can leave this computer again. If crewdeck refused a push, a pull request or a shared card because it had not heard from the computer that keeps a copy, try that again now.",
+            )
+            .await
+            .map_err(|error| command_error(&error))?;
+        Ok(())
+    }
+
+    pub async fn answer(&self, from: DeviceId, ask: CopyAsk) -> Result<CopyAnswer, CommandError> {
+        if let CopyAsk::TookOver {
+            of,
+            name,
+            number,
+            copied_at_ms,
+            works,
+        } = ask
+        {
+            if of != self.device_id {
+                return Ok(CopyAnswer::OtherComputer);
+            }
+            return self
+                .hear_take_over(from, shown_name(&name), number, copied_at_ms, works)
+                .await;
+        }
+        if *self.stopped.borrow() {
+            return Ok(CopyAnswer::Stopped {
+                there: self.report(),
+            });
+        }
+        let writer = self.store.writer();
+        match ask {
+            CopyAsk::Hello { name, keeps } => {
+                let noted = if keeps {
+                    writer.welcome_copy_holder(from, shown_name(&name)).await
+                } else {
+                    writer.forget_copy_holder(from).await
+                };
+                noted.map_err(|error| command_error(&error))?;
+                if !keeps {
+                    self.forget_snapshot(from).await;
+                }
+                self.note_heard(from).await?;
+                Ok(CopyAnswer::Noted)
+            }
+            CopyAsk::Start { name, have } => {
+                writer
+                    .welcome_copy_holder(from, shown_name(&name))
+                    .await
+                    .map_err(|error| command_error(&error))?;
+                self.note_heard(from).await?;
+                self.start_copy(from, have).await
+            }
+            CopyAsk::Compare { copy, pages } => {
+                let mut snapshots = self.snapshots.lock().await;
+                let snapshot = current(&mut snapshots, from, &copy)?;
+                let marks = read_marks(&pages)
+                    .ok_or_else(|| refused("the list of pages could not be read"))?;
+                let changed = snapshot.pages.changed_since(&marks);
+                snapshot.there = None;
+                let plan = self.plan(snapshot, changed).await?;
+                Ok(CopyAnswer::Plan { plan })
+            }
+            CopyAsk::Pages { copy, runs } => {
+                let (file, size) = {
+                    let mut snapshots = self.snapshots.lock().await;
+                    let snapshot = current(&mut snapshots, from, &copy)?;
+                    (self.snapshot_file(from), snapshot.pages.size)
+                };
+                self.note_heard(from).await?;
+                let wanted: u64 = runs.iter().map(|run| u64::from(run.count)).sum();
+                if wanted * u64::try_from(size).map_err(refused)? > PART_MAX_BYTES {
+                    return Err(refused("too many pages were asked for at once"));
+                }
+                let data = on_disk(move || read_runs(&file, size, &runs).map_err(refused)).await?;
+                Ok(CopyAnswer::Pages { data })
+            }
+            CopyAsk::Commits { task_id, from: at } => {
+                self.note_heard(from).await?;
+                let part = self.commits(from, task_id, at).await?;
+                Ok(CopyAnswer::Commits { part })
+            }
+            CopyAsk::Kept { copy } => {
+                self.note_kept(from, &copy).await?;
+                Ok(CopyAnswer::Noted)
+            }
+            CopyAsk::TookOver { .. } => Ok(CopyAnswer::Noted),
+        }
+    }
+
+    fn snapshot_file(&self, from: DeviceId) -> PathBuf {
+        self.data_dir
+            .join(SNAPSHOT_FOLDER)
+            .join(format!("{from}.db"))
+    }
+
+    async fn forget_snapshot(&self, from: DeviceId) {
+        self.snapshots.lock().await.remove(&from);
+        self.heard().remove(&from);
+        let _ = tokio::fs::remove_file(self.snapshot_file(from)).await;
+    }
+
+    async fn start_copy(
+        &self,
+        from: DeviceId,
+        have: Option<String>,
+    ) -> Result<CopyAnswer, CommandError> {
+        let mut snapshots = self.snapshots.lock().await;
+        let as_of = Instant::now();
+        let changes = *self.store.subscribe_changes().borrow();
+        let file = self.snapshot_file(from);
+        let earlier = snapshots.remove(&from);
+        let mut snapshot = match earlier {
+            Some(earlier)
+                if earlier.changes == changes
+                    && (have.as_ref() == Some(&earlier.copy) || file.exists()) =>
+            {
+                Snapshot { as_of, ..earlier }
+            }
+            earlier => {
+                let made_at_ms = self.store.clock().now_ms();
+                let store = Arc::clone(&self.store);
+                let pages = on_disk(move || make_snapshot(&store, &file)).await?;
+                Snapshot {
+                    copy: pages.id(),
+                    pages,
+                    changes,
+                    as_of,
+                    made_at_ms,
+                    there: earlier
+                        .zip(have.as_ref())
+                        .and_then(|(earlier, have)| earlier.marks_of(have)),
+                }
+            }
+        };
+        let changed = match &have {
+            None => Some(snapshot.pages.changed_since(&[])),
+            Some(have) if *have == snapshot.copy => Some(Vec::new()),
+            Some(have) => snapshot
+                .there
+                .as_ref()
+                .filter(|(there, _)| there == have)
+                .map(|(_, marks)| snapshot.pages.changed_since(marks)),
+        };
+        let answer = match changed {
+            Some(changed) => CopyAnswer::Plan {
+                plan: self.plan(&mut snapshot, changed).await?,
+            },
+            None => CopyAnswer::SendPages {
+                copy: snapshot.copy.clone(),
+            },
+        };
+        snapshots.insert(from, snapshot);
+        Ok(answer)
+    }
+
+    async fn plan(
+        &self,
+        snapshot: &mut Snapshot,
+        changed: Vec<PageRun>,
+    ) -> Result<CopyPlan, CommandError> {
+        let (take_over_number, unfinished) = read(&self.store, |reader| {
+            Ok((reader.take_over_number()?, reader.unfinished_work()?))
+        })
+        .await?;
+        let mut projects = Vec::new();
+        let mut works = Vec::new();
+        let mut left_out = Vec::new();
+        for work in unfinished {
+            let project = work.project;
+            let git = self.git(&project.repo_path);
+            let found = async { Ok((git.origin_to_clone().await?, git.work_marks().await?)) };
+            let found: crewdeck_git::Result<_> = found.await;
+            let (origin, marks) = found.unwrap_or_else(|error| {
+                if !work.tasks.is_empty() {
+                    left_out.push(format!(
+                        "The commits of {} are not in the copy: {error}",
+                        project.name
+                    ));
+                }
+                (None, Vec::new())
+            });
+            for task in &work.tasks {
+                if let Some(found) = marks.iter().find(|found| found.task_id == task.id) {
+                    works.push(CopiedWork {
+                        task_id: task.id,
+                        project_id: project.id,
+                        key: project.task_key(task.number),
+                        mark: found.mark.clone(),
+                    });
+                }
+            }
+            projects.push(CopiedProject {
+                id: project.id,
+                path: project.repo_path,
+                origin,
+            });
+        }
+        Ok(CopyPlan {
+            device_id: self.device_id,
+            copy: snapshot.copy.clone(),
+            made_at_ms: snapshot.made_at_ms,
+            take_over_number,
+            page_size: u32::try_from(snapshot.pages.size).map_err(refused)?,
+            page_count: snapshot.pages.count(),
+            changed,
+            projects,
+            works,
+            left_out,
+        })
+    }
+
+    fn git(&self, repo_path: &str) -> Git {
+        Git::new(repo_path, worktrees_dir(&self.data_dir))
+    }
+
+    async fn git_of(&self, task_id: TaskId) -> Result<Option<Git>, CommandError> {
+        let project = read(&self.store, move |reader| match reader.task(task_id)? {
+            Some(task) => reader.project(task.project_id),
+            None => Ok(None),
+        })
+        .await?;
+        Ok(project.map(|project| self.git(&project.repo_path)))
+    }
+
+    async fn commits(
+        &self,
+        from: DeviceId,
+        task_id: TaskId,
+        at: u64,
+    ) -> Result<CommitsPart, CommandError> {
+        let Some(git) = self.git_of(task_id).await? else {
+            return Ok(CommitsPart::Gone);
+        };
+        let folder = self.data_dir.join(SNAPSHOT_FOLDER);
+        let file = folder.join(format!("{from}-{task_id}.bundle"));
+        let details = file.with_extension("json");
+        if at == 0 {
+            tokio::fs::create_dir_all(&folder).await.map_err(refused)?;
+            let (base, head) = match git.bundle_work(task_id, &file).await {
+                Ok(CopiedCommits::None { base, head }) => {
+                    return Ok(CommitsPart::None { base, head });
+                }
+                Ok(CopiedCommits::Secret { file }) => return Ok(CommitsPart::Secret { file }),
+                Ok(CopiedCommits::Bundle { base, head }) => (base, head),
+                Err(crewdeck_git::Error::NotFound(_)) => return Ok(CommitsPart::Gone),
+                Err(error) => return Err(refused(error)),
+            };
+            write_json(&details, &(base, head)).map_err(refused)?;
+        }
+        on_disk(move || {
+            let Some((base, head)) = read_json::<(String, String)>(&details) else {
+                return Ok(CommitsPart::Gone);
+            };
+            let mut bundle = std::fs::File::open(&file).map_err(refused)?;
+            let size = bundle.metadata().map_err(refused)?.len();
+            bundle.seek(SeekFrom::Start(at)).map_err(refused)?;
+            let mut data = Vec::new();
+            bundle
+                .take(PART_MAX_BYTES)
+                .read_to_end(&mut data)
+                .map_err(refused)?;
+            if at + u64::try_from(data.len()).map_err(refused)? >= size {
+                let _ = std::fs::remove_file(&file);
+                let _ = std::fs::remove_file(&details);
+            }
+            Ok(CommitsPart::Bundle {
+                base,
+                head,
+                size,
+                data: BASE64.encode(data),
+            })
+        })
+        .await
+    }
+
+    async fn note_kept(&self, from: DeviceId, copy: &str) -> Result<(), CommandError> {
+        let (as_of, made_at_ms) = {
+            let mut snapshots = self.snapshots.lock().await;
+            let snapshot = current(&mut snapshots, from, copy)?;
+            (snapshot.as_of, snapshot.made_at_ms)
+        };
+        let _ = tokio::fs::remove_file(self.snapshot_file(from)).await;
+        self.store
+            .writer()
+            .record_copy_held(from, made_at_ms)
+            .await
+            .map_err(|error| command_error(&error))?;
+        self.heard().insert(
+            from,
+            Heard {
+                at: Instant::now(),
+                has_all_until: Some(as_of),
+            },
+        );
+        self.kept.send_modify(|times| *times += 1);
+        Ok(())
+    }
+
+    async fn hear_take_over(
+        &self,
+        from: DeviceId,
+        by: String,
+        number: i64,
+        copied_at_ms: Option<i64>,
+        works: Vec<WorkThere>,
+    ) -> Result<CopyAnswer, CommandError> {
+        let own = read(&self.store, |reader| reader.take_over_number()).await?;
+        if number <= own || *self.stopped.borrow() {
+            return Ok(CopyAnswer::Stopped {
+                there: self.report(),
+            });
+        }
+        let mut missed = self.missed(copied_at_ms, &works).await?;
+        let more = missed.len().saturating_sub(MISSED_MOST);
+        missed.drain(..more);
+        let report = TakenOver {
+            number,
+            by: by.clone(),
+            heard_at_ms: self.store.clock().now_ms(),
+            copied_at_ms,
+            stopped: true,
+            folder: None,
+            missed,
+            more_missed: u32::try_from(more).unwrap_or(u32::MAX),
+        };
+        write_json(&report_file(&self.data_dir), &report).map_err(refused)?;
+        self.stopped.send_replace(true);
+        self.store
+            .writer()
+            .hear_take_over(from, by, number)
+            .await
+            .map_err(|error| command_error(&error))?;
+        Ok(CopyAnswer::Stopped {
+            there: Some(report),
+        })
+    }
+
+    async fn missed(
+        &self,
+        copied_at_ms: Option<i64>,
+        works: &[WorkThere],
+    ) -> Result<Vec<Missed>, CommandError> {
+        let since = copied_at_ms.unwrap_or_default();
+        let (mut missed, unfinished) = read(&self.store, move |reader| {
+            Ok((reader.missed_since(since)?, reader.unfinished_work()?))
+        })
+        .await?;
+        let at_ms = self.store.clock().now_ms();
+        for work in unfinished {
+            let git = self.git(&work.project.repo_path);
+            let marks = git.work_marks().await.unwrap_or_default();
+            for task in work.tasks {
+                let Some(now) = marks.iter().find(|mark| mark.task_id == task.id) else {
+                    continue;
+                };
+                let arrived = works
+                    .iter()
+                    .any(|there| there.task_id == task.id && there.mark == now.mark);
+                let edited = match git.open_worktree(task.id).await {
+                    Ok(worktree) => git
+                        .inspect(&worktree)
+                        .await
+                        .is_ok_and(|seen| !seen.dirty_files.is_empty()),
+                    Err(_) => false,
+                };
+                let what = match (arrived, edited) {
+                    (true, false) => continue,
+                    (true, true) => "Edits that were not committed",
+                    (false, false) => "Newer commits",
+                    (false, true) => "Newer commits, and edits that were not committed",
+                };
+                missed.push(Missed {
+                    at_ms,
+                    kind: MissedKind::Commits,
+                    task_key: Some(work.project.task_key(task.number)),
+                    text: format!("{what} in {}", task.title),
+                });
+            }
+        }
+        Ok(missed)
+    }
+
+    pub async fn view(&self) -> Result<CopiesView, CommandError> {
+        let holders = self.holders().await?;
+        let report = self.report();
+        let nothing_leaves = if self.not_heard(&holders).is_empty() {
+            None
+        } else {
+            self.may_leave().await.err().map(|stays| stays.0)
+        };
+        let heard = self.heard();
+        Ok(CopiesView {
+            holders: holders
+                .into_iter()
+                .filter(|_| report.as_ref().is_none_or(|report| !report.stopped))
+                .map(|holder| CopyHolder {
+                    heard: heard.contains_key(&holder.device_id),
+                    device_id: holder.device_id,
+                    name: holder.name,
+                    copied_at_ms: holder.copied_at_ms,
+                })
+                .collect(),
+            nothing_leaves,
+            taken_over: report,
+        })
+    }
+
+    pub async fn forget_holder(&self, device_id: DeviceId) -> Result<(), CommandError> {
+        self.store
+            .writer()
+            .forget_copy_holder(device_id)
+            .await
+            .map_err(|error| command_error(&error))?;
+        self.forget_snapshot(device_id).await;
+        if self.not_heard(&self.holders().await?).is_empty() {
+            self.let_go().await?;
+        }
+        Ok(())
+    }
+
+    pub fn close_report(&self) -> Result<(), CommandError> {
+        match self.report() {
+            Some(report) if !report.stopped => {
+                std::fs::remove_file(report_file(&self.data_dir)).map_err(refused)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn current<'a>(
+    snapshots: &'a mut HashMap<DeviceId, Snapshot>,
+    from: DeviceId,
+    copy: &str,
+) -> Result<&'a mut Snapshot, CommandError> {
+    snapshots
+        .get_mut(&from)
+        .filter(|snapshot| snapshot.copy == copy)
+        .ok_or_else(|| refused("this copy is no longer the newest one; start again"))
+}
+
+fn make_snapshot(store: &Store, file: &Path) -> Result<Pages, CommandError> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(refused)?;
+    }
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(refused(error)),
+        _ => {}
+    }
+    store.copy_to(file).map_err(|error| command_error(&error))?;
+    Pages::of(file).map_err(refused)
+}

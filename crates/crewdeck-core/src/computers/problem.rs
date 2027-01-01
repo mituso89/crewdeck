@@ -9,7 +9,7 @@ const TOO_OLD_EXIT: i32 = 2;
 const LOST_ON_THE_WAY: &str = "UNKNOWN port 65535";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProblemKind {
+pub(crate) enum ProblemKind {
     NoSsh,
     UnknownHostKey,
     ChangedHostKey,
@@ -22,7 +22,7 @@ pub(super) enum ProblemKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LinkProblem {
+pub(crate) struct LinkProblem {
     pub kind: ProblemKind,
     pub message: String,
     pub update: Option<UpdateThere>,
@@ -176,7 +176,7 @@ impl LinkProblem {
         )
     }
 
-    pub fn of_versions(address: &str, outdated: &Outdated) -> Self {
+    pub(super) fn of_versions(address: &str, outdated: &Outdated) -> Self {
         let there = format!("on {address}.");
         let (theirs, program, place) = match *outdated {
             Outdated::ThisComputer {

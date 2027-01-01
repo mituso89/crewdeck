@@ -1,0 +1,523 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crewdeck_git::Git;
+use crewdeck_hooks::HookDriver;
+use crewdeck_inbox::TimerDriver;
+use crewdeck_store::{SCHEMA_VERSION, Store, UnfinishedWork, schema_version_of};
+use crewdeck_types::{
+    CommandError, ComputerCopy, InboxRecipient, Keys, NotificationProblem, ProjectId, SessionRole,
+    TakenOverProject, Task, TaskId, WorkerLocation,
+};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use super::folder::{CopyFolder, CopyList, KeptCommits, KeptWork, TakenFolder, Told};
+use crate::requests::{CoreParts, Host};
+use crate::{
+    AssistantSeat, Core, command_error, read, settle_assistant_agent, start_assistant_unless_quit,
+    start_timers, worktrees_dir,
+};
+
+fn failed(error: impl std::fmt::Display) -> CommandError {
+    CommandError {
+        message: error.to_string(),
+    }
+}
+
+pub(crate) async fn prepare_take_over(
+    copy: &CopyFolder,
+    taken: &TakenFolder,
+    address: String,
+) -> Result<i64, CommandError> {
+    let list = copy
+        .list()
+        .ok_or_else(|| failed("there is no whole copy of this computer yet"))?;
+    let number = list.take_over_number + 1;
+    let being_made = taken.being_made();
+    let no_folder_yet = taken.no_folder_yet().to_string_lossy().into_owned();
+    let (from, to) = (copy.clone(), being_made.clone());
+    let store = tokio::task::spawn_blocking(move || copy_folder(&from, &to, address))
+        .await
+        .map_err(failed)??;
+    let begun = store
+        .writer()
+        .begin_as_taken_over(number, no_folder_yet)
+        .await;
+    store.close().await;
+    drop(store);
+    begun.map_err(|error| command_error(&error))?;
+    taken.remove().map_err(failed)?;
+    std::fs::rename(being_made.path(), taken.path()).map_err(failed)?;
+    Ok(number)
+}
+
+fn copy_folder(
+    from: &CopyFolder,
+    being_made: &TakenFolder,
+    address: String,
+) -> Result<Store, CommandError> {
+    let made_by = schema_version_of(&from.database()).map_err(|error| command_error(&error))?;
+    if made_by > SCHEMA_VERSION {
+        return Err(failed(
+            "this copy was made by a newer crewdeck. Update crewdeck on this computer, then take over",
+        ));
+    }
+    being_made.remove().map_err(failed)?;
+    let to = being_made.copy();
+    std::fs::create_dir_all(to.commits()).map_err(failed)?;
+    std::fs::copy(from.database(), to.database()).map_err(failed)?;
+    for entry in std::fs::read_dir(from.commits()).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        std::fs::copy(entry.path(), to.commits().join(entry.file_name())).map_err(failed)?;
+    }
+    if let Some(list) = from.list() {
+        to.save_list(&list).map_err(failed)?;
+    }
+    let told = Told {
+        address,
+        done: false,
+        there: None,
+    };
+    being_made.save_told(&told).map_err(failed)?;
+    Store::open(to.database()).map_err(|error| command_error(&error))
+}
+
+struct TakenHost(mpsc::UnboundedSender<bool>);
+
+impl Host for TakenHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, retry_if_down: bool) {
+        let _ = self.0.send(retry_if_down);
+    }
+}
+
+struct Working {
+    timers: TimerDriver,
+    hooks: HookDriver,
+    seat: JoinHandle<()>,
+}
+
+struct Tried {
+    folder: PathBuf,
+    problems: Vec<String>,
+}
+
+pub(crate) struct Taken {
+    pub core: Arc<Core>,
+    pub closing: watch::Sender<bool>,
+    folder: TakenFolder,
+    list: CopyList,
+    copied_at_ms: Option<i64>,
+    told: Mutex<Told>,
+    tried: Mutex<HashMap<ProjectId, Tried>>,
+    shown: Mutex<(Vec<TakenOverProject>, bool)>,
+    follow: Mutex<Option<mpsc::UnboundedReceiver<bool>>>,
+    working: tokio::sync::Mutex<Option<Working>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Taken {
+    pub async fn open(
+        main: &Core,
+        folder: TakenFolder,
+        copied_at_ms: Option<i64>,
+    ) -> Result<Arc<Self>, CommandError> {
+        let missing = || failed("the folder of the taken over work is missing or damaged");
+        let list = folder.copy().list().ok_or_else(missing)?;
+        let told = folder.told().ok_or_else(missing)?;
+        let store = Store::open(folder.copy().database()).map_err(|error| command_error(&error))?;
+        let (ask_to_follow, follow) = mpsc::unbounded_channel();
+        let core = Core::new(CoreParts {
+            store: Arc::new(store),
+            data_dir: folder.path().to_path_buf(),
+            device_id: main.device_id,
+            check_root: main.check_root.clone(),
+            secrets: Arc::clone(&main.secrets),
+            service_secrets: main.service_keys.secrets(),
+            profiles: main.profiles.clone(),
+            check_profiles: main.check_profiles.clone(),
+            inside_wsl: main.inside_wsl,
+            host: Arc::new(TakenHost(ask_to_follow)),
+        });
+        let taken = Arc::new(Self {
+            core: Arc::new(core),
+            closing: watch::Sender::new(false),
+            folder,
+            list,
+            copied_at_ms,
+            told: Mutex::new(told),
+            tried: Mutex::default(),
+            shown: Mutex::default(),
+            follow: Mutex::new(Some(follow)),
+            working: tokio::sync::Mutex::default(),
+        });
+        taken.start_when_ready().await?;
+        taken.refresh().await?;
+        Ok(taken)
+    }
+
+    pub fn view(&self) -> ComputerCopy {
+        let (projects, working) = locked(&self.shown).clone();
+        let told = locked(&self.told);
+        ComputerCopy::TakenOver {
+            copied_at_ms: self.copied_at_ms,
+            projects,
+            working,
+            told: told.done,
+            there: told.there.clone(),
+        }
+    }
+
+    pub fn told(&self) -> Told {
+        locked(&self.told).clone()
+    }
+
+    pub fn list(&self) -> &CopyList {
+        &self.list
+    }
+
+    pub fn note_told(&self, there: Option<crewdeck_types::TakenOver>) -> Result<(), CommandError> {
+        let told = Told {
+            done: true,
+            there,
+            ..self.told()
+        };
+        self.folder.save_told(&told).map_err(failed)?;
+        *locked(&self.told) = told;
+        Ok(())
+    }
+
+    fn is_without_folder(&self, repo_path: &str) -> bool {
+        Path::new(repo_path).starts_with(self.folder.no_folder_yet())
+    }
+
+    async fn unfinished(&self) -> Result<Vec<UnfinishedWork>, CommandError> {
+        read(&self.core.store, |reader| reader.unfinished_work()).await
+    }
+
+    pub async fn refresh(&self) -> Result<bool, CommandError> {
+        let unfinished = self.unfinished().await?;
+        let working = self.working.lock().await.is_some();
+        let tried = locked(&self.tried);
+        let projects = unfinished
+            .into_iter()
+            .map(|UnfinishedWork { project, tasks }| {
+                let there = self
+                    .list
+                    .projects
+                    .iter()
+                    .find(|there| there.id == project.id);
+                let problems = tried
+                    .get(&project.id)
+                    .map(|tried| (tried.folder.to_string_lossy().into_owned(), &tried.problems));
+                TakenOverProject {
+                    id: project.id,
+                    was_at: there.map_or_else(String::new, |there| there.path.clone()),
+                    origin: there.and_then(|there| there.origin.clone()),
+                    folder: (!self.is_without_folder(&project.repo_path))
+                        .then_some(project.repo_path),
+                    open_tasks: u32::try_from(tasks.len()).unwrap_or(u32::MAX),
+                    tried: problems.as_ref().map(|(folder, _)| folder.clone()),
+                    problems: problems.map_or_else(Vec::new, |(_, problems)| problems.clone()),
+                    name: project.name,
+                }
+            })
+            .collect();
+        let now = (projects, working);
+        let mut shown = locked(&self.shown);
+        let changed = *shown != now;
+        *shown = now;
+        Ok(changed)
+    }
+
+    pub fn origin_of(&self, project_id: ProjectId) -> Option<String> {
+        self.list
+            .projects
+            .iter()
+            .find(|project| project.id == project_id)?
+            .origin
+            .clone()
+    }
+
+    pub async fn set_folder(
+        &self,
+        project_id: ProjectId,
+        folder: &Path,
+        leave_out: bool,
+    ) -> Result<(), CommandError> {
+        let mut working = self.working.lock().await;
+        let unfinished = self.unfinished().await?;
+        let root = crewdeck_git::repo_root(folder).await.map_err(failed)?;
+        let repo_path = root.to_string_lossy().into_owned();
+        if let Some(other) = unfinished
+            .iter()
+            .find(|work| work.project.id != project_id && work.project.repo_path == repo_path)
+        {
+            return Err(failed(format!(
+                "the project {} already uses this folder",
+                other.project.name
+            )));
+        }
+        let work = unfinished
+            .into_iter()
+            .find(|work| work.project.id == project_id)
+            .ok_or_else(|| failed("this project is not in the copy"))?;
+        if !self.is_without_folder(&work.project.repo_path) {
+            return Err(failed(format!(
+                "{} already has its folder",
+                work.project.name
+            )));
+        }
+        let git = Git::new(root.clone(), worktrees_dir(self.folder.path()));
+        let problems = self.bring_back(&git, &work, leave_out).await?;
+        if !problems.is_empty() && !leave_out {
+            let tried = Tried {
+                folder: root,
+                problems,
+            };
+            locked(&self.tried).insert(project_id, tried);
+            return Ok(());
+        }
+        let writer = self.core.store.writer();
+        if !problems.is_empty() {
+            let text = format!(
+                "crewdeck went on with the work of {} on another computer, but not all of it could be brought here:\n{}\nTell the user which tasks lost their commits, and ask before you start one of them from the beginning.",
+                work.project.name,
+                problems.join("\n")
+            );
+            writer
+                .schedule_timer(
+                    InboxRecipient::Assistant,
+                    self.core.store.clock().now_ms(),
+                    text,
+                )
+                .await
+                .map_err(|error| command_error(&error))?;
+        }
+        writer
+            .set_project_folder(project_id, repo_path)
+            .await
+            .map_err(|error| command_error(&error))?;
+        locked(&self.tried).remove(&project_id);
+        self.start(&mut working).await
+    }
+
+    async fn bring_back(
+        &self,
+        git: &Git,
+        work: &UnfinishedWork,
+        leave_out: bool,
+    ) -> Result<Vec<String>, CommandError> {
+        let mut problems = Vec::new();
+        let mut fitting = Vec::new();
+        let mut fetched = false;
+        for task in &work.tasks {
+            let key = work.project.task_key(task.number);
+            let Some(kept) = self.list.works.iter().find(|kept| kept.task_id == task.id) else {
+                if self.had_commits(task).await? {
+                    problems.push(format!("{key}: its commits are not in the copy"));
+                }
+                continue;
+            };
+            if let KeptCommits::Secret { file } = &kept.commits {
+                problems.push(format!(
+                    "{key}: its commits are not in the copy, because they hold {file}"
+                ));
+                continue;
+            }
+            let bundle = self.bundle_of(kept);
+            let mut fits = git
+                .copied_work_fits(&kept.head, bundle.as_deref())
+                .await
+                .map_err(failed)?;
+            if !fits && !fetched {
+                fetched = true;
+                git.fetch_for_copied_work().await;
+                fits = git
+                    .copied_work_fits(&kept.head, bundle.as_deref())
+                    .await
+                    .map_err(failed)?;
+            }
+            if fits {
+                fitting.push((key, kept));
+            } else {
+                let why = crewdeck_git::Error::CopiedWorkDoesNotFit;
+                problems.push(format!("{key}: {why}"));
+            }
+        }
+        if !problems.is_empty() && !leave_out {
+            return Ok(problems);
+        }
+        problems.extend(self.restore(git, fitting).await);
+        Ok(problems)
+    }
+
+    async fn restore(&self, git: &Git, mut waiting: Vec<(String, &KeptWork)>) -> Vec<String> {
+        loop {
+            let before = waiting.len();
+            let mut left = Vec::new();
+            let mut problems = Vec::new();
+            for (key, kept) in waiting {
+                let bundle = self.bundle_of(kept);
+                let restored = git
+                    .restore_work(kept.task_id, &kept.base, &kept.head, bundle.as_deref())
+                    .await;
+                if let Err(error) = restored {
+                    problems.push(format!("{key}: {error}"));
+                    left.push((key, kept));
+                }
+            }
+            if left.is_empty() || left.len() == before {
+                return problems;
+            }
+            waiting = left;
+        }
+    }
+
+    fn bundle_of(&self, kept: &KeptWork) -> Option<PathBuf> {
+        (kept.commits == KeptCommits::Bundle).then(|| self.folder.copy().bundle(kept.task_id))
+    }
+
+    async fn had_commits(&self, task: &Task) -> Result<bool, CommandError> {
+        let task_id: TaskId = task.id;
+        let sessions = read(&self.core.store, move |reader| reader.sessions(task_id)).await?;
+        Ok(sessions.iter().any(|session| {
+            session.role == SessionRole::Builder && session.worker_location == WorkerLocation::Local
+        }))
+    }
+
+    async fn start_when_ready(&self) -> Result<(), CommandError> {
+        let mut working = self.working.lock().await;
+        self.start(&mut working).await
+    }
+
+    async fn start(&self, working: &mut Option<Working>) -> Result<(), CommandError> {
+        let waits_for_a_folder =
+            self.unfinished().await?.iter().any(|work| {
+                !work.tasks.is_empty() && self.is_without_folder(&work.project.repo_path)
+            });
+        if working.is_some() || waits_for_a_folder {
+            return Ok(());
+        }
+        let Some(follow) = locked(&self.follow).take() else {
+            return Ok(());
+        };
+        *working = Some(Working {
+            timers: start_timers(Arc::clone(&self.core.store)),
+            hooks: self.core.hooks.start(),
+            seat: tokio::spawn(sit(
+                Arc::clone(&self.core),
+                follow,
+                self.closing.subscribe(),
+            )),
+        });
+        Ok(())
+    }
+
+    pub async fn open_tasks(&self) -> Result<usize, CommandError> {
+        Ok(self
+            .unfinished()
+            .await?
+            .iter()
+            .map(|work| work.tasks.len())
+            .sum())
+    }
+
+    pub async fn stop(&self) {
+        self.closing.send_replace(true);
+        self.core.checks.stop().await;
+        if let Some(working) = self.working.lock().await.take() {
+            if let Err(error) = working.timers.shutdown().await {
+                eprintln!("crewdeck: the timers of the taken over work stopped: {error}");
+            }
+            working.hooks.shutdown().await;
+            if let Err(error) = working.seat.await {
+                eprintln!("crewdeck: the assistant of the taken over work stopped: {error}");
+            }
+        }
+        self.core.store.close().await;
+    }
+
+    pub fn remove_folder(&self) -> std::io::Result<()> {
+        self.folder.remove()
+    }
+}
+
+async fn sit(
+    core: Arc<Core>,
+    mut follow: mpsc::UnboundedReceiver<bool>,
+    mut closing: watch::Receiver<bool>,
+) {
+    let quit = |mut closing: watch::Receiver<bool>| async move {
+        let _ = closing.wait_for(|closing| *closing).await.is_ok();
+    };
+    let settled = core
+        .checks
+        .unless_quit(settle_assistant_agent(&core.store, &core.profiles))
+        .await;
+    let agent = match settled {
+        Ok(Ok(agent)) => agent,
+        Ok(Err(error)) => {
+            eprintln!(
+                "crewdeck: the assistant of the taken over work cannot start: {}",
+                error.message
+            );
+            return;
+        }
+        Err(_) => return,
+    };
+    let service_keys = Arc::clone(&core.service_keys);
+    let mut seat: Option<AssistantSeat> = start_assistant_unless_quit(
+        Arc::clone(&core.store),
+        &core.data_dir,
+        core.profiles.assistant_runtime(agent),
+        core.profiles.crew_runtimes(),
+        Keys::new(service_keys),
+        quit(closing.clone()),
+    )
+    .await;
+    while let Some(mut sitting) = seat.take() {
+        core.set_crew(sitting.crew());
+        let retry = tokio::select! {
+            biased;
+            _ = closing.wait_for(|closing| *closing) => None,
+            retry = follow.recv() => retry,
+        };
+        let Some(retry) = retry else {
+            core.set_crew(None);
+            sitting.shutdown().await;
+            return;
+        };
+        let followed = sitting
+            .follow_setting(&core.store, &core.profiles, closing.clone())
+            .await;
+        if let Err(error) = &followed {
+            eprintln!(
+                "crewdeck: the assistant setting could not be read: {}",
+                error.message
+            );
+        }
+        seat = if retry && matches!(followed, Ok(false)) {
+            let runtime = core.profiles.assistant_runtime(sitting.agent());
+            sitting
+                .retry_if_down_unless_quit(
+                    Arc::clone(&core.store),
+                    runtime,
+                    core.profiles.crew_runtimes(),
+                    quit(closing.clone()),
+                )
+                .await
+        } else {
+            Some(sitting)
+        };
+    }
+    core.set_crew(None);
+}

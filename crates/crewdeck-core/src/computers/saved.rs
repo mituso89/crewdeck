@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crewdeck_store::{Reader, Store};
+use crewdeck_store::{KeptCopy, Reader, Store};
 use crewdeck_types::{CommandError, Computer, ComputerId};
 
 use super::place::Seen;
@@ -37,6 +37,37 @@ impl SavedComputers {
         self.0
             .writer()
             .add_computer(address.to_owned(), address.to_owned())
+            .await
+            .map_err(|error| command_error(&error))
+    }
+
+    pub async fn copies(&self) -> Result<HashMap<ComputerId, KeptCopy>, CommandError> {
+        let copies = read(&self.0, Reader::kept_copies).await?;
+        Ok(copies
+            .into_iter()
+            .map(|copy| (copy.computer_id, copy))
+            .collect())
+    }
+
+    pub async fn set_copy(&self, id: ComputerId, on: bool) -> Result<(), CommandError> {
+        let writer = self.0.writer();
+        if on {
+            writer.keep_copy_of(id).await
+        } else {
+            writer.drop_copy_of(id).await
+        }
+        .map_err(|error| command_error(&error))
+    }
+
+    pub async fn take_over(
+        &self,
+        id: ComputerId,
+        number: i64,
+        name: String,
+    ) -> Result<String, CommandError> {
+        self.0
+            .writer()
+            .record_take_over(id, number, name)
             .await
             .map_err(|error| command_error(&error))
     }
