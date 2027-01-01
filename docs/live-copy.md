@@ -44,7 +44,7 @@ Turning it off, or removing the computer, deletes the copy here.
 - The steps of a rebase that has not ended.
   Until it ends, the copy holds the task branch as it was before the rebase.
 - Your repositories.
-  Only the commits of a task that origin does not have are copied, or all commits since its target branch when the project has no origin.
+  Only the commits of a task that origin did not have at the last fetch are copied, or all commits since its target branch when the project has no origin.
   Commits that are on origin only in a branch of crewdeck itself are copied too, because such a branch can be deleted there.
   For a task that starts from another unfinished task, these include the commits of that other task.
   A merge on a local branch that you never pushed is not in the copy.
@@ -172,5 +172,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - When a task gets another target branch before its first commit, the copy can still name the old one, so check the target branch of such a task after a take over.
 - A task that is based on another task that is already finished cannot be brought back when the branch of that other task is gone: create a new task with the same brief from the main branch and cancel the old one.
 - After a take over, when a second target was already merged and crewdeck refuses to push a later fix for it because the branch `crewdeck/second/<task-id>` has commits that it did not push, check that nobody else pushed there, then delete that branch on origin and try again.
+- When a target branch is rewritten or deleted on origin after the commits of a task were copied, the copy of that task can miss commits until the task gets a new commit.
+- When a task starts from commits with a file such as `.env` that were not on origin when crewdeck last fetched, its commits are not in the copy until it gets a new commit after the next fetch, and the row names the task.
 - A taken over crewdeck does not keep this computer awake.
 - Each new copy writes the whole database file on this computer again, also when little was sent.

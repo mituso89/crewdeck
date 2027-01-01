@@ -178,11 +178,16 @@ impl Git {
                 });
             }
         };
-        let mut known = argv!["--not"];
-        for origin in [REMOTE_HEADS_PREFIX, "refs/remotes/origin/"] {
-            known.push(format!("--exclude={origin}{OWN_BRANCHES}*").into());
-            known.push(format!("--glob={origin}*").into());
-        }
+        let origin = if self.has_fetched_heads().await? {
+            REMOTE_HEADS_PREFIX
+        } else {
+            "refs/remotes/origin/"
+        };
+        let mut known = argv![
+            "--not",
+            format!("--exclude={origin}{OWN_BRANCHES}*"),
+            format!("--glob={origin}*"),
+        ];
         if self.origin_to_clone().await?.is_none()
             && let Some(target) = self.target_below(task_id, &base).await?
             && let Some(start) = self.commit_of(&branch_ref(&target)).await?
@@ -223,6 +228,16 @@ impl Git {
         bundle.extend(known);
         self.run(&self.repo, bundle).await?;
         Ok(CopiedCommits::Bundle { base, head })
+    }
+
+    async fn has_fetched_heads(&self) -> Result<bool> {
+        let fetched = self
+            .run(
+                &self.repo,
+                argv!["for-each-ref", "--count=1", REMOTE_HEADS_PREFIX],
+            )
+            .await?;
+        Ok(!fetched.stdout.is_empty())
     }
 
     pub async fn restore_work(
