@@ -146,7 +146,8 @@ impl Git {
             "--glob=refs/remotes/origin/*",
         ];
         if self.origin_to_clone().await?.is_none()
-            && let Some(start) = self.commit_of(&self.base_ref(&base).await?).await?
+            && let Some(target) = self.target_below(task_id, &base).await?
+            && let Some(start) = self.commit_of(&branch_ref(&target)).await?
         {
             known.push(start.into());
         }

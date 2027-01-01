@@ -1022,6 +1022,8 @@ fn assert_waits_for_the_laptop(fixture: &Fixture) {
         });
     let reason = reason.expect("a reason");
     assert!(reason.contains("the laptop was not heard"), "{reason}");
+    let shown_by_the_ui = reason.starts_with("its crewmate works in the cloud");
+    assert!(shown_by_the_ui, "{reason}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

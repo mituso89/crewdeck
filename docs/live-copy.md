@@ -43,6 +43,7 @@ Turning it off, or removing the computer, deletes the copy here.
   Until it ends, the copy holds the task branch as it was before the rebase.
 - Your repositories.
   Only the commits of a task that origin does not have are copied, or all commits since its target branch when the project has no origin.
+  For a task that starts from another unfinished task, these include the commits of that other task.
   A merge on a local branch that you never pushed is not in the copy.
 
 The copy is in crewdeck's data folder on this computer, and it is not encrypted.

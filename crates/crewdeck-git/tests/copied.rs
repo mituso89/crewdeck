@@ -204,6 +204,109 @@ async fn a_project_without_an_origin_copies_only_the_work_of_the_task() {
     assert!(listed.contains("requires this ref"), "{listed}");
 }
 
+struct Stacked {
+    both: TwoComputers,
+    lower: TaskId,
+    upper: TaskId,
+    lower_path: PathBuf,
+    upper_path: PathBuf,
+}
+
+impl Stacked {
+    async fn without_an_origin() -> Self {
+        let both = TwoComputers::new().await;
+        for side in [&both.there, &both.here] {
+            git(side.repo(), &["remote", "remove", "origin"]);
+        }
+        let (lower, upper) = (TaskId::new(), TaskId::new());
+        let below = both.there.create_worktree(lower, "main").await.unwrap();
+        commit(&below.path, "lower.txt", "lower\n");
+        let base = Git::branch_name(lower);
+        let above = both.there.create_worktree(upper, &base).await.unwrap();
+        Self {
+            both,
+            lower,
+            upper,
+            lower_path: below.path,
+            upper_path: above.path,
+        }
+    }
+
+    async fn copy(&self, task_id: TaskId) -> (TaskId, String, String, PathBuf) {
+        let bundle = self.both.temp.path().join(format!("{task_id}.bundle"));
+        match self.both.there.bundle_work(task_id, &bundle).await.unwrap() {
+            CopiedCommits::Bundle { base, head } => (task_id, base, head, bundle),
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    async fn bring_here(&self, copies: [(TaskId, String, String, PathBuf); 2]) {
+        let here = &self.both.here;
+        for (_, _, head, bundle) in &copies {
+            assert!(here.copied_work_fits(head, Some(bundle)).await.unwrap());
+        }
+        for (task_id, base, head, bundle) in &copies {
+            let restored = here.restore_work(*task_id, base, head, Some(bundle)).await;
+            let worktree = restored.unwrap().worktree;
+            assert_eq!(&git(&worktree.path, &["rev-parse", "HEAD"]), head);
+        }
+    }
+}
+
+#[tokio::test]
+async fn without_an_origin_a_task_on_top_of_another_fits_where_only_the_target_branch_is() {
+    let two = Stacked::without_an_origin().await;
+    let only_the_start = two.copy(two.upper).await;
+    let here = &two.both.here;
+    let (_, _, head, bundle) = &only_the_start;
+    assert!(here.copied_work_fits(head, Some(bundle)).await.unwrap());
+
+    commit(&two.upper_path, "upper.txt", "upper\n");
+    let copies = [two.copy(two.lower).await, two.copy(two.upper).await];
+    two.bring_here(copies).await;
+}
+
+#[tokio::test]
+async fn without_an_origin_a_task_fits_also_when_the_one_below_was_amended_later() {
+    let two = Stacked::without_an_origin().await;
+    commit(&two.upper_path, "upper.txt", "upper\n");
+    let upper = two.copy(two.upper).await;
+    let amend = ["commit", "-q", "--amend", "-m", "amended"];
+    git(&two.lower_path, &amend);
+    two.bring_here([two.copy(two.lower).await, upper]).await;
+}
+
+#[tokio::test]
+async fn without_an_origin_a_secret_file_of_the_task_below_is_not_copied_either() {
+    let two = Stacked::without_an_origin().await;
+    commit(&two.lower_path, ".env", "KEY=secret-value\n");
+    let below = git(&two.lower_path, &["rev-parse", "HEAD"]);
+    git(&two.upper_path, &["reset", "-q", "--hard", &below]);
+    commit(&two.upper_path, "upper.txt", "upper\n");
+    let bundle = two.both.bundle();
+    let copied = two.both.there.bundle_work(two.upper, &bundle).await;
+    let expected = CopiedCommits::Secret {
+        file: ".env".to_owned(),
+    };
+    assert_eq!(copied.unwrap(), expected);
+    assert!(!bundle.exists());
+}
+
+#[tokio::test]
+async fn recorded_bases_in_a_circle_or_missing_still_give_a_whole_copy() {
+    let two = Stacked::without_an_origin().await;
+    let repo = two.both.there.repo();
+    let key = format!("branch.crewdeck/work/{}/task.crewdeck-base", two.lower);
+    git(repo, &["config", &key, &Git::branch_name(two.upper)]);
+    let circle = two.copy(two.upper).await;
+    git(repo, &["config", "--unset", &key]);
+    let missing = two.copy(two.upper).await;
+    for (_, _, head, bundle) in [circle, missing] {
+        let here = &two.both.here;
+        assert!(here.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+    }
+}
+
 fn refs_and_settings(repo: &Path) -> (String, String) {
     (
         git(repo, &["for-each-ref"]),

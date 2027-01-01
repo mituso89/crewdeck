@@ -71,6 +71,23 @@ impl Git {
         Ok(if is_carried { local } else { base.to_owned() })
     }
 
+    pub(crate) async fn target_below(&self, task_id: TaskId, base: &str) -> Result<Option<String>> {
+        let mut passed = vec![task_id];
+        let mut target = base.to_owned();
+        while let Some(lower) = task_of(&target) {
+            if passed.contains(&lower) {
+                return Ok(None);
+            }
+            passed.push(lower);
+            let branch = self.local_base(&target).await?;
+            let Some(next) = self.configured_base_if_present(&branch).await? else {
+                return Ok(None);
+            };
+            target = next;
+        }
+        Ok(Some(target))
+    }
+
     pub(crate) async fn base_ref(&self, base: &str) -> Result<String> {
         Ok(branch_ref(&self.local_base(base).await?))
     }

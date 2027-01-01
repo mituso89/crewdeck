@@ -17,7 +17,11 @@ export function formatAge(ageMs: number): string {
   return `${Math.floor(hours / 24)}d`;
 }
 
-const CARD_IS_OPEN = "a decision card is open";
+const HELD_BACK = "its crewmate works in the cloud";
+
+export function isHeldBack({ kind }: TaskEvent): boolean {
+  return kind.type === "stateChanged" && kind.to === "waiting" && (kind.reason?.startsWith(HELD_BACK) ?? false);
+}
 
 export function eventWords(event: TaskEvent): string {
   const kind = event.kind;
@@ -31,7 +35,7 @@ export function eventWords(event: TaskEvent): string {
         case "queued":
           return "Queued";
         case "waiting":
-          return kind.reason && kind.reason !== CARD_IS_OPEN ? `Waiting: ${kind.reason}` : "Waiting on you";
+          return isHeldBack(event) ? `Waiting: ${kind.reason}` : "Waiting on you";
         case "done":
           return "Done";
         case "failed":

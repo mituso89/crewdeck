@@ -247,6 +247,19 @@ impl TwoComputers {
         line.split('/').nth(2).unwrap().to_owned()
     }
 
+    fn put_on_top(&self, upper: &str, lower: &str) {
+        let worktrees = self.side.data_dir().join("worktrees");
+        let (above, below) = (worktrees.join(upper), worktrees.join(lower));
+        commit_all(&below, &["-m", "Not pushed"]);
+        let head = git_output(&below, &["rev-parse", "HEAD"]);
+        let key = format!("branch.crewdeck/work/{upper}/task.crewdeck-base");
+        let base = format!("crewdeck/task/{lower}");
+        run_git(&self.side.path("harbor"), &["config", &key, &base]);
+        run_git(&above, &["reset", "-q", "--hard", &head]);
+        fs::write(above.join("hello.txt"), "on top\n").unwrap();
+        commit_all(&above, &["-m", "On top"]);
+    }
+
     fn amend_without_its_file(&self) -> PathBuf {
         let harbor = self.side.path("harbor");
         let task = self.task_with_base("main");
@@ -525,19 +538,9 @@ async fn a_task_that_starts_from_a_later_task_comes_back_with_it() {
     two.here.stop().await;
     let harbor = two.side.path("harbor");
     let (upper, lower) = (two.task_with_base("main"), two.task_with_base("dev"));
-    let worktrees = two.side.data_dir().join("worktrees");
     let pushed = format!("refs/heads/crewdeck/work/{lower}/task:refs/heads/crewdeck/task/{lower}");
     run_git(&harbor, &["push", "-q", "origin", &pushed]);
-    commit_all(&worktrees.join(&lower), &["-m", "Not pushed"]);
-    let head = git_output(&worktrees.join(&lower), &["rev-parse", "HEAD"]);
-    let base = format!("branch.crewdeck/work/{upper}/task.crewdeck-base");
-    run_git(
-        &harbor,
-        &["config", &base, &format!("crewdeck/task/{lower}")],
-    );
-    run_git(&worktrees.join(&upper), &["reset", "-q", "--hard", &head]);
-    fs::write(worktrees.join(&upper).join("hello.txt"), "on top\n").unwrap();
-    commit_all(&worktrees.join(&upper), &["-m", "On top"]);
+    two.put_on_top(&upper, &lower);
     two.start_here_again().await;
     assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
 
@@ -551,6 +554,44 @@ async fn a_task_that_starts_from_a_later_task_comes_back_with_it() {
         git_output(&two.taken_worktrees().join(&upper), &log),
         "On top\nNot pushed\nAdd hello.txt"
     );
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_origin_a_task_on_top_of_an_amended_one_comes_back_into_a_folder() {
+    let mut two = TwoComputers::with_a_copy_of(2, start_two_crewmates).await;
+    two.here.stop().await;
+    let (upper, lower) = (two.task_with_base("main"), two.task_with_base("dev"));
+    let without_an_origin = |repo: &Path| run_git(repo, &["remote", "remove", "origin"]);
+    without_an_origin(&two.side.path("harbor"));
+    two.put_on_top(&upper, &lower);
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+    two.here.stop().await;
+    let below = two.side.data_dir().join("worktrees").join(&lower);
+    commit_all(&below, &["--amend", "-m", "Amended"]);
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    let folder = two.side.path("folder");
+    run_git(two.side.dir.path(), &["clone", "-q", "seed", "folder"]);
+    run_git(&folder, &["branch", "dev", "origin/dev"]);
+    without_an_origin(&folder);
+    let project = two.project();
+    two.here
+        .set_project_folder(two.id, project.id, &folder, false)
+        .await
+        .unwrap();
+    assert_eq!(two.project().problems, Vec::<String>::new());
+    let last = |task: &str| {
+        let worktree = two.taken_worktrees().join(task);
+        git_output(&worktree, &["log", "--format=%s", "-2"])
+    };
+    assert_eq!(last(&lower), "Amended\nAdd hello.txt");
+    assert_eq!(last(&upper), "On top\nNot pushed");
     two.here.stop().await;
 }
 

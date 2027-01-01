@@ -1,6 +1,6 @@
 import type { AgentSession, Card, MovedHere, TaskSummary, TaskRecord, TaskState } from "@contract";
 
-import { eventWords } from "./events";
+import { eventWords, isHeldBack } from "./events";
 
 export type RecordTab = "info" | "timeline" | "cards" | "activity" | "worker";
 
@@ -200,7 +200,7 @@ export function workerLine(record: TaskRecord): string {
   const newest = record.events
     .filter((event) => event.kind.type === "stateChanged" || event.kind.type === "sessionStateChanged")
     .at(-1);
-  if (state === "waiting" && newest?.kind.type === "stateChanged") {
+  if (newest && isHeldBack(newest)) {
     return eventWords(newest);
   }
   if (!session) {
