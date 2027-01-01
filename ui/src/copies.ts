@@ -1,0 +1,108 @@
+import type { ComputerView, CopyHolder, MissedKind, TakenOver, TakenOverProject } from "@contract";
+
+import { seenText } from "./others";
+import type { RowCopy, StatusChipView } from "./settingsState";
+
+export type TakenOverCopy = Extract<ComputerView["copy"], { kind: "takenOver" }>;
+export type PlainCopy = Exclude<ComputerView["copy"], TakenOverCopy>;
+
+export const liveCopyCopy: RowCopy = {
+  title: "Keep a live copy here",
+  sentence:
+    "Its tasks, cards, conversation, attached files and the commits of unfinished tasks. Keys, sign-ins, .env files and edits that are not committed stay there.",
+};
+
+export const holdersCopy: RowCopy = {
+  title: "Copies of this computer",
+  sentence: "These computers keep a live copy of this crewdeck and can take over its work.",
+};
+
+export function copyStatus(copy: PlainCopy, now: number): string | null {
+  switch (copy.kind) {
+    case "off":
+      return null;
+    case "notYet":
+      return "No whole copy yet";
+    case "inSync":
+      return "Copy in sync";
+    case "from":
+      return `Copy from ${seenText(copy.copiedAtMs, now)}`;
+  }
+}
+
+export function copyProblem(copy: PlainCopy): string | null {
+  return (copy.kind === "notYet" || copy.kind === "from") && copy.problem ? `The copy could not be updated: ${copy.problem}` : null;
+}
+
+export function leftOut(copy: PlainCopy): string[] {
+  return copy.kind === "inSync" || copy.kind === "from" ? copy.leftOut : [];
+}
+
+export function takeOverText(name: string, copiedAtMs: number, now: number): string {
+  return `The tasks, cards and conversation of ${name} open here, as they were at ${seenText(copiedAtMs, now)}, and the work goes on here. When ${name} hears of this, it stops. Keys and sign-ins do not come along.`;
+}
+
+export function takenOverChip({ working }: TakenOverCopy): StatusChipView {
+  return working ? { label: "Works here now", tone: "accent" } : { label: "Needs a folder", tone: "hot" };
+}
+
+export function takenOverSentence({ copiedAtMs, told, there }: TakenOverCopy, address: string, now: number): string {
+  const from = typeof copiedAtMs === "number" ? `Taken over from the copy of ${seenText(copiedAtMs, now)}.` : "Taken over from its copy.";
+  if (!told) {
+    return `${from} ${address} has not heard of this yet; crewdeck keeps trying to tell it.`;
+  }
+  return there ? `${from} ${address} knows and has stopped.` : `${from} There is no old crewdeck left at ${address}.`;
+}
+
+export function openTasksText({ openTasks }: TakenOverProject): string {
+  if (openTasks === 0) {
+    return "no unfinished tasks";
+  }
+  return openTasks === 1 ? "1 unfinished task" : `${openTasks} unfinished tasks`;
+}
+
+const missedWords: Record<MissedKind, string> = {
+  commits: "Commits",
+  card: "Card",
+  message: "Message",
+  task: "Task",
+};
+
+export interface MissedLine {
+  key: string;
+  label: string;
+  text: string;
+}
+
+export function missedLines({ missed }: TakenOver, now: number): MissedLine[] {
+  return missed.map(({ atMs, kind, taskKey, text }, index) => ({
+    key: `${index}-${atMs}`,
+    label: [seenText(atMs, now), taskKey ?? missedWords[kind]].join(" "),
+    text,
+  }));
+}
+
+export function missedTitle({ missed, moreMissed }: TakenOver): string {
+  const count = missed.length + moreMissed;
+  return count === 1 ? "1 thing never reached the copy" : `${count} things never reached the copy`;
+}
+
+export function holderText({ heard, copiedAtMs }: CopyHolder, now: number): string {
+  if (typeof copiedAtMs !== "number") {
+    return heard ? "No whole copy yet" : "No whole copy yet, and not heard since crewdeck started here";
+  }
+  const from = `Copy from ${seenText(copiedAtMs, now)}`;
+  return heard ? from : `${from}, not heard since crewdeck started here`;
+}
+
+export function forgetText(name: string): string {
+  return `Do this only when ${name} is gone for good. If ${name} took over the work, both computers would push and merge.`;
+}
+
+export function stoppedText({ by, number, stopped, folder }: TakenOver): string {
+  const what = `${by} took over the work of this computer (take over ${number}).`;
+  if (stopped) {
+    return `${what} crewdeck stopped here; start it again to begin with an empty crewdeck. What is here now is kept aside.`;
+  }
+  return folder ? `${what} What was here is kept aside in ${folder}.` : what;
+}

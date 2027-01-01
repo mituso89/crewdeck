@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { ComputersSection } from "./SettingsComputers";
+import { answering } from "./testCore";
 import { useComputers } from "./useComputers";
 
 const older: ComputerProblem = {
@@ -43,6 +44,7 @@ function row(problem: ComputerProblem): ComputerView {
     name: "mac-mini",
     address: "me@mac-mini",
     connection: { kind: "notConnected", problem, tryingAgain: true, publicHost: null },
+    copy: { kind: "off" },
   };
 }
 
@@ -66,7 +68,7 @@ async function change(computers: ComputerView[]) {
 }
 
 beforeEach(() => {
-  invokeMock.mockImplementation(async (name: string) => {
+  invokeMock.mockImplementation(answering(async (name: string) => {
     switch (name) {
       case "computer_suggestions":
         return ["mac-mini"];
@@ -76,10 +78,12 @@ beforeEach(() => {
         return new Promise<UpdatedComputer>((resolve) => {
           finish = resolve;
         });
+      case "copies":
+        return { holders: [] };
       default:
         return list;
     }
-  });
+  }));
   listenMock.mockResolvedValue(() => undefined);
   container = document.createElement("div");
   document.body.append(container);
@@ -170,6 +174,13 @@ describe("a computer with an older crewdeck", () => {
     expect(text()).toContain("Then stop crewdeck there and start it again.");
     await change([row({ ...byCommand, update: { kind: "command", command: "x", startAgain: false } })]);
     expect(text()).not.toContain("start it again");
+  });
+
+  it("is updated or taken over from the same row while a copy of it is kept", async () => {
+    await render([{ ...row(older), copy: { kind: "from", copiedAtMs: Date.now(), problem: null, leftOut: [] } }]);
+    expect(container.querySelector('button[aria-label="Take over mac-mini"]')).not.toBeNull();
+    await act(async () => update()?.click());
+    expect(pressed()).toHaveLength(1);
   });
 
   it("offers nothing when this computer is the older one", async () => {

@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { diskText, matchingNames } from "./computers";
 import { ComputersSection } from "./SettingsComputers";
+import { answering } from "./testCore";
 import { useComputers } from "./useComputers";
 
 const connected: ComputerConnection = {
@@ -42,7 +43,7 @@ let container: HTMLElement;
 let root: Root;
 
 function computer(id: string, address: string, connection: ComputerConnection): ComputerView {
-  return { id, name: address, address, connection };
+  return { id, name: address, address, connection, copy: { kind: "off" } };
 }
 
 async function backend(command: string, args: { input: { address: string }; computerId: string }) {
@@ -61,6 +62,8 @@ async function backend(command: string, args: { input: { address: string }; comp
     case "remove_computer":
       list = list.filter(({ id }) => id !== args.computerId);
       return list;
+    case "copies":
+      return { holders: [] };
     default:
       return list;
   }
@@ -103,7 +106,7 @@ async function render(computers: ComputerView[]) {
 
 beforeEach(() => {
   added = null;
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockResolvedValue(() => undefined);
   container = document.createElement("div");
   document.body.append(container);
