@@ -8,8 +8,8 @@ use crewdeck_types::{
     AddComputer, AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AddedComputer,
     AddedHook, AgentModel, AgentModelOption, AgentSession, AgentStatusView, AllowAndRemember,
     AnswerCard, AttachmentContent, Card, CardSharing, ClipboardPicture, CodeHostView, CommandError,
-    ComputerView, Conversation, CoreRequest, CreateSchedule, Direction, DroppedFiles, FileDrag,
-    HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
+    ComputerView, Conversation, CoreReply, CoreRequest, CreateSchedule, Direction, DroppedFiles,
+    FileDrag, HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
     MergeFiles, MergeReview, MoveResult, MoveTask, MoveView, MovedTasks, NotificationsChanged,
     OpenMovedTask, PictureSupport, Project, ProjectCheck, ProjectCommand, RememberedCommand,
     RemoveProject, ReplaceServiceKey, SaveCodeHost, Schedule, ServiceKey, SetAppSwitch,
@@ -167,6 +167,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<AddedHook>();
     generator.subschema_for::<SetHookEnabled>();
     generator.subschema_for::<CoreRequest>();
+    generator.subschema_for::<CoreReply>();
     let mut defs: Vec<(String, Value)> = generator.take_definitions(true).into_iter().collect();
     defs.sort_by(|a, b| a.0.cmp(&b.0));
     json!({

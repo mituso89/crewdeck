@@ -2547,7 +2547,7 @@ async fn a_discarded_task_starts_again_across_crashes_and_lands_on_the_original_
     let store = std::sync::Arc::new(
         crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store"),
     );
-    let (started, _) =
+    let started =
         crewdeck_core::start_task_again(&store, &fixture.data, old.parse().expect("task id"))
             .await
             .expect("start again");
@@ -2664,7 +2664,7 @@ async fn a_crash_while_a_discard_removes_files_saves_the_whole_work() {
     let store = std::sync::Arc::new(
         crewdeck_store::Store::open(fixture.data.join(crewdeck_core::DB_FILE)).expect("store"),
     );
-    let (started, _) =
+    let started =
         crewdeck_core::start_task_again(&store, &fixture.data, old.parse().expect("task id"))
             .await
             .expect("start again");

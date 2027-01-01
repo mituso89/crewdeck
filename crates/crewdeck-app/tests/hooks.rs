@@ -1,11 +1,26 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crewdeck_app::{
-    AppState, add_hook, delete_hook, hooks, remove_project, service_keys, set_hook_enabled,
-};
+use crewdeck_app::AppState;
 use crewdeck_core::MemorySecretStore;
-use crewdeck_types::{AddHook, RemoveProject, SetHookEnabled};
+use crewdeck_types::{
+    AddHook, AddedHook, CoreCommand, Hook, HookId, RemoveProject, ServiceKey, SetHookEnabled,
+    SettingsView,
+};
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    add_hook(input: AddHook) -> AddedHook(AddedHook) = CoreCommand::AddHook(input);
+    delete_hook(hook_id: HookId) -> Hooks(Vec<Hook>) = CoreCommand::DeleteHook { hook_id };
+    hooks() -> Hooks(Vec<Hook>) = CoreCommand::Hooks;
+    remove_project(input: RemoveProject) -> Settings(SettingsView) = CoreCommand::RemoveProject(input);
+    service_keys() -> ServiceKeys(Vec<ServiceKey>) = CoreCommand::ServiceKeys;
+    set_hook_enabled(input: SetHookEnabled) -> Hooks(Vec<Hook>) = CoreCommand::SetHookEnabled(input);
+}
 
 #[tokio::test]
 async fn settings_commands_return_the_hooks_after_every_change() {
@@ -19,6 +34,7 @@ async fn settings_commands_return_the_hooks_after_every_change() {
     .unwrap();
     assert!(hooks(&state).await.unwrap().is_empty());
     let project = state
+        .core
         .store
         .writer()
         .create_project("harbor", "/harbor")

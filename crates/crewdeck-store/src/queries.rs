@@ -4,7 +4,7 @@ use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, DecisionOption,
     Exchange, InboxMessage, InboxMessageBody, InboxMessageId, InboxRecipient, KeyBinding,
     KeyboardView, Project, ProjectId, RememberedCommand, Schedule, ScheduleId, SessionModels, Task,
-    TaskEvent, TaskEventKind, TaskId, TaskState, Timer, TimerId,
+    TaskEvent, TaskEventKind, TaskId, TaskState, TaskSummary, Timer, TimerId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -745,6 +745,21 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
     collect(conn, sql, [], task_row)
 }
 
+pub fn task_summaries(conn: &Connection) -> Result<Vec<TaskSummary>> {
+    let sql = "SELECT tasks.id, tasks.project_id, tasks.title, tasks.state, tasks.number, tasks.created_at_ms, tasks.updated_at_ms FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE projects.removed_at_ms IS NULL ORDER BY tasks.project_id, tasks.number";
+    collect(conn, sql, [], |row| {
+        Ok(TaskSummary {
+            id: parse(row, 0)?,
+            project_id: parse(row, 1)?,
+            title: row.get(2)?,
+            state: parse(row, 3)?,
+            number: row.get(4)?,
+            created_at_ms: row.get(5)?,
+            updated_at_ms: row.get(6)?,
+        })
+    })
+}
+
 pub fn open_cards(conn: &Connection) -> Result<Vec<Card>> {
     let sql = format!(
         "SELECT {CARD_COLUMNS} FROM cards
@@ -870,10 +885,10 @@ pub fn is_remembered(conn: &Connection, project_id: ProjectId, command: &str) ->
 }
 
 pub fn settings(conn: &Connection) -> Result<StoredSettings> {
-    let (claude_api_key_was_chosen, assistant_agent, reviewer_agent, notify_cards, stay_awake) = conn.query_row(
-        "SELECT claude_sign_in = 'api_key', assistant_agent, reviewer_agent, notify_cards, stay_awake FROM app_settings WHERE id = 1",
+    let (claude_api_key_was_chosen, assistant_agent, reviewer_agent, notify_cards, stay_awake, let_computers_in) = conn.query_row(
+        "SELECT claude_sign_in = 'api_key', assistant_agent, reviewer_agent, notify_cards, stay_awake, let_computers_in FROM app_settings WHERE id = 1",
         [],
-        |row| Ok((row.get(0)?, parse_optional(row, 1)?, parse_optional(row, 2)?, row.get(3)?, row.get(4)?)),
+        |row| Ok((row.get(0)?, parse_optional(row, 1)?, parse_optional(row, 2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     )?;
     Ok(StoredSettings {
         claude_api_key_was_chosen,
@@ -881,6 +896,7 @@ pub fn settings(conn: &Connection) -> Result<StoredSettings> {
         reviewer_agent,
         notify_cards,
         stay_awake,
+        let_computers_in,
     })
 }
 

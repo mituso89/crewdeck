@@ -18,7 +18,7 @@ use crewdeck_types::{
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-pub use about::answer_link;
+pub(crate) use about::answer_link;
 use link::Link;
 use names::ssh_names;
 use network::public_host;

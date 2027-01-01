@@ -1,29 +1,14 @@
 use std::io::Write as _;
 use std::path::Path;
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::HeaderMap;
 use crewdeck_core::{
-    LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult,
-    answer_link,
+    DOOR_LINK_PATH, LINK_LINE_MAX_BYTES, LinkAnswer, LinkAsk, LinkHello, LinkRefusal, LinkRequest,
+    LinkResult,
 };
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
-use crate::{
-    ApiError, CONTROL_ANSWER_WAIT, ControlState, NoCore, ask_core, control_auth, running_core,
-};
-
-pub(crate) async fn link_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(ask): Json<LinkAsk>,
-) -> Result<Json<LinkResult>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let answer = answer_link(ask, &state.store, &state.profiles, &state.data_dir).await;
-    Ok(Json(answer))
-}
+use crate::{CONTROL_ANSWER_WAIT, NoCore, post_to_door, running_core};
 
 pub(crate) async fn connect(data_dir: &Path) -> Result<(), String> {
     send(&LinkHello::of_this_crewdeck())?;
@@ -60,7 +45,7 @@ async fn result(data_dir: &Path, ask: LinkAsk) -> LinkResult {
         }
         Err(NoCore::Failed(message)) => return refused(LinkRefusal::Failed, message),
     };
-    ask_core(&control, "/link", &ask, CONTROL_ANSWER_WAIT)
+    post_to_door(&control, DOOR_LINK_PATH, &ask, CONTROL_ANSWER_WAIT)
         .await
         .unwrap_or_else(|message| refused(LinkRefusal::Failed, message))
 }

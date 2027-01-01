@@ -1,17 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::HeaderMap;
 use clap::Subcommand;
-use crewdeck_types::SecondTarget;
-use serde::{Deserialize, Serialize};
+use crewdeck_types::{CoreCommand, SecondTarget};
 
-use crate::checks::read_of_project;
 use crate::{
-    ApiError, ControlState, absolute_project_path, ask, clean_line, control_auth,
-    unless_client_leaves,
+    OTHER_ANSWER, change_settings, clean_line, read_database, registered_project,
+    require_running_core,
 };
 
 const ANSWER_WAIT: Duration = Duration::from_secs(60);
@@ -34,57 +29,6 @@ pub(crate) enum SecondTargetCommand {
     Remove,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct SetRequest {
-    project_path: String,
-    branch: String,
-    first_draft: bool,
-    first_label: Option<String>,
-    first_assignee: Option<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RemoveRequest {
-    project_path: String,
-}
-
-pub(crate) async fn set_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<SetRequest>,
-) -> Result<Json<SecondTarget>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move {
-        let path = Path::new(&input.project_path);
-        let project = crewdeck_core::registered_project_at_path(&state.store, path).await?;
-        let input = SecondTarget {
-            project_id: project.id,
-            branch: input.branch,
-            first_draft: input.first_draft,
-            first_label: input.first_label,
-            first_assignee: input.first_assignee,
-        };
-        crewdeck_core::set_second_target(&state.store, &state.data_dir, input).await
-    })
-    .await
-}
-
-pub(crate) async fn remove_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<RemoveRequest>,
-) -> Result<Json<()>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move {
-        let path = Path::new(&input.project_path);
-        let project = crewdeck_core::registered_project_at_path(&state.store, path).await?;
-        crewdeck_core::remove_second_target(&state.store, project.id).await
-    })
-    .await
-}
-
 pub(crate) async fn run(
     data_dir: &Path,
     project: Option<PathBuf>,
@@ -92,10 +36,10 @@ pub(crate) async fn run(
 ) -> Result<(), String> {
     match command {
         SecondTargetCommand::Show { json } => {
-            let found = read_of_project(data_dir, project, |reader, project| {
-                reader.second_target(project.id)
-            })
-            .await?;
+            let project_id = registered_project(data_dir, project).await?.id;
+            let found = read_database(data_dir, move |reader| reader.second_target(project_id))
+                .await?
+                .flatten();
             if json {
                 let text = serde_json::to_string_pretty(&found);
                 println!("{}", text.map_err(|error| error.to_string())?);
@@ -112,21 +56,28 @@ pub(crate) async fn run(
             label,
             assignee,
         } => {
-            let request = SetRequest {
-                project_path: absolute_project_path(project)?,
+            let control = require_running_core(data_dir).await?;
+            let project_id = registered_project(data_dir, project).await?.id;
+            let set = CoreCommand::SetSecondTarget(SecondTarget {
+                project_id,
                 branch,
                 first_draft: draft,
                 first_label: label,
                 first_assignee: assignee,
-            };
-            let saved = ask(data_dir, "/second-target/set", &request, ANSWER_WAIT).await?;
-            println!("{}", shown(&saved));
+            });
+            let settings = change_settings(&control, set, ANSWER_WAIT).await?;
+            let saved = settings
+                .second_targets
+                .iter()
+                .find(|target| target.project_id == project_id)
+                .ok_or(OTHER_ANSWER)?;
+            println!("{}", shown(saved));
         }
         SecondTargetCommand::Remove => {
-            let request = RemoveRequest {
-                project_path: absolute_project_path(project)?,
-            };
-            ask::<()>(data_dir, "/second-target/remove", &request, ANSWER_WAIT).await?;
+            let control = require_running_core(data_dir).await?;
+            let project_id = registered_project(data_dir, project).await?.id;
+            let remove = CoreCommand::RemoveSecondTarget { project_id };
+            change_settings(&control, remove, ANSWER_WAIT).await?;
             println!("tasks of this project now open one pull request");
         }
     }

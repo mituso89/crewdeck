@@ -67,6 +67,10 @@ impl Reader {
         queries::tasks(&self.conn, project_id)
     }
 
+    pub fn all_tasks(&self) -> Result<Vec<Task>> {
+        queries::all_tasks(&self.conn)
+    }
+
     pub fn tasks_from_message(&self, origin: InboxMessageId) -> Result<Vec<Task>> {
         queries::tasks_from_message(&self.conn, origin)
     }
@@ -194,7 +198,7 @@ impl Reader {
     pub fn snapshot(&self) -> Result<Snapshot> {
         let tx = self.conn.unchecked_transaction()?;
         let projects = queries::projects(&tx)?;
-        let tasks = queries::all_tasks(&tx)?;
+        let tasks = queries::task_summaries(&tx)?;
         let task_keys = tasks
             .iter()
             .filter_map(|task| {

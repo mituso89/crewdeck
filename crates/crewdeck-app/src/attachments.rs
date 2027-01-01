@@ -4,20 +4,14 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crewdeck_acp::{AgentProfile, AgentRuntime, CheckRequest};
-use crewdeck_core::read;
 use crewdeck_store::check_attachment;
 use crewdeck_types::{
-    AgentKind, AttachmentContent, AttachmentId, ClipboardPicture, CommandError, DroppedFiles,
-    FileDrag, MAX_ATTACHMENTS, NewAttachment, PICTURE_MAX_BYTES, PictureSupport, ProjectId,
-    attachment_name, attachment_size, picture_refusal,
+    ClipboardPicture, CommandError, DroppedFiles, FileDrag, MAX_ATTACHMENTS, NewAttachment,
+    PICTURE_MAX_BYTES, attachment_name, attachment_size,
 };
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager};
 use tokio::io::AsyncReadExt;
 
-use crate::AppState;
-
-const PICTURE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 const PASTED_PICTURE: &str = "Pasted picture";
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
 const PASTE_KEPT: Duration = Duration::from_secs(10);
@@ -28,93 +22,6 @@ const DROP_KEPT: Duration = Duration::from_secs(10);
 const DROP_READ_LIMIT: Duration = Duration::from_secs(20);
 const DROP_MISSED: &str =
     "Files you dropped were not read in time, so they are not attached. Drop them again.";
-
-pub async fn attachment_content(
-    state: &AppState,
-    id: AttachmentId,
-) -> Result<AttachmentContent, CommandError> {
-    crewdeck_core::attachment_content(&state.store, id).await
-}
-
-pub(crate) async fn remember_picture_support(state: &AppState, agent: AgentKind, accepts: bool) {
-    let known = read(&state.store, move |reader| reader.picture_support(agent)).await;
-    if known.is_ok_and(|known| known == Some(accepts)) {
-        return;
-    }
-    if let Err(error) = state
-        .store
-        .writer()
-        .record_picture_support(agent, accepts)
-        .await
-    {
-        eprintln!("crewdeck: picture support of {agent} could not be recorded: {error}");
-    }
-}
-
-pub async fn picture_support(
-    state: &AppState,
-    crew: &[AgentProfile],
-    project_id: ProjectId,
-) -> Result<PictureSupport, CommandError> {
-    let project = read(&state.store, move |reader| reader.project(project_id))
-        .await?
-        .ok_or_else(|| CommandError {
-            message: format!("project {project_id} not found"),
-        })?;
-    let (agent, location) = project.next_builder(&[], None);
-    if let Some(reason) = picture_refusal(agent, location, None) {
-        return Ok(PictureSupport::Refused { reason });
-    }
-    if read(&state.store, move |reader| reader.picture_support(agent)).await? == Some(true) {
-        return Ok(PictureSupport::Accepted);
-    }
-    let accepts = match ask_agent(state, crew, agent).await {
-        Ok(accepts) => accepts,
-        Err(reason) => {
-            return Ok(PictureSupport::Unknown {
-                reason: format!(
-                    "crewdeck could not check whether {} accepts pictures: {reason}. If it does not, the message is not passed on without the picture, and the assistant tells you.",
-                    agent.title()
-                ),
-            });
-        }
-    };
-    remember_picture_support(state, agent, accepts).await;
-    Ok(match picture_refusal(agent, location, Some(accepts)) {
-        Some(reason) => PictureSupport::Refused { reason },
-        None => PictureSupport::Accepted,
-    })
-}
-
-async fn ask_agent(
-    state: &AppState,
-    crew: &[AgentProfile],
-    agent: AgentKind,
-) -> Result<bool, String> {
-    let profile = crew
-        .iter()
-        .find(|profile| profile.agent == agent)
-        .ok_or_else(|| "it is not set up".to_owned())?;
-    let scratch = state
-        .check_root
-        .join("agent-check")
-        .join(format!("{agent}-pictures"));
-    let request = CheckRequest {
-        cwd: scratch.join("cwd"),
-        state_dir: scratch.join("state"),
-    };
-    for dir in [&request.cwd, &request.state_dir] {
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    let runtime = state.checks.runtime(profile.clone());
-    match tokio::time::timeout(PICTURE_CHECK_TIMEOUT, runtime.check(request)).await {
-        Ok(Ok(report)) => Ok(report.accepts_pictures),
-        Ok(Err(error)) => Err(error.to_string()),
-        Err(_) => Err("the check timed out".to_owned()),
-    }
-}
 
 #[derive(Default)]
 struct Drops {

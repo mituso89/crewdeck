@@ -1,3 +1,4 @@
+mod answer;
 mod attachment;
 mod card;
 mod change;
@@ -29,6 +30,7 @@ mod share;
 mod task;
 mod update;
 
+pub use answer::{CoreAnswer, CoreReply};
 pub use attachment::{
     Attachment, AttachmentContent, AttachmentType, ClipboardPicture, DroppedFiles, FileDrag,
     MAX_ATTACHMENTS, MESSAGE_MAX_BYTES, MESSAGE_TEXT_MAX_BYTES, NewAttachment, PICTURE_MAX_BYTES,
@@ -113,7 +115,7 @@ pub use settings::{
     SetReviewerAgent, SetWorkerLocation, SettingsView,
 };
 pub use share::{CardSharing, SetShareCards, ShareCard, SharePreview, SharedCard};
-pub use task::{Task, TaskState, UnknownVariant};
+pub use task::{Task, TaskState, TaskSummary, UnknownVariant};
 pub use update::{UpdateBlock, UpdateStep, UpdateView};
 
 pub const AGENT_SESSION_VAR: &str = "CREWDECK_AGENT_SESSION";

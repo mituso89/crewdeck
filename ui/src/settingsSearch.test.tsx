@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentStatusView, KeyState, Project } from "@contract";
 
 import { AgentRow, AgentsSection } from "./SettingsAgents";
+import { ComputersSection } from "./SettingsComputers";
 import { GeneralSection } from "./SettingsGeneral";
 import { ProjectRow, ProjectsSection, type ProjectReviewProps } from "./SettingsProjects";
+import { computerRowSpecs } from "./computers";
 import {
   clearProjectRemove,
   confirmProjectRemove,
@@ -15,8 +17,17 @@ import {
   type ProjectRemoveState,
   type SettingRowSpec,
 } from "./settingsState";
+import type { ComputerActions } from "./useComputers";
 
 const noop = () => {};
+const computers: ComputerActions = {
+  list: [],
+  names: [],
+  error: null,
+  add: async () => null,
+  check: async () => {},
+  remove: async () => {},
+};
 
 const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", finishMode: "land", shareCards: false, crewAgent: "devin", createdAtMs: 1 };
 
@@ -61,6 +72,7 @@ function renderAll(keyState: KeyState | null): string {
   return renderToStaticMarkup(
     <>
       <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} onSwitch={noop} />
+      <ComputersSection view={{ letComputersIn: false }} onSwitch={noop} actions={computers} />
       <ProjectsSection
         shared={{ cards: [], creating: null, removing: null, error: null, onRemove: () => {} }}
         projects={[project]}
@@ -92,7 +104,10 @@ function renderAll(keyState: KeyState | null): string {
 }
 
 function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
-  return settingRowSpecs({ sharedCards: [], projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" });
+  return [
+    ...settingRowSpecs({ sharedCards: [], projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" }),
+    ...computerRowSpecs([]),
+  ];
 }
 
 function matchingIds(specs: SettingRowSpec[], query: string): string[] {

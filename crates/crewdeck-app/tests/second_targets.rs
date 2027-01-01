@@ -1,9 +1,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crewdeck_app::{AppState, remove_second_target, set_second_target, settings};
+use crewdeck_app::AppState;
 use crewdeck_core::MemorySecretStore;
-use crewdeck_types::SecondTarget;
+use crewdeck_types::{CoreCommand, ProjectId, SecondTarget, SettingsView};
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    remove_second_target(project_id: ProjectId) -> Settings(SettingsView) = CoreCommand::RemoveSecondTarget { project_id };
+    set_second_target(input: SecondTarget) -> Settings(SettingsView) = CoreCommand::SetSecondTarget(input);
+    settings() -> Settings(SettingsView) = CoreCommand::Settings;
+}
 
 #[tokio::test]
 async fn every_change_of_the_second_target_returns_the_new_settings() {
@@ -16,7 +27,7 @@ async fn every_change_of_the_second_target_returns_the_new_settings() {
     )
     .unwrap();
     let repo = dir.path().join("repo");
-    let writer = state.store.writer();
+    let writer = state.core.store.writer();
     let project = writer
         .create_project("harbor", repo.to_str().unwrap())
         .await

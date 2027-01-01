@@ -1,4 +1,4 @@
-import type { Card, Task, TaskState } from "@contract";
+import type { Card, TaskSummary, TaskState } from "@contract";
 
 import type { DeckView } from "./DeckViews";
 import { cardAcceptsNote } from "./cardKeys";
@@ -156,8 +156,8 @@ export interface CommandState {
   confirming: boolean;
   index: number;
   total: number;
-  tasks: Task[];
-  keyOfTask: (task: Task) => string;
+  tasks: TaskSummary[];
+  keyOfTask: (task: TaskSummary) => string;
   keyHint: (id: StaticCommandId) => string | null;
 }
 

@@ -1,10 +1,10 @@
-import type { Task } from "@contract";
+import type { TaskSummary } from "@contract";
 
 import { formatAge } from "./events";
 import { groupTasks } from "./groups";
 import { KeyTip } from "./Shortcuts";
 
-function markClass(state: Task["state"]): string {
+function markClass(state: TaskSummary["state"]): string {
   if (state === "waiting") {
     return "mark waiting";
   }
@@ -18,15 +18,15 @@ function markClass(state: Task["state"]): string {
 }
 
 interface RowContext {
-  keyOf: (task: Task) => string;
-  projectNameOf: (task: Task) => string;
-  isWithTester: (task: Task) => boolean;
+  keyOf: (task: TaskSummary) => string;
+  projectNameOf: (task: TaskSummary) => string;
+  isWithTester: (task: TaskSummary) => boolean;
   now: number;
-  onOpen: (task: Task) => void;
+  onOpen: (task: TaskSummary) => void;
 }
 
 interface RowProps extends RowContext {
-  task: Task;
+  task: TaskSummary;
 }
 
 function Row({ task, keyOf, projectNameOf, isWithTester, now, onOpen }: RowProps) {
@@ -54,7 +54,7 @@ function Row({ task, keyOf, projectNameOf, isWithTester, now, onOpen }: RowProps
 interface GroupProps extends RowContext {
   label: string;
   counted?: boolean;
-  tasks: Task[];
+  tasks: TaskSummary[];
 }
 
 function Group({ label, counted = true, tasks, ...row }: GroupProps) {
@@ -74,7 +74,7 @@ function Group({ label, counted = true, tasks, ...row }: GroupProps) {
 }
 
 interface TaskBoardProps extends RowContext {
-  tasks: Task[];
+  tasks: TaskSummary[];
   onClose: (event: { detail: number }) => void;
   onMoved: () => void;
 }

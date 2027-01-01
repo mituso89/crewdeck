@@ -5,13 +5,30 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crewdeck_app::{
-    AppState, CardWatch, Notice, NoticeError, NoticeService, Notices, open_settings,
-    set_app_switch, settings,
+    AppState, CardWatch, Notice, NoticeError, NoticeService, Notices, check_notifications,
 };
 use crewdeck_core::MemorySecretStore;
 use crewdeck_store::Store;
-use crewdeck_types::{AppSwitch, CardShape, DecisionOption, SetAppSwitch, TaskId};
+use crewdeck_types::{
+    AppSwitch, CardShape, CommandError, CoreCommand, DecisionOption, SetAppSwitch, SettingsView,
+    TaskId,
+};
 use tempfile::TempDir;
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+async fn open_settings(state: &AppState) -> Result<SettingsView, CommandError> {
+    check_notifications(state);
+    settings(state).await
+}
+
+core_calls! {
+    set_app_switch(input: SetAppSwitch) -> Settings(SettingsView) = CoreCommand::SetAppSwitch(input);
+    settings() -> Settings(SettingsView) = CoreCommand::Settings;
+}
 
 const HANG_LIMIT: Duration = Duration::from_secs(5);
 
@@ -58,17 +75,17 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let mut state = AppState::open_with_parts(
+        let service = Arc::new(RecordingService::default());
+        let shared: Arc<dyn NoticeService> = Arc::<RecordingService>::clone(&service);
+        let state = AppState::open_with_notices(
             &dir.path().join("crewdeck.db"),
             Arc::new(MemorySecretStore::default()),
             std::collections::HashMap::new(),
             dir.path().to_path_buf(),
+            Arc::new(Notices::new(shared)),
         )
         .unwrap();
-        let service = Arc::new(RecordingService::default());
-        let shared: Arc<dyn NoticeService> = Arc::<RecordingService>::clone(&service);
-        state.notices = Arc::new(Notices::new(shared));
-        let writer = state.store.writer();
+        let writer = state.core.store.writer();
         let project = writer
             .create_project("harbor", "/repos/harbor")
             .await
@@ -85,7 +102,7 @@ impl Fixture {
 
     async fn watch(&self) {
         let cards = CardWatch::start(
-            Arc::clone(&self.state.store),
+            Arc::clone(&self.state.core.store),
             Arc::clone(&self.state.notices),
         )
         .await;
@@ -95,6 +112,7 @@ impl Fixture {
 
     async fn post(&self, title: &str) {
         self.state
+            .core
             .store
             .writer()
             .emit_card(
@@ -115,7 +133,7 @@ impl Fixture {
             )
             .await
             .unwrap();
-        wait_until(&self.state.store, |store| {
+        wait_until(&self.state.core.store, |store| {
             store
                 .reader()
                 .unwrap()
@@ -186,7 +204,7 @@ async fn a_card_that_arrives_in_front_is_not_notified_later() {
 #[tokio::test]
 async fn cards_already_waiting_at_startup_are_not_notified() {
     let fixture = Fixture::new().await;
-    let store: &Store = &fixture.state.store;
+    let store: &Store = &fixture.state.core.store;
     let writer = store.writer();
     for title in ["Old one?", "Old two?"] {
         writer
@@ -238,7 +256,14 @@ async fn a_card_posted_while_switched_off_is_not_notified_after_switching_on() {
 async fn a_failed_notification_stays_reported_until_one_is_sent() {
     let fixture = Fixture::new().await;
     fixture.fail_a_notification().await;
-    let open = fixture.state.store.reader().unwrap().open_cards().unwrap();
+    let open = fixture
+        .state
+        .core
+        .store
+        .reader()
+        .unwrap()
+        .open_cards()
+        .unwrap();
     assert_eq!(open.len(), 1);
 
     fixture.service.broken.store(false, Ordering::SeqCst);

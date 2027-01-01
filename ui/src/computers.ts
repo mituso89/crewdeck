@@ -2,12 +2,21 @@ import type { AboutComputer, AgentStatus, ComputerTool, ComputerView } from "@co
 
 import { agentTitle, type RowCopy, type SettingRowSpec, type StatusChipView } from "./settingsState";
 
+export const letComputersInCopy = {
+  title: "Let my other computers in",
+  sentence:
+    "Anyone who can sign in to this computer over SSH as you can then use this crewdeck from there: send messages, answer cards and change settings.",
+};
+
+export const letComputersInNote =
+  "crewdeck opens nothing to the network. While this is on, crewdeck-cli on this computer can also control this app. Programs that the assistant or a crewmate started are refused, as far as crewdeck can see.";
+
 export const computersIntro =
   "Your other computers that run crewdeck. crewdeck reaches them with this computer's own ssh program, so the names, keys and hops of your SSH settings work as they do in a terminal. It never asks for a password, and it never accepts a host key for you.";
 
 export const addComputerCopy: RowCopy = {
   title: "Add a computer",
-  sentence: "The address you use with ssh, such as mac-mini or me@192.168.1.20. crewdeck must be installed and running there.",
+  sentence: "The address you use with ssh, such as mac-mini or me@192.168.1.20. crewdeck must be running there, with Let my other computers in turned on.",
 };
 
 export function computerChip({ connection }: ComputerView): StatusChipView {
@@ -92,6 +101,12 @@ export function matchingNames(names: string[], typed: string): string[] {
 export function computerRowSpecs(computers: ComputerView[]): SettingRowSpec[] {
   const keywords = ["computer", "ssh", "remote", "connect", "tailscale", "disk space"];
   return [
+    {
+      id: "let-computers-in",
+      section: "computers",
+      ...letComputersInCopy,
+      keywords: ["ssh", "remote", "network", "laptop", "door", "cli"],
+    },
     ...computers.map((computer) => ({
       id: `computer-${computer.id}`,
       section: "computers" as const,

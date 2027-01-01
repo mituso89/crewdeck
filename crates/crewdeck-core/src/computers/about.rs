@@ -1,40 +1,28 @@
 use std::path::Path;
-use std::sync::Arc;
 
 use crewdeck_acp::{
     AgentProfile, DevinAuthStatus, command_search_path, devin_auth_status, resolve_command,
     resolve_launch,
 };
-use crewdeck_store::{Reader, Store};
 use crewdeck_types::{AboutComputer, AgentKind, AgentStatus, ComputerAgent, ComputerTool};
 
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
-use crate::{AgentProfiles, read};
+use crate::door::computers_are_let_in;
+use crate::{AgentProfiles, Core};
 
 const TOOLS: [(ComputerTool, &str); 2] = [(ComputerTool::Git, "git"), (ComputerTool::Gh, "gh")];
 
-async fn lets_computers_in(store: &Arc<Store>) -> bool {
-    read(store, Reader::lets_computers_in)
-        .await
-        .unwrap_or(false)
-}
-
-pub async fn answer_link(
-    ask: LinkAsk,
-    store: &Arc<Store>,
-    profiles: &AgentProfiles,
-    data_dir: &Path,
-) -> LinkResult {
-    if !lets_computers_in(store).await {
+pub(crate) async fn answer_link(ask: LinkAsk, core: &Core) -> LinkResult {
+    if let Err(error) = computers_are_let_in(core).await {
         return LinkResult::Refused {
             reason: LinkRefusal::TurnedOff,
-            message: String::new(),
+            message: error.message,
         };
     }
     match ask {
         LinkAsk::Ping => LinkResult::Pong,
         LinkAsk::About => LinkResult::About {
-            about: about_this_computer(profiles, data_dir).await,
+            about: about_this_computer(&core.profiles, &core.data_dir).await,
         },
     }
 }

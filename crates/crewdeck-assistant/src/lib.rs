@@ -199,7 +199,7 @@ fn explain(lead: &str, error: &Error) -> String {
 }
 
 #[inline(never)]
-fn on_heap<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+pub fn on_heap<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 

@@ -453,9 +453,11 @@ The addresses and signing keys of your [hooks](hooks.md) are kept here too.
 
 Settings > Computers connects crewdeck to your other computers that run crewdeck, with the SSH sign-in you already have.
 It shows whether each one can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
-For now crewdeck on every other computer refuses the connection; the switch that lets your other computers in comes with the next update.
 
-[Your other computers](computers.md) explains how to add one, what crewdeck needs there, and what to do when it does not connect.
+The switch `Let my other computers in` in the same place is for the other direction, and it is off until you turn it on.
+It lets anyone who can sign in to this computer over SSH as you use this crewdeck from another computer.
+
+[Your other computers](computers.md) explains how to add one, what the switch allows, how crewdeck protects it, and what to do when a computer does not connect.
 
 ## Required checks
 
@@ -1076,8 +1078,8 @@ crewdeck-cli crew-agent --project /path/to/repo
 
 Without `--data-dir`, these commands use the normal desktop data folder.
 `crewdeck-cli assistant-agent claude` and `crewdeck-cli reviewer-agent auto` change the two app-wide choices.
-The setting commands need a running `crewdeck-cli run` core on that same data folder.
-They do not work while the desktop app owns that folder; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
+The setting commands need a running core on that same data folder, either `crewdeck-cli run` or the desktop app while `Let my other computers in` is on.
+While the switch is off and the desktop app owns that folder, they do not work; use Settings > Projects there, or Settings > Agents for the two app-wide choices.
 `builder-model`, `crew-agent`, `assistant-agent`, and `reviewer-agent` without a value read the store directly and do not need the core.
 
 If you use a custom data folder, pass the same `--data-dir <data>` to `run` and to the setting command.
@@ -1926,5 +1928,5 @@ On Linux with the AppImage, extract it and use `./squashfs-root/usr/bin/crewdeck
 [The install guide](install.md#headless-cli) gives the exact setup steps.
 
 The full reference is [the CLI reference](cli.md).
-The most important process rule is that `crewdeck-cli run` owns the data folder and must stay running while control commands are used.
+The most important process rule is that control commands need a running core that owns the data folder: either `crewdeck-cli run`, or the desktop app while `Let my other computers in` is on.
 [The process model](cli.md#process-model) lists which commands need that running core and which only read, so they also work while the desktop app owns the folder.

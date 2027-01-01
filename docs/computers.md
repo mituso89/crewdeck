@@ -3,9 +3,6 @@
 You can connect crewdeck to your other computers that run crewdeck, for example a Mac mini that stays on while your laptop is closed.
 Each computer keeps its own crewdeck, with its own assistant, projects, sign-ins and keys.
 
-For now, crewdeck on every other computer refuses the connection, so you cannot add one yet.
-The switch that lets your other computers in comes with the next update.
-
 A connected computer shows whether it can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
 You cannot see its tasks or send it work from here yet.
 
@@ -13,15 +10,40 @@ You cannot see its tasks or send it work from here yet.
 
 - The other computer runs Linux or macOS and lets you sign in with SSH.
 - Your SSH key signs you in there without a question. crewdeck never asks for a password.
-- crewdeck is installed there, and `crewdeck-cli run` is running there. The desktop app cannot answer other computers yet.
-- crewdeck there lets your other computers in.
-  This is off, and nothing can switch it on yet: the switch comes with the next update.
+- crewdeck is installed there and running, as the desktop app or as `crewdeck-cli run`.
+- crewdeck there [lets your other computers in](#let-your-other-computers-in). This is off until you turn it on.
 - Both computers can reach each other, for example in your home network or with the Tailscale app on both.
 
 This computer needs the `ssh` program. Linux, macOS and Windows normally bring it.
 
-On a Mac, start `crewdeck-cli run` in a terminal on that Mac's own desktop, not through SSH.
+On a Mac, start crewdeck on that Mac's own desktop, not through SSH.
 Claude Code keeps its sign-in in the macOS keychain, which an SSH session usually cannot open.
+
+## Let your other computers in
+
+Do this on the computer that you want to reach.
+
+In the desktop app, open Settings > Computers and turn on `Let my other computers in`.
+On a computer without a desktop, start `crewdeck-cli run`, then use a second terminal:
+
+```sh
+crewdeck-cli let-computers-in on
+crewdeck-cli let-computers-in off
+crewdeck-cli let-computers-in
+```
+
+Without a value, the command only shows the setting.
+
+Anyone who can sign in to this computer over SSH as you can then use this crewdeck from another computer.
+They can do what you can do here: send messages, answer cards, merge, and change settings.
+For now, another computer's crewdeck only asks for what its Settings > Computers shows, but the switch already allows the rest.
+So turn it on only when you trust every key that can sign in to your account on this computer.
+
+While it is off, a request from another computer is refused with a sentence that says how to turn it on.
+Turning it off works at once, also for a computer that is already connected; that computer shows it within half a minute.
+
+In the desktop app, the switch also lets `crewdeck-cli` on the same computer control the open app.
+`crewdeck-cli run` always takes commands from `crewdeck-cli` on the same computer, with the switch on or off.
 
 ## Add a computer
 
@@ -44,7 +66,7 @@ Names, keys, users, ports and hops through another computer (`ProxyJump`) work a
 
 It keeps one connection open for each computer while the app is open, and starts `crewdeck-cli connect` at the other end.
 That command talks to the crewdeck that is already running there and ends with the connection.
-crewdeck opens no network port, on either computer.
+crewdeck opens nothing to the network, on either computer.
 
 When a connection is lost, crewdeck says so and connects again by itself, first after 5 seconds and then at least once a minute.
 It notices a computer that vanished without a word after about 15 seconds.
@@ -73,9 +95,8 @@ No warning is no proof: a router can still forward a port from the internet to a
 | It refused the sign-in | Run the command. If it asks for a password, add your key there with `ssh-copy-id`. If it asks for the passphrase of your key, load the key with `ssh-add`. If it says that there were too many authentication failures, name the one key for that computer in your SSH settings with `IdentityFile` and `IdentitiesOnly yes`. |
 | It cannot be reached | Check that the computer is on, and that your network or Tailscale is connected. |
 | `crewdeck-cli` was not found there | Install crewdeck there; see [Headless CLI](install.md#headless-cli). |
-| crewdeck is not running there | Start `crewdeck-cli run` there. |
-| crewdeck there does not let other computers in | Wait for the next update: it brings the switch. Until then every other computer is refused. |
-| The app is open there | Close the app there and start `crewdeck-cli run`. |
+| crewdeck is not running there | Start the crewdeck app or `crewdeck-cli run` there. |
+| crewdeck there does not let other computers in | Turn on [`Let my other computers in`](#let-your-other-computers-in) there. |
 | The two versions cannot talk to each other | Update crewdeck on the computer it names. |
 
 After a problem with a host key or a sign-in, or when the `ssh` program is missing on this computer, crewdeck does not try again until you press `Check again`.
@@ -85,7 +106,7 @@ After a problem with a host key or a sign-in, or when the `ssh` program is missi
 Whoever can sign in to a computer by SSH as you can control crewdeck there, and crewdeck can run programs as you.
 Protect that SSH sign-in as you protect the computer.
 
-- crewdeck lets no other computer in until you switch that on there, and this version has no switch for it.
+- crewdeck lets no other computer in until you [turn that on](#let-your-other-computers-in) there.
   Until then it answers no question from another computer, also when the SSH sign-in works.
 - crewdeck never accepts an unknown or changed host key, also when your SSH settings say `StrictHostKeyChecking no` or `accept-new`, `VerifyHostKeyDNS yes` or `NoHostAuthenticationForLocalhost yes`, and also for a `ProxyJump` computer on the way.
   A `ProxyCommand` of your own that starts another `ssh` follows your own settings.
@@ -93,6 +114,14 @@ Protect that SSH sign-in as you protect the computer.
 - The computer that connects only asks questions.
   It never carries out a request from the other side, and it closes the connection when the other side sends something it did not ask for.
 - crewmates and the assistant are not allowed to run `crewdeck-cli connect`.
+- The crewdeck that answers listens only on its own computer, on a random port.
+- Every request needs a random token, and crewdeck makes a new one each time it starts to listen.
+  It is in the file `cli-control.json` in crewdeck's data folder, which on Linux and macOS only your account can read.
+- A program that the assistant or a crewmate started is refused, also when it has the token.
+  crewdeck looks at which program opened the connection and at the programs that started it.
+- Each request has its own number and is carried out once.
+  When a connection breaks and the same request is sent again, crewdeck does not do it twice: it answers that it was already done and sends what is true now.
+  When crewdeck stopped in the middle of a request, it never starts that request again by itself: it says that the request was not finished, so that you can look first.
 
 You can give crewdeck a key of its own that can do nothing else.
 Put this in front of the key in `~/.ssh/authorized_keys` on the other computer, with the full path of `crewdeck-cli` there:
@@ -103,9 +132,12 @@ restrict,command="/usr/bin/crewdeck-cli connect" ssh-ed25519 ...
 
 ## Limits
 
-- No other computer can be added yet, because crewdeck lets none in until the next update brings the switch.
 - This was tested on Linux only, with an SSH server on the same computer, also through a hop, and with scripted agents.
   It was not tried by hand between two real computers, on macOS, on Windows, or over Tailscale.
 - A computer that runs Windows without WSL cannot be added.
 - `crewdeck-cli` cannot add a computer; use the desktop app.
 - For Claude and Codex, crewdeck shows whether the programs they need are installed, but not whether you are signed in, because that check starts an agent.
+- crewdeck cannot always see who started a program, for example when that program ran through a service, a container or another user account, or when its parent has already ended.
+  It then answers the request, because it cannot tell it apart from yours.
+  A crewmate still has to ask you before it runs a command outside its usual ones; see [Permission cards](guide.md#permission-cards).
+- The check for programs of crewmates was tried by hand on Linux only; on macOS and Windows only the automated tests ran.

@@ -1,4 +1,4 @@
-import type { AgentSession, Card, MovedHere, Task, TaskRecord, TaskState } from "@contract";
+import type { AgentSession, Card, MovedHere, TaskSummary, TaskRecord, TaskState } from "@contract";
 
 export type RecordTab = "info" | "timeline" | "cards" | "activity" | "worker";
 
@@ -351,7 +351,7 @@ export function dateTime(ms: number): string {
 
 export type TaskRequest = "done" | "cancel";
 
-export function taskRequest(request: TaskRequest, task: Task, key: string): string {
+export function taskRequest(request: TaskRequest, task: TaskSummary, key: string): string {
   const named = `task ${key} "${task.title}" (${task.id})`;
   return request === "done"
     ? `Please settle ${named} as done.`

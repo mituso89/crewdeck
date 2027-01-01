@@ -17,7 +17,7 @@ use crewdeck_types::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::support::{CoreRun, cli_command, immediate_turn, start_core};
+use crate::support::{CoreRun, cli_command, immediate_turn, run_cli, start_core, wait_for_ready};
 
 const WAIT: Duration = Duration::from_secs(30);
 
@@ -146,13 +146,16 @@ impl FarSide {
         assert_eq!(database.execute(change, []).unwrap(), 1);
     }
 
-    async fn start_crewdeck_that_lets_computers_in(&self) -> CoreRun {
-        fs::create_dir_all(self.data_dir()).unwrap();
-        let store = Store::open(self.data_dir().join(crewdeck_core::DB_FILE)).unwrap();
-        store.close().await;
-        drop(store);
-        self.change_settings("UPDATE app_settings SET let_computers_in = 1");
-        self.start_crewdeck()
+    fn start_crewdeck_that_lets_computers_in(&self) -> CoreRun {
+        let core = self.start_crewdeck();
+        wait_for_ready(&core);
+        self.let_computers_in("on");
+        core
+    }
+
+    fn let_computers_in(&self, state: &str) {
+        let output = run_cli(&self.data_dir(), &["let-computers-in", state]);
+        assert!(output.status.success(), "{output:?}");
     }
 
     fn start_crewdeck(&self) -> CoreRun {
@@ -258,7 +261,7 @@ async fn until(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_computer_behind_a_jump_host_is_added_over_one_connection_that_stays_open() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    let _core = side.start_crewdeck_that_lets_computers_in();
     let computers = side.computers();
     assert_eq!(computers.suggestions().await.unwrap(), ["box", "far"]);
 
@@ -296,7 +299,7 @@ async fn a_computer_behind_a_jump_host_is_added_over_one_connection_that_stays_o
 #[tokio::test(flavor = "multi_thread")]
 async fn the_list_is_kept_and_connects_again_after_a_restart() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    let _core = side.start_crewdeck_that_lets_computers_in();
     let computers = side.computers();
     add(&computers, "box").await;
     let id = computers.list()[0].id;
@@ -317,7 +320,7 @@ async fn the_list_is_kept_and_connects_again_after_a_restart() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_connection_opens_again_by_itself() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    let _core = side.start_crewdeck_that_lets_computers_in();
     let computers = side.computers();
     add(&computers, "box").await;
     let first = side.pids().remove(0);
@@ -346,7 +349,7 @@ async fn a_crewdeck_that_is_not_running_there_is_told_and_found_when_it_starts()
         "{nothing:?}"
     );
 
-    let core = side.start_crewdeck_that_lets_computers_in().await;
+    let core = side.start_crewdeck_that_lets_computers_in();
     add(&computers, "box").await;
     drop(core);
     let id = computers.list()[0].id;
@@ -355,7 +358,7 @@ async fn a_crewdeck_that_is_not_running_there_is_told_and_found_when_it_starts()
         matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.message.contains("is not running"))
     })
     .await;
-    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    let _core = side.start_crewdeck_that_lets_computers_in();
     computers.check_again(id).unwrap();
     about(&computers).await;
     assert_eq!(side.pids().len(), 2);
@@ -410,9 +413,29 @@ async fn a_crewdeck_whose_setting_is_off_refuses_every_question_and_is_not_added
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn turning_the_switch_off_refuses_a_computer_that_is_already_connected() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let computers = side.computers();
+    add(&computers, "box").await;
+    let id = computers.list()[0].id;
+    side.let_computers_in("off");
+    computers.check_again(id).unwrap();
+    until(&computers, |connection| {
+        matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.message.contains("run crewdeck-cli let-computers-in on"))
+    })
+    .await;
+    side.let_computers_in("on");
+    computers.check_again(id).unwrap();
+    about(&computers).await;
+    assert_eq!(side.pids().len(), 1);
+    computers.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_setting_that_cannot_be_read_lets_no_computer_in() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    let _core = side.start_crewdeck_that_lets_computers_in();
     side.change_settings("DELETE FROM app_settings");
     assert_eq!(side.reasons_of_refusals(), ["turnedOff", "turnedOff"]);
 }
@@ -447,7 +470,7 @@ async fn a_refused_key_shows_the_command_to_run_and_asks_for_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_that_may_only_start_the_connection_is_enough() {
     let side = FarSide::start();
-    let _core = side.start_crewdeck_that_lets_computers_in().await;
+    let _core = side.start_crewdeck_that_lets_computers_in();
     let key = fs::read_to_string(side.path("id.pub")).unwrap();
     let only = format!("restrict,command=\"crewdeck-cli connect\" {key}");
     fs::write(side.path("authorized_keys"), only).unwrap();

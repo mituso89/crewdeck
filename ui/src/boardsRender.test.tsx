@@ -1,18 +1,17 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Task, TaskEvent } from "@contract";
+import type { TaskSummary, TaskEvent } from "@contract";
 
 import { ActivityDock, TasksDock } from "./Docks";
 import { ExchangeLine } from "./ExchangeLine";
 import { TaskBoard } from "./TaskBoard";
 
-function task(state: Task["state"], number: number, title = `Task ${number}`, updatedAtMs = number): Task {
+function task(state: TaskSummary["state"], number: number, title = `Task ${number}`, updatedAtMs = number): TaskSummary {
   return {
     id: `${state}-${number}`,
     projectId: "p",
     title,
-    brief: "",
     state,
     number,
     createdAtMs: 1,
@@ -20,7 +19,7 @@ function task(state: Task["state"], number: number, title = `Task ${number}`, up
   };
 }
 
-const keyOf = (task: Task) => `CR-${task.number}`;
+const keyOf = (task: TaskSummary) => `CR-${task.number}`;
 
 const noGlance = () => ({
   onPointerEnter: () => {},
@@ -78,7 +77,7 @@ describe("TaskBoard", () => {
     const html = renderToStaticMarkup(
       <TaskBoard tasks={fleet} keyOf={keyOf} projectNameOf={() => "crewdeck"} isWithTester={(task) => task.id === "tested"} now={0} onClose={() => {}} onMoved={() => {}} onOpen={() => {}} />,
     );
-    expect(html).toContain("Task board");
+    expect(html).toContain(">Task board</span>");
     expect(html).toContain("Waiting on you<");
     expect(html).toContain("CR-2");
     expect(html).toContain("Queued · 3");

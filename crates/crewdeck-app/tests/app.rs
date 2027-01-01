@@ -3,16 +3,14 @@
 use std::sync::Arc;
 
 use crewdeck_acp::{AcpRuntime, AgentProfile, Launch};
-use crewdeck_app::{
-    AppState, StartupAttempt, answer_card, attempt_startup, conversation, snapshot,
-    start_assistant, steer_task, submit_text, task_record,
-};
+use crewdeck_app::{AppState, StartupAttempt, attempt_startup, start_assistant};
 use crewdeck_core::{CrewRuntime, CrewRuntimes};
 use crewdeck_store::{LocalMergeCardDetails, NewAgentSession};
 use crewdeck_types::{
-    AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, DecisionOption,
-    InboxMessage, InboxMessageBody, InboxRecipient, MoveView, ProjectId, SessionRole, SessionState,
-    SteerTask, SubmitText, Task, TaskEventKind, TaskId, TaskState,
+    AgentKind, AgentSessionId, AnswerCard, Card, CardId, CardPurpose, CardShape, Conversation,
+    CoreCommand, DecisionOption, InboxMessage, InboxMessageBody, InboxRecipient, MoveView,
+    ProjectId, SessionRole, SessionState, Snapshot, SteerTask, SubmitText, Task, TaskEventKind,
+    TaskId, TaskRecord, TaskState,
 };
 use tempfile::TempDir;
 
@@ -20,6 +18,20 @@ use tempfile::TempDir;
 mod fake_agent;
 
 use fake_agent::fake_agent_path;
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    answer_card(input: AnswerCard) -> Card(Card) = CoreCommand::AnswerCard(input);
+    conversation() -> Conversation(Conversation) = CoreCommand::Conversation;
+    snapshot() -> Snapshot(Snapshot) = CoreCommand::Snapshot;
+    steer_task(input: SteerTask) -> Message(InboxMessage) = CoreCommand::SteerTask(input);
+    submit_text(input: SubmitText) -> Message(InboxMessage) = CoreCommand::SubmitText(input);
+    task_record(task_id: TaskId) -> TaskRecord(TaskRecord) = CoreCommand::TaskRecord { task_id };
+}
 
 const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -46,7 +58,7 @@ async fn seeded() -> Fixture {
         dir.path().to_path_buf(),
     )
     .unwrap();
-    let writer = state.store.writer();
+    let writer = state.core.store.writer();
     let project = writer
         .create_project("demo", dir.path().to_string_lossy().into_owned())
         .await
@@ -59,7 +71,7 @@ async fn seeded() -> Fixture {
 }
 
 async fn running_task_with_card(fixture: &Fixture, title: &str, shape: CardShape) -> (Task, Card) {
-    let writer = fixture.state.store.writer();
+    let writer = fixture.state.core.store.writer();
     let task = writer
         .create_task(fixture.project, title, "brief")
         .await
@@ -103,7 +115,7 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_assistant_without_a_tas
     let before = snapshot(&state).await.unwrap();
     let project = before.projects[0].id;
 
-    let (message, last_seq) = submit_text(
+    let message = submit_text(
         &state,
         SubmitText {
             project_id: project,
@@ -123,6 +135,7 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_assistant_without_a_tas
     assert_eq!(project_id, project);
     assert_eq!(text, "please fix the build\nwith care");
     let pending = state
+        .core
         .store
         .reader()
         .unwrap()
@@ -131,7 +144,6 @@ async fn submit_text_posts_a_trimmed_user_message_to_the_assistant_without_a_tas
     assert!(pending.iter().any(|pending| pending.id == message.id));
     let after = snapshot(&state).await.unwrap();
     assert_eq!(after.tasks.len(), before.tasks.len());
-    assert_eq!(last_seq, before.last_seq);
 }
 
 #[tokio::test]
@@ -179,7 +191,7 @@ async fn answer_card_handles_decisions_and_notes() {
     .await;
     let (note_task, note_card) =
         running_task_with_card(&fixture, "Checks passed", CardShape::Note).await;
-    let state_of = |snap: &crewdeck_types::Snapshot, task: &Task| {
+    let state_of = |snap: &Snapshot, task: &Task| {
         snap.tasks
             .iter()
             .find(|candidate| candidate.id == task.id)
@@ -201,7 +213,7 @@ async fn answer_card_handles_decisions_and_notes() {
     .unwrap_err();
     assert!(err.message.contains("option"), "{}", err.message);
 
-    let (answered, _) = answer_card(
+    let answered = answer_card(
         state,
         AnswerCard {
             card_id: decision_card.id,
@@ -229,7 +241,7 @@ async fn answer_card_handles_decisions_and_notes() {
     .unwrap_err();
     assert!(err.message.contains("no option"), "{}", err.message);
 
-    let (acknowledged, _) = answer_card(
+    let acknowledged = answer_card(
         state,
         AnswerCard {
             card_id: note_card.id,
@@ -255,6 +267,7 @@ async fn answer_card_handles_decisions_and_notes() {
 async fn builder(fixture: &Fixture, task: &Task, acp: &str) -> crewdeck_types::AgentSession {
     fixture
         .state
+        .core
         .store
         .writer()
         .record_session(
@@ -303,14 +316,14 @@ async fn steer_task_sends_trimmed_text_to_the_latest_open_worker() {
     let fixture = seeded().await;
     let (task, _) = running_task_with_card(&fixture, "Steer me", decision_shape(&["a", "b"])).await;
     let first = builder(&fixture, &task, "first-session").await;
-    let writer = fixture.state.store.writer();
+    let writer = fixture.state.core.store.writer();
     writer
         .set_session_state(first.id, SessionState::Closed, None)
         .await
         .unwrap();
     let second = builder(&fixture, &task, "second-session").await;
 
-    let (message, last_seq) = steer_task(
+    let message = steer_task(
         &fixture,
         SteerTask {
             task_id: task.id,
@@ -333,8 +346,6 @@ async fn steer_task_sends_trimmed_text_to_the_latest_open_worker() {
             attachments: Vec::new(),
         }
     );
-    let snap = snapshot(&fixture).await.unwrap();
-    assert_eq!(snap.last_seq, last_seq);
 }
 
 #[tokio::test]
@@ -370,6 +381,7 @@ async fn steer_task_refuses_empty_text_and_tasks_without_a_worker() {
     let session = builder(&fixture, &task, "closed-session").await;
     fixture
         .state
+        .core
         .store
         .writer()
         .set_session_state(session.id, SessionState::Closed, None)
@@ -395,6 +407,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let project = state
+        .core
         .store
         .writer()
         .create_project("demo", dir.path().to_string_lossy().into_owned())
@@ -403,7 +416,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
     let mut missing = AgentProfile::devin();
     missing.launch = Launch::new(dir.path().join("no-such-agent"));
     let seat = start_assistant(
-        Arc::clone(&state.store),
+        Arc::clone(&state.core.store),
         &dir.path().join("data"),
         AcpRuntime::new(missing.clone()),
         single_crew_runtime(AcpRuntime::new(missing)),
@@ -461,6 +474,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
     tokio::time::timeout(WAIT, async {
         loop {
             if state
+                .core
                 .store
                 .reader()
                 .unwrap()
@@ -476,7 +490,7 @@ async fn input_reaches_an_assistant_that_could_not_start_and_comes_back_as_a_not
     .await
     .unwrap();
     seat.shutdown().await;
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 fn fake_devin(dir: &std::path::Path) -> (AcpRuntime, std::path::PathBuf) {
@@ -598,6 +612,7 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
     init_repo(&repo);
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let project = state
+        .core
         .store
         .writer()
         .create_project("demo", repo.to_string_lossy().into_owned())
@@ -654,7 +669,7 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
         }]),
     );
     let seat = start_assistant(
-        Arc::clone(&state.store),
+        Arc::clone(&state.core.store),
         &dir.path().join("data"),
         dying_assistant,
         single_crew_runtime(crew_runtime),
@@ -673,7 +688,7 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
     .unwrap();
     wait_for(|| std::fs::remove_file(&agent).is_ok()).await;
     wait_for(|| seat.is_down()).await;
-    let reader = state.store.reader().unwrap();
+    let reader = state.core.store.reader().unwrap();
     let task = reader
         .tasks(project.id)
         .unwrap()
@@ -696,7 +711,7 @@ async fn down_seat_with_a_live_crewmate() -> DownSeat {
 async fn snapshot_and_answer_card_cover_every_card_purpose() {
     let fixture = seeded().await;
     let state = &fixture.state;
-    let writer = state.store.writer();
+    let writer = state.core.store.writer();
     let task = writer
         .create_task(fixture.project, "Answer every card", "brief")
         .await
@@ -817,7 +832,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
         (&pull_request, Some("merge")),
         (&local, Some("discard")),
     ] {
-        let (answered, _) = answer_card(
+        let answered = answer_card(
             state,
             AnswerCard {
                 card_id: card.id,
@@ -829,7 +844,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
         .unwrap();
         assert!(answered.resolved_at_ms.is_some());
     }
-    let (acknowledged, _) = answer_card(
+    let acknowledged = answer_card(
         state,
         AnswerCard {
             card_id: note.id,
@@ -857,6 +872,7 @@ async fn snapshot_and_answer_card_cover_every_card_purpose() {
 
 fn assistant_inbox(state: &AppState) -> Vec<InboxMessage> {
     state
+        .core
         .store
         .reader()
         .unwrap()
@@ -874,7 +890,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_assistan
         permission,
         crew_log,
     } = down_seat_with_a_live_crewmate().await;
-    let reader = state.store.reader().unwrap();
+    let reader = state.core.store.reader().unwrap();
 
     let (new_assistant, new_assistant_log) = scripted_agent(
         &fake_agent_path(),
@@ -885,7 +901,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_assistan
     let (unused_crew, _) = fake_devin(&dir.path().join("unused-crew"));
     let seat = seat
         .retry_if_down(
-            Arc::clone(&state.store),
+            Arc::clone(&state.core.store),
             new_assistant,
             single_crew_runtime(unused_crew),
         )
@@ -922,7 +938,7 @@ async fn check_again_keeps_a_live_crewmate_that_then_reports_to_the_new_assistan
     let crew_lines = std::fs::read_to_string(&crew_log).unwrap();
     assert!(crew_lines.contains("\"allow_once\""), "{crew_lines}");
     seat.shutdown().await;
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -967,7 +983,7 @@ async fn crew_reports_sent_while_the_assistant_is_down_reach_the_next_assistant(
         ),
         "{pending:?}"
     );
-    let reader = state.store.reader().unwrap();
+    let reader = state.core.store.reader().unwrap();
     assert!(
         reader
             .cards(task.id)
@@ -999,7 +1015,7 @@ async fn crew_reports_sent_while_the_assistant_is_down_reach_the_next_assistant(
     let (unused_crew, _) = fake_devin(&dir.path().join("unused-crew"));
     let seat = seat
         .retry_if_down(
-            Arc::clone(&state.store),
+            Arc::clone(&state.core.store),
             new_assistant,
             single_crew_runtime(unused_crew),
         )
@@ -1016,7 +1032,7 @@ async fn crew_reports_sent_while_the_assistant_is_down_reach_the_next_assistant(
         "{received:?}"
     );
     seat.shutdown().await;
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1024,6 +1040,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let project = state
+        .core
         .store
         .writer()
         .create_project("demo", dir.path().to_string_lossy().into_owned())
@@ -1033,7 +1050,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     let mut missing = AgentProfile::devin();
     missing.launch = Launch::new(dir.path().join("no-such-agent"));
     let seat = start_assistant(
-        Arc::clone(&state.store),
+        Arc::clone(&state.core.store),
         &data,
         AcpRuntime::new(missing.clone()),
         single_crew_runtime(AcpRuntime::new(missing.clone())),
@@ -1042,7 +1059,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     assert!(seat.is_down());
     let seat = seat
         .retry_if_down(
-            Arc::clone(&state.store),
+            Arc::clone(&state.core.store),
             AcpRuntime::new(missing.clone()),
             single_crew_runtime(AcpRuntime::new(missing)),
         )
@@ -1053,7 +1070,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     let (crew_runtime, _) = fake_devin(&dir.path().join("crew"));
     let seat = seat
         .retry_if_down(
-            Arc::clone(&state.store),
+            Arc::clone(&state.core.store),
             assistant_runtime,
             single_crew_runtime(crew_runtime),
         )
@@ -1072,6 +1089,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     tokio::time::timeout(WAIT, async {
         loop {
             let pending = state
+                .core
                 .store
                 .reader()
                 .unwrap()
@@ -1091,7 +1109,7 @@ async fn check_again_restarts_an_assistant_that_was_down_once_its_agent_is_insta
     assert!(snap.open_cards.is_empty(), "{:?}", snap.open_cards);
     assert!(snap.tasks.is_empty(), "{:?}", snap.tasks);
     seat.shutdown().await;
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1101,6 +1119,7 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
     init_repo(&repo);
     let state = AppState::open(&dir.path().join("crewdeck.db")).unwrap();
     let project = state
+        .core
         .store
         .writer()
         .create_project("demo", repo.to_string_lossy().into_owned())
@@ -1132,7 +1151,7 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
     );
     let (crew_runtime, _) = fake_devin(&dir.path().join("crew"));
     let seat = start_assistant(
-        Arc::clone(&state.store),
+        Arc::clone(&state.core.store),
         &dir.path().join("data"),
         assistant_runtime,
         single_crew_runtime(crew_runtime),
@@ -1241,7 +1260,7 @@ async fn a_user_message_flows_through_the_assistant_into_the_snapshot() {
         CardShape::Decision { answer: Some(answer), .. } if answer == "right"
     ));
     seat.shutdown().await;
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[test]
@@ -1321,11 +1340,13 @@ async fn a_move_finds_the_task_folder_when_the_cache_folder_is_somewhere_else() 
         dir.path().join("cache"),
     )
     .unwrap();
-    state.mover = state.mover.with_gh_search_path("".into());
-    let project = crewdeck_core::ensure_project(&state.store, &repo)
+    let core = Arc::get_mut(&mut state.core).unwrap();
+    core.mover = core.mover.clone().with_gh_search_path("".into());
+    let project = crewdeck_core::ensure_project(&state.core.store, &repo)
         .await
         .unwrap();
     let task = state
+        .core
         .store
         .writer()
         .create_task(project.id, "Fix it", "brief")
@@ -1336,7 +1357,7 @@ async fn a_move_finds_the_task_folder_when_the_cache_folder_is_somewhere_else() 
         .await
         .unwrap();
 
-    let view = state.mover.preview(task.id).await.unwrap();
+    let view = state.core.mover.preview(task.id).await.unwrap();
 
     assert!(
         matches!(&view, MoveView::Ready { preview } if preview.title == "Fix it"),

@@ -1,8 +1,8 @@
-import type { Task } from "@contract";
+import type { TaskSummary } from "@contract";
 
 export type FigureState = "idle" | "working" | "typing";
 
-export function figureState(tasks: Task[], typing: boolean): FigureState {
+export function figureState(tasks: TaskSummary[], typing: boolean): FigureState {
   if (typing) {
     return "typing";
   }
@@ -19,7 +19,7 @@ export interface WorkerDot {
   radius: number;
 }
 
-export function workerDots(tasks: Task[], cap = 8): WorkerDot[] {
+export function workerDots(tasks: TaskSummary[], cap = 8): WorkerDot[] {
   const active = tasks.filter(
     (task) => task.state === "running" || task.state === "waiting" || task.state === "queued",
   );

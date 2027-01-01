@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 
-import type { ComputerView } from "@contract";
+import type { AppSwitch, ComputerView, SettingsView } from "@contract";
 
 import {
   addComputerCopy,
@@ -8,13 +8,38 @@ import {
   computerChip,
   computerSentence,
   computersIntro,
+  letComputersInCopy,
+  letComputersInNote,
   matchingNames,
   missingText,
   publicHostText,
 } from "./computers";
-import { SettingsRow } from "./SettingsControls";
+import { SettingsRow, SwitchControl } from "./SettingsControls";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
+
+interface LetComputersInProps {
+  view: Pick<SettingsView, "letComputersIn">;
+  onSwitch: (name: AppSwitch, on: boolean) => void;
+}
+
+export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
+  return (
+    <SettingsRow
+      title={letComputersInCopy.title}
+      sentence={letComputersInCopy.sentence}
+      control={
+        <SwitchControl
+          label={letComputersInCopy.title}
+          on={view.letComputersIn}
+          onChange={(on) => onSwitch("letComputersIn", on)}
+        />
+      }
+    >
+      <div className="settings-status detail">{letComputersInNote}</div>
+    </SettingsRow>
+  );
+}
 
 function CommandToRun({ command }: { command: string }) {
   return (
@@ -167,10 +192,11 @@ export function AddComputerRow({ actions }: { actions: ComputerActions }) {
   );
 }
 
-export function ComputersSection({ actions }: { actions: ComputerActions }) {
+export function ComputersSection({ actions, ...letIn }: LetComputersInProps & { actions: ComputerActions }) {
   const { list, error } = actions;
   return (
     <>
+      <LetComputersInRow {...letIn} />
       <p className="settings-intro">{computersIntro}</p>
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No other computers added yet</div>}

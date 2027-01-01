@@ -4,24 +4,47 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crewdeck_acp::{AgentProfile, Launch};
-use crewdeck_app::{
-    AppState, add_project, card_sharing, check_agent, check_agents, first_start, forget_command,
-    keyboard, mark_key_learned, mark_key_shown, remember_command, remove_anthropic_key,
-    remove_card_link, remove_project, set_key_bindings, set_project_agent,
-    set_project_builder_model, set_project_care, set_project_finish_mode,
-    set_project_reviewer_model, set_project_worker_location, set_share_cards, settings, share_card,
-};
+use crewdeck_app::{AppState, keyboard, mark_key_learned, mark_key_shown, set_key_bindings};
 use crewdeck_core::{LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore};
 use crewdeck_types::{
-    AddProject, AgentKind, AgentModel, AgentStatus, CardShape, CardSharing, CareLevel, KeyBinding,
-    KeyState, ProjectCommand, RemoveProject, SecretText, SetFinishMode, SetKeyBindings,
-    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
-    SetShareCards, SetWorkerLocation, ShareCard,
+    AddProject, AgentKind, AgentModel, AgentStatus, AgentStatusView, CardId, CardShape,
+    CardSharing, CareLevel, CoreCommand, KeyBinding, KeyState, ProjectCommand, RemoveProject,
+    SecretText, SetFinishMode, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel,
+    SetProjectCare, SetProjectReviewerModel, SetShareCards, SetWorkerLocation, SettingsView,
+    ShareCard, SharedCard,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    add_project(input: AddProject) -> Settings(SettingsView) = CoreCommand::AddProject(input);
+    card_sharing(card_id: CardId) -> CardSharing(CardSharing) = CoreCommand::CardSharing { card_id };
+    check_agent(agent: AgentKind) -> AgentStatus(AgentStatusView) = CoreCommand::CheckAgent { agent };
+    check_agents() -> AgentStatuses(Vec<AgentStatusView>) = CoreCommand::CheckAgents;
+    first_start() -> FirstStart(bool) = CoreCommand::FirstStart;
+    forget_command(input: ProjectCommand) -> Settings(SettingsView) = CoreCommand::ForgetCommand(input);
+    remember_command(input: ProjectCommand) -> Settings(SettingsView) = CoreCommand::RememberCommand(input);
+    remove_anthropic_key() -> Settings(SettingsView) = CoreCommand::RemoveAnthropicKey;
+    remove_card_link(card_id: CardId) -> Settings(SettingsView) = CoreCommand::RemoveCardLink { card_id };
+    remove_project(input: RemoveProject) -> Settings(SettingsView) = CoreCommand::RemoveProject(input);
+    set_project_agent(input: SetProjectAgent) -> Settings(SettingsView) = CoreCommand::SetProjectAgent(input);
+    set_project_builder_model(input: SetProjectBuilderModel) -> Settings(SettingsView) = CoreCommand::SetProjectBuilderModel(input);
+    set_project_care(input: SetProjectCare) -> Settings(SettingsView) = CoreCommand::SetProjectCare(input);
+    set_project_finish_mode(input: SetFinishMode) -> Settings(SettingsView) = CoreCommand::SetProjectFinishMode(input);
+    set_project_reviewer_model(input: SetProjectReviewerModel) -> Settings(SettingsView) = CoreCommand::SetProjectReviewerModel(input);
+    set_project_worker_location(input: SetWorkerLocation) -> Settings(SettingsView) = CoreCommand::SetProjectWorkerLocation(input);
+    set_share_cards(input: SetShareCards) -> Settings(SettingsView) = CoreCommand::SetShareCards(input);
+    settings() -> Settings(SettingsView) = CoreCommand::Settings;
+    share_card(input: ShareCard) -> SharedCard(SharedCard) = CoreCommand::ShareCard(input);
+}
 
 struct UnavailableSecretStore;
 
@@ -40,6 +63,39 @@ impl SecretStore for UnavailableSecretStore {
 
     fn delete(&self, _entry: &str) -> Result<(), SecretError> {
         Err(no_secret_service())
+    }
+}
+
+struct CountingSecretStore {
+    inner: Arc<dyn SecretStore>,
+    reads: AtomicUsize,
+}
+
+impl CountingSecretStore {
+    fn new(inner: Arc<dyn SecretStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            reads: AtomicUsize::new(0),
+        })
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl SecretStore for CountingSecretStore {
+    fn save(&self, entry: &str, value: &SecretText) -> Result<(), SecretError> {
+        self.inner.save(entry, value)
+    }
+
+    fn read(&self, entry: &str) -> Result<Option<SecretText>, SecretError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.read(entry)
+    }
+
+    fn delete(&self, entry: &str) -> Result<(), SecretError> {
+        self.inner.delete(entry)
     }
 }
 
@@ -212,12 +268,8 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     assert!(initial.projects.is_empty());
 
     save_legacy_key(&memory);
-    assert_eq!(
-        settings(&state).await.unwrap().anthropic_key,
-        Some(KeyState::Saved)
-    );
     let path = dir.path().join("crewdeck.db");
-    state.store.close().await;
+    state.core.store.close().await;
 
     let reopened =
         AppState::open_with_parts(&path, memory, profiles, dir.path().join("cache")).unwrap();
@@ -225,7 +277,52 @@ async fn settings_round_trip_persists_across_app_state_reopen() {
     assert_eq!(persisted.anthropic_key, Some(KeyState::Saved));
     let removed = remove_anthropic_key(&reopened).await.unwrap();
     assert_eq!(removed.anthropic_key, None);
-    reopened.store.close().await;
+    reopened.core.store.close().await;
+}
+
+fn state_with_secrets(dir: &TempDir, secrets: Arc<dyn SecretStore>) -> AppState {
+    AppState::open_with_parts(
+        &dir.path().join("crewdeck.db"),
+        secrets,
+        HashMap::new(),
+        dir.path().join("cache"),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn reading_the_settings_again_does_not_ask_the_key_store_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = Arc::new(MemorySecretStore::default());
+    save_legacy_key(&memory);
+    let secrets = CountingSecretStore::new(memory);
+    let state = state_with_secrets(&dir, Arc::<CountingSecretStore>::clone(&secrets));
+
+    for _ in 0..3 {
+        assert_eq!(
+            settings(&state).await.unwrap().anthropic_key,
+            Some(KeyState::Saved)
+        );
+    }
+    assert_eq!(secrets.reads(), 1);
+
+    let removed = remove_anthropic_key(&state).await.unwrap();
+    assert_eq!(removed.anthropic_key, None);
+    assert_eq!(settings(&state).await.unwrap().anthropic_key, None);
+    state.core.store.close().await;
+}
+
+#[tokio::test]
+async fn a_key_store_that_did_not_answer_is_not_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = CountingSecretStore::new(Arc::new(UnavailableSecretStore));
+    let state = state_with_secrets(&dir, Arc::<CountingSecretStore>::clone(&secrets));
+
+    for _ in 0..3 {
+        settings(&state).await.unwrap();
+    }
+    assert_eq!(secrets.reads(), 1);
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -302,7 +399,7 @@ async fn set_project_agent_updates_the_project_settings_view() {
     .unwrap();
 
     assert_eq!(updated.projects[0].crew_agent, AgentKind::Codex);
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -355,7 +452,7 @@ async fn set_project_worker_location_round_trips_through_settings() {
     .await
     .unwrap_err();
     assert!(missing.message.contains("not found"), "{}", missing.message);
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -389,7 +486,7 @@ async fn set_project_finish_mode_round_trips_through_settings() {
         settings(&state).await.unwrap().projects[0].finish_mode,
         crewdeck_types::FinishMode::PullRequest
     );
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -399,7 +496,8 @@ async fn sharing_cards_is_off_until_settings_turn_it_on_and_shared_cards_are_lis
     let (_memory, mut state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
     let no_gh = dir.path().join("no-gh");
     std::fs::create_dir(&no_gh).unwrap();
-    state.forge = state.forge.with_gh_search_path(no_gh);
+    let core = Arc::get_mut(&mut state.core).unwrap();
+    core.forge = core.forge.clone().with_gh_search_path(no_gh);
     let repo = git_repo(dir.path());
     let added = add_project(
         &state,
@@ -411,7 +509,7 @@ async fn sharing_cards_is_off_until_settings_turn_it_on_and_shared_cards_are_lis
     .unwrap();
     let project = added.projects[0].clone();
     assert!(!project.share_cards);
-    let writer = state.store.writer();
+    let writer = state.core.store.writer();
     let task = writer.create_task(project.id, "work", "").await.unwrap();
     let card = writer
         .emit_card(task.id, "Findings", "<p>x</p>", CardShape::Note)
@@ -449,7 +547,7 @@ async fn sharing_cards_is_off_until_settings_turn_it_on_and_shared_cards_are_lis
         kept.message
     );
     assert_eq!(settings(&state).await.unwrap().shared_cards.len(), 1);
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 fn install_fake_gh(bin: &Path, state: &Path, log: &Path) {
@@ -512,7 +610,7 @@ async fn sharing_with_a_short_path_child() {
     }
     let dir = tempfile::tempdir().unwrap();
     let (_memory, state) = memory_and_state(&dir, HashMap::new());
-    let writer = state.store.writer();
+    let writer = state.core.store.writer();
     let project = writer.create_project("demo", "/repos/demo").await.unwrap();
     writer
         .set_project_share_cards(project.id, true)
@@ -535,7 +633,7 @@ async fn sharing_with_a_short_path_child() {
     assert!(share_card(&state, input).await.unwrap().url.is_some());
     let after = remove_card_link(&state, card.id).await.unwrap();
     assert!(after.shared_cards.is_empty());
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -547,8 +645,9 @@ async fn settings_open_while_a_link_is_created_and_then_list_it() {
     write_json(&gh_state, &json!({ "gistMode": "createsWhenReleased" }));
     let gh = dir.path().join("gh-bin");
     install_fake_gh(&gh, &gh_state, &gh_log);
-    state.forge = state.forge.with_gh_search_path(gh);
-    let writer = state.store.writer();
+    let core = Arc::get_mut(&mut state.core).unwrap();
+    core.forge = core.forge.clone().with_gh_search_path(gh);
+    let writer = state.core.store.writer();
     let project = writer.create_project("demo", "/repos/demo").await.unwrap();
     writer
         .set_project_share_cards(project.id, true)
@@ -589,7 +688,7 @@ async fn settings_open_while_a_link_is_created_and_then_list_it() {
     let after = settings(&state).await.unwrap();
     assert_eq!(after.creating_link, None);
     assert_eq!(after.shared_cards, [shared]);
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -600,6 +699,7 @@ async fn first_start_ends_for_good_with_the_first_project() {
     assert!(first_start(&state).await.unwrap());
 
     state
+        .core
         .store
         .writer()
         .record_assistant_session(AgentKind::Devin, "session-1".to_owned())
@@ -627,7 +727,7 @@ async fn first_start_ends_for_good_with_the_first_project() {
     .await
     .unwrap();
     assert!(!first_start(&state).await.unwrap());
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -636,27 +736,54 @@ async fn check_agent_starts_only_the_agent_it_was_asked_about() {
     let signed_in = script(Some("authenticated"), model_select());
     let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
 
-    let devin = check_agent(&state, AgentKind::Devin).await;
+    let devin = check_agent(&state, AgentKind::Devin).await.unwrap();
 
     assert_eq!(devin.agent, AgentKind::Devin);
     assert_eq!(devin.status, AgentStatus::SignedIn, "{devin:?}");
     assert!(dir.path().join("devin-log.jsonl").exists());
     assert!(!dir.path().join("claude-log.jsonl").exists());
     assert!(!dir.path().join("codex-log.jsonl").exists());
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
-async fn checked_status(script: &Value, agent: AgentKind) -> crewdeck_types::AgentStatusView {
+async fn checked_status(script: &Value, agent: AgentKind) -> AgentStatusView {
     let dir = tempfile::tempdir().unwrap();
     let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), script));
-    let statuses = check_agents(&state).await;
+    let statuses = check_agents(&state).await.unwrap();
     let result = statuses
         .iter()
         .find(|status| status.agent == agent)
         .unwrap()
         .clone();
-    state.store.close().await;
+    state.core.store.close().await;
     result
+}
+
+#[test]
+fn asking_the_core_leaves_most_of_the_stack_free() {
+    const USUAL_STACK: usize = 2 * 1024 * 1024;
+
+    let asking = async {
+        let dir = tempfile::tempdir().unwrap();
+        let signed_in = script(Some("authenticated"), model_select());
+        let (_memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
+        assert!(first_start(&state).await.unwrap());
+        assert!(settings(&state).await.unwrap().projects.is_empty());
+        assert_eq!(check_agents(&state).await.unwrap().len(), 3);
+        state.core.store.close().await;
+    };
+    std::thread::Builder::new()
+        .stack_size(USUAL_STACK / 2)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(asking);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[tokio::test]
@@ -855,7 +982,7 @@ async fn check_agents_maps_not_installed() {
     profiles.insert(AgentKind::Claude, missing_node);
     let (_memory, state) = memory_and_state(&dir, profiles);
 
-    let statuses = check_agents(&state).await;
+    let statuses = check_agents(&state).await.unwrap();
     let devin = statuses
         .iter()
         .find(|status| status.agent == AgentKind::Devin)
@@ -930,9 +1057,9 @@ async fn adapter_details_child() {
         .collect();
     let (_memory, state) = memory_and_state(&dir, profiles);
 
-    let statuses = check_agents(&state).await;
+    let statuses = check_agents(&state).await.unwrap();
 
-    state.store.close().await;
+    state.core.store.close().await;
     let adapters: Vec<_> = statuses
         .into_iter()
         .filter(|status| status.agent != AgentKind::Devin)
@@ -993,7 +1120,7 @@ async fn a_saved_legacy_anthropic_key_is_not_passed_to_claude() {
     let (memory, state) = memory_and_state(&dir, all_fake_profiles(dir.path(), &signed_in));
     save_legacy_key(&memory);
 
-    let statuses = check_agents(&state).await;
+    let statuses = check_agents(&state).await.unwrap();
     let claude = statuses
         .iter()
         .find(|status| status.agent == AgentKind::Claude)
@@ -1003,7 +1130,7 @@ async fn a_saved_legacy_anthropic_key_is_not_passed_to_claude() {
     let env = claude_launch_env(dir.path());
     assert_eq!(env["ANTHROPIC_API_KEY"], json!(""));
     assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], json!(""));
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -1019,7 +1146,7 @@ async fn an_unavailable_credential_store_hides_the_key_and_does_not_affect_sign_
     .unwrap();
 
     assert_eq!(settings(&state).await.unwrap().anthropic_key, None);
-    let statuses = check_agents(&state).await;
+    let statuses = check_agents(&state).await.unwrap();
     let claude = statuses
         .iter()
         .find(|status| status.agent == AgentKind::Claude)
@@ -1030,7 +1157,7 @@ async fn an_unavailable_credential_store_hides_the_key_and_does_not_affect_sign_
         .find(|status| status.agent == AgentKind::Devin)
         .unwrap();
     assert_eq!(devin.status, AgentStatus::SignedIn);
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]
@@ -1038,7 +1165,7 @@ async fn an_unavailable_credential_store_is_reported_after_api_key_sign_in_was_c
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("crewdeck.db");
     let (memory, state) = memory_and_state(&dir, HashMap::new());
-    state.store.close().await;
+    state.core.store.close().await;
     drop(state);
     rusqlite::Connection::open(&path)
         .unwrap()
@@ -1053,11 +1180,11 @@ async fn an_unavailable_credential_store_is_reported_after_api_key_sign_in_was_c
         settings(&unavailable).await.unwrap().anthropic_key,
         Some(KeyState::Unavailable)
     );
-    unavailable.store.close().await;
+    unavailable.core.store.close().await;
 
     let available = open(memory);
     assert_eq!(settings(&available).await.unwrap().anthropic_key, None);
-    available.store.close().await;
+    available.core.store.close().await;
 }
 
 #[tokio::test]
@@ -1104,7 +1231,7 @@ async fn keyboard_bindings_and_learned_keys_round_trip_across_reopen() {
     .await;
     assert!(refused.unwrap_err().message.contains("already bound"));
     let path = dir.path().join("crewdeck.db");
-    state.store.close().await;
+    state.core.store.close().await;
 
     let reopened =
         AppState::open_with_parts(&path, memory, HashMap::new(), dir.path().join("cache")).unwrap();
@@ -1202,7 +1329,7 @@ async fn project_care_and_reviewer_model_change_from_the_app() {
         .unwrap();
         assert_eq!(view.projects[0].claude_builder_model, model);
     }
-    state.store.close().await;
+    state.core.store.close().await;
 }
 
 #[tokio::test]

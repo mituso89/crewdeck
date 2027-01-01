@@ -12,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 import { CardDeck } from "./CardDeck";
+import { answering, asked, askedKind } from "./testCore";
 
 const preview: SharePreview = {
   account: "octo-tester",
@@ -49,23 +50,23 @@ let sharingReply: Promise<void> | null;
 let onWindowKey: ReturnType<typeof vi.fn<(event: KeyboardEvent) => void>>;
 
 async function backend(command: string) {
-  if (command === "merge_review" || command === "merge_files") {
+  if (command === "mergeReview" || command === "mergeFiles") {
     return null;
   }
-  if (command === "creating_link") {
+  if (command === "creatingLink") {
     return creating;
   }
-  if (refusal !== null && command !== "card_sharing") {
+  if (refusal !== null && command !== "cardSharing") {
     throw { message: refusal };
   }
   switch (command) {
-    case "card_sharing":
+    case "cardSharing":
       await sharingReply;
       return current ? { kind: "shared", shared: current } : { kind: "preview", preview };
-    case "share_card":
+    case "shareCard":
       current = shared;
       return shared;
-    case "remove_card_link":
+    case "removeCardLink":
       current = null;
       return {};
   }
@@ -116,7 +117,7 @@ async function open() {
 }
 
 function calls(command: string) {
-  return invokeMock.mock.calls.filter(([name]) => name === command);
+  return invokeMock.mock.calls.filter((call) => askedKind(call) === command);
 }
 
 beforeEach(() => {
@@ -126,7 +127,7 @@ beforeEach(() => {
   creating = null;
   sharingReply = null;
   invokeMock.mockReset();
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   onWindowKey = vi.fn();
   window.addEventListener("keydown", onWindowKey);
   container = document.createElement("div");
@@ -165,11 +166,11 @@ describe("Share", () => {
     expect(text?.querySelector("img")).toBeNull();
     expect(dialog()?.textContent).toContain("GitHub account octo-tester");
     expect(dialog()?.textContent).toContain(preview.description);
-    expect(calls("share_card")).toHaveLength(0);
+    expect(calls("shareCard")).toHaveLength(0);
 
     await press("Cancel");
     expect(dialog()).toBeNull();
-    expect(calls("share_card")).toHaveLength(0);
+    expect(calls("shareCard")).toHaveLength(0);
   });
 
   it("creates the link from the shown preview, copies it and removes it", async () => {
@@ -178,7 +179,7 @@ describe("Share", () => {
     await open();
 
     await press("Create link");
-    expect(calls("share_card")).toEqual([["share_card", { input: { cardId: "card-1", preview } }]]);
+    expect(calls("shareCard")).toEqual([asked("shareCard", { cardId: "card-1", preview })]);
     expect(dialog()?.textContent).toContain("https://gist.github.com/abc123");
 
     await press("Copy link");
@@ -186,7 +187,7 @@ describe("Share", () => {
     expect(dialog()?.textContent).toContain("Copied");
 
     await press("Remove link");
-    expect(calls("remove_card_link")).toEqual([["remove_card_link", { cardId: "card-1" }]]);
+    expect(calls("removeCardLink")).toEqual([asked("removeCardLink", { cardId: "card-1" })]);
     expect(dialog()?.textContent).toContain("Create link");
   });
 
@@ -207,7 +208,7 @@ describe("Share", () => {
     await open();
     expect(dialog()?.textContent).toContain("GitHub did not confirm this link");
     await press("Remove link");
-    expect(calls("remove_card_link")).toHaveLength(1);
+    expect(calls("removeCardLink")).toHaveLength(1);
   });
 
   it("waits for a link that is still being created, then shows it", async () => {

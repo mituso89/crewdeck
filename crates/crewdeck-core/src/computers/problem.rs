@@ -2,6 +2,7 @@ use crewdeck_types::ComputerProblem;
 
 use super::ssh::terminal_command;
 use super::wire::{LINK_VERSION, LinkHello, LinkRefusal};
+use crate::door::HOW_TO_LET_COMPUTERS_IN;
 
 const OTHER_SIDE_MAX_CHARS: usize = 300;
 const TOO_OLD_EXIT: i32 = 2;
@@ -175,10 +176,10 @@ impl LinkProblem {
                 "crewdeck is not running on {address}. Start it there with crewdeck-cli run, in a terminal on that computer."
             ),
             LinkRefusal::CannotAnswerOthers => format!(
-                "The crewdeck app is open on {address}, but it cannot answer other computers yet. Close it there and start crewdeck-cli run."
+                "The crewdeck app is open on {address}, but it does not let other computers in; on that computer, turn on Let my other computers in under Settings > Computers."
             ),
             LinkRefusal::TurnedOff => format!(
-                "crewdeck on {address} does not let other computers in. The switch to let them in comes with the next update of crewdeck."
+                "crewdeck on {address} does not let other computers in; {HOW_TO_LET_COMPUTERS_IN}."
             ),
             LinkRefusal::Failed => {
                 format!("crewdeck on {address} could not answer: {}", plain(message))

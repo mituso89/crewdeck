@@ -1406,6 +1406,10 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   line-height: 1.5;
 }
 
+.settings-row + .settings-intro {
+  margin-top: 14px;
+}
+
 .settings-group {
   display: flex;
   flex-direction: column;

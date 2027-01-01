@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, CreateSchedule, MovePreview, OpenMovedTask, Schedule, Snapshot, Task, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, MovePreview, OpenMovedTask, Schedule, Snapshot, TaskSummary, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -306,7 +306,7 @@ export function App() {
   );
 
   const keyOfTaskId = useCallback((taskId: string): string => keysByTaskId.get(taskId) ?? "??", [keysByTaskId]);
-  const keyOfTask = useCallback((task: Task): string => keyOfTaskId(task.id), [keyOfTaskId]);
+  const keyOfTask = useCallback((task: TaskSummary): string => keyOfTaskId(task.id), [keyOfTaskId]);
 
   const resolveCard = useCallback(
     (card: Card, label: string | null, send: () => Promise<Card>) => {
@@ -397,7 +397,7 @@ export function App() {
   );
 
   const startAgain = useCallback(
-    (from: Task): Promise<void> =>
+    (from: TaskSummary): Promise<void> =>
       startTaskAgain(from.id)
         .then(({ task, created }) =>
           snapshot().then((next) => {
@@ -419,7 +419,7 @@ export function App() {
   const previewMove = useCallback(() => movePreview(recordTaskId ?? ""), [recordTaskId]);
 
   const move = useCallback(
-    (task: Task, version: string | null): Promise<MovePreview | null> =>
+    (task: TaskSummary, version: string | null): Promise<MovePreview | null> =>
       moveTask({ taskId: task.id, version })
         .then((result) => {
           if (result.kind === "changed") {
@@ -451,7 +451,7 @@ export function App() {
   );
 
   const requestTask = useCallback(
-    (request: TaskRequest, task: Task) => {
+    (request: TaskRequest, task: TaskSummary) => {
       const key = keyOfTask(task);
       submitText({ projectId: task.projectId, text: taskRequest(request, task, key) })
         .then(() => {

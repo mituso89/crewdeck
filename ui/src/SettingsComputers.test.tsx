@@ -65,7 +65,7 @@ async function backend(command: string, args: { input: { address: string }; comp
 }
 
 function Section() {
-  return <ComputersSection actions={useComputers()} />;
+  return <ComputersSection view={{ letComputersIn: false }} onSwitch={() => undefined} actions={useComputers()} />;
 }
 
 function field(): HTMLInputElement {
@@ -133,7 +133,7 @@ describe("Settings > Computers", () => {
       computer("c3", "home", notConnected),
       computer("c4", "hosted", { ...notConnected, publicHost: "198.51.100.4" }),
     ]);
-    const rows = [...container.querySelectorAll(".settings-row")].map((row) => row.textContent ?? "");
+    const [, ...rows] = [...container.querySelectorAll(".settings-row")].map((row) => row.textContent ?? "");
     expect(rows[0]).not.toContain("looks public");
     expect(rows[1]).toContain("The address 203.0.113.7 looks public.");
     expect(rows[2]).not.toContain("looks public");
@@ -186,7 +186,7 @@ describe("Settings > Computers", () => {
       }),
       computer("c2", "mac-mini", { kind: "notConnected", problem: refused, tryingAgain: false }),
     ]);
-    const rows = [...container.querySelectorAll(".settings-row")].map((row) => row.textContent ?? "");
+    const [, ...rows] = [...container.querySelectorAll(".settings-row")].map((row) => row.textContent ?? "");
     expect(rows[0]).toContain("was lost. crewdeck keeps trying.");
     expect(rows[1]).not.toContain("keeps trying");
     expect(rows[1]).toContain("ssh mac-mini");

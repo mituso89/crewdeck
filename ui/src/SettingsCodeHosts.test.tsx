@@ -15,6 +15,7 @@ import { requestWords } from "./codeHosts";
 import { eventWords } from "./events";
 import { CodeHostsSection } from "./SettingsCodeHosts";
 import { useCodeHosts } from "./useCodeHosts";
+import { answering, asked } from "./testCore";
 
 const savedAt = new Date(2026, 11, 28, 9, 5).getTime();
 
@@ -28,26 +29,26 @@ function host(id: string, address: string, token: CodeHostToken): CodeHostView {
 }
 
 interface Args {
-  input: { address: string };
+  address: string;
   codeHostId: string;
 }
 
-async function backend(command: string, args: Args) {
-  if (command === "code_hosts") {
+async function backend(command: string, input: Args) {
+  if (command === "codeHosts") {
     return hosts;
   }
   if (refusal) {
     throw { message: refusal };
   }
-  if (command === "save_code_host") {
+  if (command === "saveCodeHost") {
     const token = { kind: "saved" as const, updatedAtMs: savedAt };
     hosts = [
-      ...hosts.filter(({ address }) => address !== args.input.address),
-      host("new", args.input.address, token),
+      ...hosts.filter(({ address }) => address !== input.address),
+      host("new", input.address, token),
     ];
     return hosts;
   }
-  hosts = hosts.filter(({ id }) => id !== args.codeHostId);
+  hosts = hosts.filter(({ id }) => id !== input.codeHostId);
   return hosts;
 }
 
@@ -92,7 +93,7 @@ beforeEach(async () => {
     host("h3", "git.example.test", { kind: "onlyInMemory", reason: "no secret service" }),
   ];
   refusal = null;
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockResolvedValue(() => undefined);
   container = document.createElement("div");
   document.body.append(container);
@@ -124,9 +125,7 @@ describe("Settings > Code hosts", () => {
     await fill("Address of the GitLab server", "code.example.test");
     await fill("Access token", "a-token");
     await submit("Access token");
-    expect(invokeMock).toHaveBeenLastCalledWith("save_code_host", {
-      input: { kind: "gitLab", address: "code.example.test", token: "a-token" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("saveCodeHost", { kind: "gitLab", address: "code.example.test", token: "a-token" }));
     expect(field("Access token").value).toBe("");
     expect(container.textContent).toContain("code.example.test");
   });
@@ -143,9 +142,7 @@ describe("Settings > Code hosts", () => {
       token?.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => form?.requestSubmit());
-    expect(invokeMock).toHaveBeenLastCalledWith("save_code_host", {
-      input: { kind: "azureDevOps", address: "dev.azure.com/example", token: "a-token" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("saveCodeHost", { kind: "azureDevOps", address: "dev.azure.com/example", token: "a-token" }));
   });
 
   it("keeps what was typed when the server refuses the token", async () => {
@@ -161,9 +158,7 @@ describe("Settings > Code hosts", () => {
     const label = "New token for gitlab.example.test";
     await fill(label, "new-token");
     await submit(label);
-    expect(invokeMock).toHaveBeenLastCalledWith("save_code_host", {
-      input: { kind: "gitLab", address: "gitlab.example.test", token: "new-token" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("saveCodeHost", { kind: "gitLab", address: "gitlab.example.test", token: "new-token" }));
     expect(container.querySelector(`[aria-label="${label}"]`)).toBeNull();
   });
 
@@ -174,7 +169,7 @@ describe("Settings > Code hosts", () => {
     expect(hosts).toHaveLength(3);
     await click("Remove gitlab.com");
     await act(async () => container.querySelector<HTMLButtonElement>(".btn.danger")?.click());
-    expect(invokeMock).toHaveBeenLastCalledWith("remove_code_host", { codeHostId: "h1" });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("removeCodeHost", { codeHostId: "h1" }));
     expect(hosts).toHaveLength(2);
   });
 });

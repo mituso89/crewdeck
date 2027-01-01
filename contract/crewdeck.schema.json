@@ -447,7 +447,8 @@
       "type": "string",
       "enum": [
         "notifyCards",
-        "stayAwake"
+        "stayAwake",
+        "letComputersIn"
       ]
     },
     "Attachment": {
@@ -922,6 +923,513 @@
       "required": [
         "messages",
         "cards"
+      ]
+    },
+    "CoreAnswer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "snapshot"
+            },
+            "value": {
+              "$ref": "#/$defs/Snapshot"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "firstStart"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "conversation"
+            },
+            "value": {
+              "$ref": "#/$defs/Conversation"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "message"
+            },
+            "value": {
+              "$ref": "#/$defs/InboxMessage"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "attachmentContent"
+            },
+            "value": {
+              "$ref": "#/$defs/AttachmentContent"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pictureSupport"
+            },
+            "value": {
+              "$ref": "#/$defs/PictureSupport"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "card"
+            },
+            "value": {
+              "$ref": "#/$defs/Card"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "taskRecord"
+            },
+            "value": {
+              "$ref": "#/$defs/TaskRecord"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "taskStarted"
+            },
+            "value": {
+              "$ref": "#/$defs/TaskStartedAgain"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "moveView"
+            },
+            "value": {
+              "$ref": "#/$defs/MoveView"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "moveResult"
+            },
+            "value": {
+              "$ref": "#/$defs/MoveResult"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "movedTasks"
+            },
+            "value": {
+              "$ref": "#/$defs/MovedTasks"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "schedules"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Schedule"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "schedule"
+            },
+            "value": {
+              "$ref": "#/$defs/Schedule"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "directions"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Direction"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mergeReview"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MergeReview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mergeFiles"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MergeFiles"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "mergeFileDiff"
+            },
+            "value": {
+              "$ref": "#/$defs/MergeFileDiff"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cardSharing"
+            },
+            "value": {
+              "$ref": "#/$defs/CardSharing"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "creatingLink"
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CardId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sharedCard"
+            },
+            "value": {
+              "$ref": "#/$defs/SharedCard"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "settings"
+            },
+            "value": {
+              "$ref": "#/$defs/SettingsView"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agentStatuses"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AgentStatusView"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "agentStatus"
+            },
+            "value": {
+              "$ref": "#/$defs/AgentStatusView"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "checkFolderRemoved"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "codeHosts"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/CodeHostView"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "hooks"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Hook"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addedHook"
+            },
+            "value": {
+              "$ref": "#/$defs/AddedHook"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "serviceKeys"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ServiceKey"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
       ]
     },
     "CoreCommand": {
@@ -2056,6 +2564,58 @@
           "required": [
             "kind",
             "input"
+          ]
+        }
+      ]
+    },
+    "CoreReply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "done"
+            },
+            "answer": {
+              "$ref": "#/$defs/CoreAnswer"
+            }
+          },
+          "required": [
+            "kind",
+            "answer"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "alreadyDone"
+            },
+            "now": {
+              "$ref": "#/$defs/CoreAnswer"
+            }
+          },
+          "required": [
+            "kind",
+            "now"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "unfinished"
+            },
+            "now": {
+              "$ref": "#/$defs/CoreAnswer"
+            }
+          },
+          "required": [
+            "kind",
+            "now"
           ]
         }
       ]
@@ -4625,6 +5185,9 @@
         "stayAwake": {
           "type": "boolean"
         },
+        "letComputersIn": {
+          "type": "boolean"
+        },
         "notificationProblem": {
           "anyOf": [
             {
@@ -4648,6 +5211,7 @@
         "crewModels",
         "notifyCards",
         "stayAwake",
+        "letComputersIn",
         "insideWsl"
       ]
     },
@@ -4739,7 +5303,7 @@
         "tasks": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/Task"
+            "$ref": "#/$defs/TaskSummary"
           }
         },
         "taskKeys": {
@@ -6016,6 +6580,44 @@
         "done",
         "failed",
         "cancelled"
+      ]
+    },
+    "TaskSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "number": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "updatedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "title",
+        "state",
+        "number",
+        "createdAtMs",
+        "updatedAtMs"
       ]
     },
     "Timer": {

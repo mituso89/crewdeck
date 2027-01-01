@@ -2,75 +2,63 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::HeaderMap;
 use crewdeck_types::{
-    MovePreview, MoveResult, MoveTask, MoveView, MovedAnswer, MovedFile, MovedTasks,
-    RepoVisibility, TaskId, TaskStartedAgain, attachment_size,
+    CoreAnswer, CoreCommand, MovePreview, MoveResult, MoveTask, MoveView, MovedAnswer, MovedFile,
+    MovedTasks, OpenMovedTask, ProjectId, RepoVisibility, TaskId, attachment_size,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::{
-    ApiError, ControlState, ask, clean_line, clean_text, control_auth, unless_client_leaves,
+    Control, OTHER_ANSWER, ask, clean_line, clean_text, read_database, require_running_core, send,
 };
 
 const WORK_CHANGED: &str = "The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped.\nTo keep the task here instead, ask the assistant to go on with it.";
 const MOVE_ANSWER_WAIT: Duration = Duration::from_secs(15 * 60);
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct TaskRequest {
-    id: TaskId,
-}
-
-pub(crate) async fn preview_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<TaskRequest>,
-) -> Result<Json<MoveView>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { state.mover.preview(input.id).await }).await
-}
-
-pub(crate) async fn move_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<MoveTask>,
-) -> Result<Json<MoveResult>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    let crew = state.crew.borrow().clone();
-    unless_client_leaves(async move {
-        let (result, _) = state.mover.move_task(crew, &input).await?;
-        Ok(result)
-    })
-    .await
-}
-
-pub(crate) async fn moved_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-) -> Result<Json<MovedTasks>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { state.mover.moved_tasks().await }).await
-}
-
-pub(crate) async fn open_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<TaskRequest>,
-) -> Result<Json<TaskStartedAgain>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move {
-        let (opened, _) = state.mover.open_by_id(input.id).await?;
-        Ok(opened)
-    })
-    .await
-}
-
 fn parse_id(id: &str) -> Result<TaskId, String> {
     id.parse()
         .map_err(|error| format!("task id {id} is not a valid id: {error}"))
+}
+
+async fn look_at(data_dir: &Path, task_id: TaskId) -> Result<MoveView, String> {
+    match ask(
+        data_dir,
+        CoreCommand::MovePreview { task_id },
+        MOVE_ANSWER_WAIT,
+    )
+    .await?
+    {
+        CoreAnswer::MoveView(view) => Ok(view),
+        _ => Err(OTHER_ANSWER.to_owned()),
+    }
+}
+
+async fn waiting_tasks(control: &Control) -> Result<MovedTasks, String> {
+    match send(control, CoreCommand::MovedTasks, MOVE_ANSWER_WAIT).await? {
+        CoreAnswer::MovedTasks(moved) => Ok(moved),
+        _ => Err(OTHER_ANSWER.to_owned()),
+    }
+}
+
+async fn project_of_moved(
+    data_dir: &Path,
+    control: &Control,
+    id: TaskId,
+) -> Result<ProjectId, String> {
+    let MovedTasks { tasks, problems } = waiting_tasks(control).await?;
+    if let Some(task) = tasks.iter().find(|task| task.id == id) {
+        return Ok(task.project_id);
+    }
+    let opened = read_database(data_dir, move |reader| reader.tasks_moved_from(id))
+        .await?
+        .unwrap_or_default();
+    opened.last().map(|task| task.project_id).ok_or_else(|| {
+        let mut message = format!("no moved task {id} is waiting for this computer");
+        for problem in problems {
+            message.push_str("; ");
+            message.push_str(&problem.message);
+        }
+        message
+    })
 }
 
 pub(crate) async fn move_task(
@@ -81,14 +69,7 @@ pub(crate) async fn move_task(
     let task_id = parse_id(task_id)?;
     let version = match confirm {
         Some(version) => Some(version),
-        None => match ask(
-            data_dir,
-            "/move/preview",
-            &TaskRequest { id: task_id },
-            MOVE_ANSWER_WAIT,
-        )
-        .await?
-        {
+        None => match look_at(data_dir, task_id).await? {
             MoveView::Ready { preview } => {
                 print!("{}", preview_text(task_id, &preview));
                 return Ok(());
@@ -96,14 +77,11 @@ pub(crate) async fn move_task(
             MoveView::Sent { .. } => None,
         },
     };
-    let task = match ask(
-        data_dir,
-        "/move",
-        &MoveTask { task_id, version },
-        MOVE_ANSWER_WAIT,
-    )
-    .await?
-    {
+    let command = CoreCommand::MoveTask(MoveTask { task_id, version });
+    let CoreAnswer::MoveResult(result) = ask(data_dir, command, MOVE_ANSWER_WAIT).await? else {
+        return Err(OTHER_ANSWER.to_owned());
+    };
+    let task = match result {
         MoveResult::Moved { task } => task,
         MoveResult::Changed { preview } => {
             println!("{WORK_CHANGED}\n");
@@ -123,7 +101,8 @@ pub(crate) async fn move_task(
 }
 
 pub(crate) async fn moved(data_dir: &Path, json: bool) -> Result<(), String> {
-    let moved: MovedTasks = ask(data_dir, "/moved", &(), MOVE_ANSWER_WAIT).await?;
+    let control = require_running_core(data_dir).await?;
+    let moved = waiting_tasks(&control).await?;
     if json {
         println!(
             "{}",
@@ -137,13 +116,12 @@ pub(crate) async fn moved(data_dir: &Path, json: bool) -> Result<(), String> {
 
 pub(crate) async fn open_moved(data_dir: &Path, id: &str) -> Result<(), String> {
     let id = parse_id(id)?;
-    let opened: TaskStartedAgain = ask(
-        data_dir,
-        "/moved/open",
-        &TaskRequest { id },
-        MOVE_ANSWER_WAIT,
-    )
-    .await?;
+    let control = require_running_core(data_dir).await?;
+    let project_id = project_of_moved(data_dir, &control, id).await?;
+    let open = CoreCommand::OpenMovedTask(OpenMovedTask { project_id, id });
+    let CoreAnswer::TaskStarted(opened) = send(&control, open, MOVE_ANSWER_WAIT).await? else {
+        return Err(OTHER_ANSWER.to_owned());
+    };
     println!(
         "{} task {} ({})",
         if opened.created {

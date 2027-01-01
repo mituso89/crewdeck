@@ -1,11 +1,23 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crewdeck_app::{
-    AppState, add_service_key, delete_service_key, replace_service_key, service_keys,
-};
+use crewdeck_app::AppState;
 use crewdeck_core::MemorySecretStore;
-use crewdeck_types::{AddServiceKey, ReplaceServiceKey, SecretText};
+use crewdeck_types::{
+    AddServiceKey, CoreCommand, ReplaceServiceKey, SecretText, ServiceKey, ServiceKeyId,
+};
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    add_service_key(input: AddServiceKey) -> ServiceKeys(Vec<ServiceKey>) = CoreCommand::AddServiceKey(input);
+    delete_service_key(service_key_id: ServiceKeyId) -> ServiceKeys(Vec<ServiceKey>) = CoreCommand::DeleteServiceKey { service_key_id };
+    replace_service_key(input: ReplaceServiceKey) -> ServiceKeys(Vec<ServiceKey>) = CoreCommand::ReplaceServiceKey(input);
+    service_keys() -> ServiceKeys(Vec<ServiceKey>) = CoreCommand::ServiceKeys;
+}
 
 #[tokio::test]
 async fn settings_commands_return_the_keys_without_their_values_after_every_change() {
@@ -63,7 +75,13 @@ async fn settings_commands_return_the_keys_without_their_values_after_every_chan
     .unwrap();
     assert_eq!(replaced[0].id, list[0].id);
     assert_eq!(
-        state.service_keys.value(list[0].id).await.unwrap().reveal(),
+        state
+            .core
+            .service_keys
+            .value(list[0].id)
+            .await
+            .unwrap()
+            .reveal(),
         "second-secret"
     );
     assert!(

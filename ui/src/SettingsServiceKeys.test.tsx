@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
 import { serviceKeysIntro } from "./settingsState";
+import { answering, asked, askedKind } from "./testCore";
 
 const view: SettingsView = {
   anthropicKey: null,
@@ -25,14 +26,17 @@ const view: SettingsView = {
   notifyCards: true,
   stayAwake: true,
   notificationProblem: null,
+  letComputersIn: false,
   insideWsl: false,
 };
 
 const saved = new Date(2026, 11, 26, 9, 5).getTime();
 
 interface Args {
-  input: { service: string; name: string; serviceKeyId: string; value: string };
+  service: string;
+  name: string;
   serviceKeyId: string;
+  value: string;
 }
 
 let kept: ServiceKey[];
@@ -44,28 +48,28 @@ function serviceKey(id: string, name: string, onlyInMemory: string | null = null
   return { id, service: "Azure DevOps", name, createdAtMs: 1, updatedAtMs: saved, onlyInMemory };
 }
 
-async function backend(command: string, args: Args) {
+async function backend(command: string, input: Args) {
   if (command === "settings") {
     return view;
   }
-  if (command === "check_agents" || command === "directions") {
+  if (command === "checkAgents" || command === "directions") {
     return [];
   }
-  if (command === "service_keys") {
+  if (command === "serviceKeys") {
     return kept;
   }
   if (refusal) {
     throw { message: refusal };
   }
   switch (command) {
-    case "add_service_key":
-      kept = [...kept, { ...serviceKey("k9", args.input.name), service: args.input.service }];
+    case "addServiceKey":
+      kept = [...kept, { ...serviceKey("k9", input.name), service: input.service }];
       return kept;
-    case "replace_service_key":
-      kept = kept.map((key) => (key.id === args.input.serviceKeyId ? { ...key, onlyInMemory: null } : key));
+    case "replaceServiceKey":
+      kept = kept.map((key) => (key.id === input.serviceKeyId ? { ...key, onlyInMemory: null } : key));
       return kept;
-    case "delete_service_key":
-      kept = kept.filter((key) => key.id !== args.serviceKeyId);
+    case "deleteServiceKey":
+      kept = kept.filter((key) => key.id !== input.serviceKeyId);
       return kept;
     default:
       throw new Error(`unexpected command ${command}`);
@@ -113,16 +117,18 @@ function holdCommand(held: string) {
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
-  invokeMock.mockImplementation(async (command: string, args: Args) => {
-    if (command === held) {
-      await released;
-    }
-    return backend(command, args);
-  });
+  invokeMock.mockImplementation(
+    answering(async (command: string, input: Args) => {
+      if (command === held) {
+        await released;
+      }
+      return backend(command, input);
+    }),
+  );
   return () => act(async () => release());
 }
 
-const reads = () => invokeMock.mock.calls.filter(([command]) => command === "service_keys").length;
+const reads = () => invokeMock.mock.calls.filter((call) => askedKind(call) === "serviceKeys").length;
 
 async function storeChanged() {
   const before = reads();
@@ -141,7 +147,7 @@ beforeEach(async () => {
   kept = [serviceKey("k1", "Outreach"), serviceKey("k2", "Personal", "no secret service")];
   refusal = null;
   invokeMock.mockReset();
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockReset();
   listenMock.mockResolvedValue(() => {});
   container = document.createElement("div");
@@ -177,9 +183,7 @@ describe("service keys in settings", () => {
     expect(button("Save").disabled).toBe(true);
     await fillNewKey();
     await click("Save");
-    expect(invokeMock).toHaveBeenLastCalledWith("add_service_key", {
-      input: { service: "Jira", name: "Work", value: "top-secret" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("addServiceKey", { service: "Jira", name: "Work", value: "top-secret" }));
     expect(titles()).toContain("Jira, Work");
     for (const label of ["New key service", "New key name", "New key value"]) {
       expect(field(label).value).toBe("");
@@ -188,7 +192,7 @@ describe("service keys in settings", () => {
   });
 
   it("lists a new key when the store changed while it was being saved", async () => {
-    const release = holdCommand("add_service_key");
+    const release = holdCommand("addServiceKey");
     await fillNewKey();
     await click("Save");
     await storeChanged();
@@ -198,7 +202,7 @@ describe("service keys in settings", () => {
   });
 
   it("drops the note about quitting when the store changed while the key was being replaced", async () => {
-    const release = holdCommand("replace_service_key");
+    const release = holdCommand("replaceServiceKey");
     await click("Replace Azure DevOps, Personal");
     const label = "New key for Azure DevOps, Personal";
     await fill(label, "new-secret");
@@ -225,9 +229,7 @@ describe("service keys in settings", () => {
     expect(document.activeElement).toBe(field(label));
     await fill(label, "new-secret");
     await act(async () => field(label).closest("form")?.requestSubmit());
-    expect(invokeMock).toHaveBeenLastCalledWith("replace_service_key", {
-      input: { serviceKeyId: "k2", value: "new-secret" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("replaceServiceKey", { serviceKeyId: "k2", value: "new-secret" }));
     expect(container.querySelector(`[aria-label="${label}"]`)).toBeNull();
     expect(container.querySelector(".service-key-note")).toBeNull();
   });
@@ -238,7 +240,7 @@ describe("service keys in settings", () => {
     expect(titles()).toHaveLength(2);
     await click("Delete Azure DevOps, Outreach");
     await act(async () => container.querySelector<HTMLButtonElement>(".btn.danger")?.click());
-    expect(invokeMock).toHaveBeenLastCalledWith("delete_service_key", { serviceKeyId: "k1" });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("deleteServiceKey", { serviceKeyId: "k1" }));
     expect(titles()).toEqual(["Azure DevOps, Personal"]);
   });
 

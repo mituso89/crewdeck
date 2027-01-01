@@ -14,6 +14,7 @@ vi.mock("./ipc", async (importOriginal) => {
   return {
     ...original,
     snapshot: vi.fn(),
+    checkNotifications: vi.fn(() => Promise.resolve()),
     onNotificationsChanged: vi.fn(),
     onStoreChanged: vi.fn(),
     settings: vi.fn(),
@@ -49,6 +50,7 @@ const settingsView: SettingsView = {
   notifyCards: true,
   stayAwake: true,
   notificationProblem: null,
+  letComputersIn: false,
   insideWsl: false,
 };
 

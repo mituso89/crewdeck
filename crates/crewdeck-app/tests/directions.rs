@@ -1,8 +1,20 @@
 use std::sync::Arc;
 
-use crewdeck_app::{AppState, add_direction, delete_direction, directions, update_direction};
+use crewdeck_app::AppState;
 use crewdeck_core::MemorySecretStore;
-use crewdeck_types::{AddDirection, DirectionId, UpdateDirection};
+use crewdeck_types::{AddDirection, CoreCommand, Direction, DirectionId, UpdateDirection};
+
+#[path = "support/core_calls.rs"]
+mod core_calls;
+
+use core_calls::core_calls;
+
+core_calls! {
+    add_direction(input: AddDirection) -> Directions(Vec<Direction>) = CoreCommand::AddDirection(input);
+    delete_direction(direction_id: DirectionId) -> Directions(Vec<Direction>) = CoreCommand::DeleteDirection { direction_id };
+    directions() -> Directions(Vec<Direction>) = CoreCommand::Directions;
+    update_direction(input: UpdateDirection) -> Directions(Vec<Direction>) = CoreCommand::UpdateDirection(input);
+}
 
 #[tokio::test]
 async fn settings_commands_return_the_list_after_every_change() {

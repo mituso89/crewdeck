@@ -1,14 +1,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::HeaderMap;
-use crewdeck_types::{CodeHostId, CodeHostKind, CodeHostToken, CodeHostView, SaveCodeHost};
-use serde::{Deserialize, Serialize};
+use crewdeck_types::{
+    CodeHostId, CodeHostKind, CodeHostToken, CodeHostView, CoreAnswer, CoreCommand, SaveCodeHost,
+};
 
 use crate::service_keys::{day, secret_from_input};
-use crate::{ApiError, ControlState, ask, clean_line, control_auth, unless_client_leaves};
+use crate::{OTHER_ANSWER, ask, clean_line};
 
 const HOST_ANSWER_WAIT: Duration = Duration::from_secs(120);
 
@@ -27,60 +25,30 @@ impl From<KindChoice> for CodeHostKind {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct HostRequest {
-    id: CodeHostId,
-}
-
-pub(crate) async fn list_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<CodeHostView>>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { state.code_hosts.list().await }).await
-}
-
-pub(crate) async fn add_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<SaveCodeHost>,
-) -> Result<Json<Vec<CodeHostView>>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move {
-        state.code_hosts.save(input).await?;
-        state.code_hosts.list().await
-    })
-    .await
-}
-
-pub(crate) async fn delete_handler(
-    State(state): State<ControlState>,
-    headers: HeaderMap,
-    Json(input): Json<HostRequest>,
-) -> Result<Json<()>, ApiError> {
-    control_auth(&headers, &state.token)?;
-    unless_client_leaves(async move { state.code_hosts.remove(input.id).await }).await
+async fn ask_hosts(data_dir: &Path, command: CoreCommand) -> Result<Vec<CodeHostView>, String> {
+    match ask(data_dir, command, HOST_ANSWER_WAIT).await? {
+        CoreAnswer::CodeHosts(hosts) => Ok(hosts),
+        _ => Err(OTHER_ANSWER.to_owned()),
+    }
 }
 
 pub(crate) async fn add(data_dir: &Path, kind: KindChoice, address: &str) -> Result<(), String> {
     let token = tokio::task::spawn_blocking(|| secret_from_input("token"))
         .await
         .map_err(|error| error.to_string())??;
-    let input = serde_json::json!({
-        "kind": CodeHostKind::from(kind),
-        "address": address,
-        "token": token.reveal(),
-    });
-    let hosts: Vec<CodeHostView> =
-        ask(data_dir, "/code-hosts/add", &input, HOST_ANSWER_WAIT).await?;
+    let input = SaveCodeHost {
+        kind: kind.into(),
+        address: address.to_owned(),
+        token,
+    };
+    let hosts = ask_hosts(data_dir, CoreCommand::SaveCodeHost(input)).await?;
     println!("saved");
     print(&hosts);
     Ok(())
 }
 
 pub(crate) async fn list(data_dir: &Path, json: bool) -> Result<(), String> {
-    let hosts: Vec<CodeHostView> = ask(data_dir, "/code-hosts", &(), HOST_ANSWER_WAIT).await?;
+    let hosts = ask_hosts(data_dir, CoreCommand::CodeHosts).await?;
     if json {
         println!(
             "{}",
@@ -99,8 +67,7 @@ pub(crate) async fn delete(data_dir: &Path, host_id: &str) -> Result<(), String>
     let id: CodeHostId = host_id
         .parse()
         .map_err(|error| format!("code host id {host_id} is not a valid id: {error}"))?;
-    let request = HostRequest { id };
-    let (): () = ask(data_dir, "/code-hosts/delete", &request, HOST_ANSWER_WAIT).await?;
+    ask_hosts(data_dir, CoreCommand::RemoveCodeHost { code_host_id: id }).await?;
     println!("deleted code host {id} and its access token");
     Ok(())
 }

@@ -20,6 +20,7 @@ pub async fn add_computer(
 ) -> Result<AddedComputer, CommandError> {
     let computers = Arc::clone(&state.computers);
     state
+        .core
         .checks
         .unless_quit(async move { computers.add(&input).await })
         .await?

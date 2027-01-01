@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { SettingsPage } from "./SettingsPage";
 import { directionsIntro } from "./settingsState";
+import { answering, asked } from "./testCore";
 
 const harbor: Project = {
   id: "p1",
@@ -38,12 +39,14 @@ const view: SettingsView = {
   notifyCards: true,
   stayAwake: true,
   notificationProblem: null,
+  letComputersIn: false,
   insideWsl: false,
 };
 
 interface Args {
-  input: { directionId?: string; projectId: string | null; text: string };
   directionId?: string;
+  projectId: string | null;
+  text: string;
 }
 
 let kept: Direction[];
@@ -55,11 +58,11 @@ function direction(id: string, projectId: string | null, text: string): Directio
   return { id, projectId, text, createdAtMs: 1, updatedAtMs: 1 };
 }
 
-async function backend(command: string, args?: Args) {
+async function backend(command: string, input?: Args) {
   if (command === "settings") {
     return view;
   }
-  if (command === "check_agents") {
+  if (command === "checkAgents") {
     return [];
   }
   if (command === "directions") {
@@ -69,18 +72,18 @@ async function backend(command: string, args?: Args) {
     throw { message: refusal };
   }
   switch (command) {
-    case "add_direction":
-      kept = [...kept, direction("d9", args?.input.projectId ?? null, args?.input.text ?? "")];
+    case "addDirection":
+      kept = [...kept, direction("d9", input?.projectId ?? null, input?.text ?? "")];
       return kept;
-    case "update_direction":
+    case "updateDirection":
       kept = kept.map((item) =>
-        item.id === args?.input.directionId
-          ? { ...item, projectId: args.input.projectId, text: args.input.text }
+        item.id === input?.directionId
+          ? { ...item, projectId: input.projectId, text: input.text }
           : item,
       );
       return kept;
-    case "delete_direction":
-      kept = kept.filter((item) => item.id !== args?.directionId);
+    case "deleteDirection":
+      kept = kept.filter((item) => item.id !== input?.directionId);
       return kept;
     default:
       throw new Error(`unexpected command ${command}`);
@@ -122,7 +125,7 @@ beforeEach(async () => {
   kept = [direction("d1", null, "write the tests first"), direction("d2", "p1", "never use tabs")];
   refusal = null;
   invokeMock.mockReset();
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockReset();
   listenMock.mockResolvedValue(() => {});
   container = document.createElement("div");
@@ -151,9 +154,7 @@ describe("directions in settings", () => {
     await fill("New direction text", "small commits");
     await fill("New direction scope", "p1");
     await click("Add");
-    expect(invokeMock).toHaveBeenLastCalledWith("add_direction", {
-      input: { projectId: "p1", text: "small commits" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("addDirection", { projectId: "p1", text: "small commits" }));
     expect(rows()).toContainEqual(["small commits", "harbor"]);
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");
   });
@@ -163,9 +164,7 @@ describe("directions in settings", () => {
     await fill("Edit direction text", "use spaces");
     await fill("Edit direction scope", "");
     await click("Save");
-    expect(invokeMock).toHaveBeenLastCalledWith("update_direction", {
-      input: { directionId: "d2", projectId: null, text: "use spaces" },
-    });
+    expect(invokeMock).toHaveBeenLastCalledWith(...asked("updateDirection", { directionId: "d2", projectId: null, text: "use spaces" }));
     expect(rows()).toContainEqual(["use spaces", "All projects"]);
   });
 

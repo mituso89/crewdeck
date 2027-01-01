@@ -45,7 +45,7 @@ crewdeck-cli service-key delete <KEY_ID>
 
 To change a value, delete the key and add it again under the same name.
 The assistant and crewmates are not allowed to use these commands.
-While the desktop app is open on the same data folder, use Settings instead.
+They also work with the open desktop app while `Let my other computers in` is on; while it is off, use Settings there instead.
 [The CLI reference](cli.md#service-key) has the exact output.
 
 ## Rules for a key

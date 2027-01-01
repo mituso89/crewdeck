@@ -23,6 +23,8 @@ import type {
   DroppedFiles,
   FileDrag,
   Conversation,
+  CoreAnswer,
+  CoreCommand,
   CreateSchedule,
   Direction,
   Hook,
@@ -96,6 +98,23 @@ function invoke<T>(command: string, args?: InvokeArgs): Promise<T> {
   });
 }
 
+type Answers = { [A in CoreAnswer as A["kind"]]: A["value"] };
+
+function isAnswer<K extends keyof Answers>(
+  answer: CoreAnswer,
+  kind: K,
+): answer is CoreAnswer & { kind: K; value: Answers[K] } {
+  return answer.kind === kind;
+}
+
+async function ask<K extends keyof Answers>(kind: K, command: CoreCommand): Promise<Answers[K]> {
+  const answer = await invoke<CoreAnswer>("request", { command });
+  if (!isAnswer(answer, kind)) {
+    throw new Error(`crewdeck answered ${command.kind} with ${answer.kind} instead of ${kind}.`);
+  }
+  return answer.value;
+}
+
 export function startup(): Promise<StartupView> {
   return invoke<StartupView>("startup");
 }
@@ -105,27 +124,27 @@ export function retryStartup(): Promise<StartupView> {
 }
 
 export function snapshot(): Promise<Snapshot> {
-  return invoke<Snapshot>("snapshot");
+  return ask("snapshot", { kind: "snapshot" });
 }
 
 export function firstStart(): Promise<boolean> {
-  return invoke<boolean>("first_start");
+  return ask("firstStart", { kind: "firstStart" });
 }
 
 export function conversation(): Promise<Conversation> {
-  return invoke<Conversation>("conversation");
+  return ask("conversation", { kind: "conversation" });
 }
 
 export function submitText(input: SubmitText): Promise<InboxMessage> {
-  return invoke<InboxMessage>("submit_text", { input });
+  return ask("message", { kind: "submitText", input });
 }
 
 export function attachmentContent(attachmentId: string): Promise<AttachmentContent> {
-  return invoke<AttachmentContent>("attachment_content", { attachmentId });
+  return ask("attachmentContent", { kind: "attachmentContent", input: { attachmentId } });
 }
 
 export function pictureSupport(projectId: string): Promise<PictureSupport> {
-  return invoke<PictureSupport>("picture_support", { projectId });
+  return ask("pictureSupport", { kind: "pictureSupport", input: { projectId } });
 }
 
 export function clipboardPicture(): Promise<ClipboardPicture> {
@@ -141,143 +160,143 @@ export function onFileDrag(handler: (drag: FileDrag) => void): Promise<() => voi
 }
 
 export function answerCard(input: AnswerCard): Promise<Card> {
-  return invoke<Card>("answer_card", { input });
+  return ask("card", { kind: "answerCard", input });
 }
 
 export function allowAndRemember(input: AllowAndRemember): Promise<Card> {
-  return invoke<Card>("allow_and_remember", { input });
+  return ask("card", { kind: "allowAndRemember", input });
 }
 
 export function rememberCommand(input: ProjectCommand): Promise<SettingsView> {
-  return invoke<SettingsView>("remember_command", { input });
+  return ask("settings", { kind: "rememberCommand", input });
 }
 
 export function forgetCommand(input: ProjectCommand): Promise<SettingsView> {
-  return invoke<SettingsView>("forget_command", { input });
+  return ask("settings", { kind: "forgetCommand", input });
 }
 
 export function addProjectCheck(input: AddProjectCheck): Promise<SettingsView> {
-  return invoke<SettingsView>("add_project_check", { input });
+  return ask("settings", { kind: "addProjectCheck", input });
 }
 
 export function setCheckMinutes(input: SetCheckMinutes): Promise<SettingsView> {
-  return invoke<SettingsView>("set_check_minutes", { input });
+  return ask("settings", { kind: "setCheckMinutes", input });
 }
 
 export function setSecondTarget(input: SecondTarget): Promise<SettingsView> {
-  return invoke<SettingsView>("set_second_target", { input });
+  return ask("settings", { kind: "setSecondTarget", input });
 }
 
 export function removeSecondTarget(projectId: string): Promise<SettingsView> {
-  return invoke<SettingsView>("remove_second_target", { projectId });
+  return ask("settings", { kind: "removeSecondTarget", input: { projectId } });
 }
 
 export function deleteProjectCheck(checkId: string): Promise<SettingsView> {
-  return invoke<SettingsView>("delete_project_check", { checkId });
+  return ask("settings", { kind: "deleteProjectCheck", input: { checkId } });
 }
 
 export function cleanCheckFolder(projectId: string): Promise<boolean> {
-  return invoke<boolean>("clean_check_folder", { projectId });
+  return ask("checkFolderRemoved", { kind: "cleanCheckFolder", input: { projectId } });
 }
 
 export function mergeReview(cardId: string): Promise<MergeReview | null> {
-  return invoke<MergeReview | null>("merge_review", { cardId });
+  return ask("mergeReview", { kind: "mergeReview", input: { cardId } });
 }
 
 export function mergeFiles(cardId: string): Promise<MergeFiles | null> {
-  return invoke<MergeFiles | null>("merge_files", { cardId });
+  return ask("mergeFiles", { kind: "mergeFiles", input: { cardId } });
 }
 
 export function mergeFileDiff(cardId: string, index: number): Promise<MergeFileDiff> {
-  return invoke<MergeFileDiff>("merge_file_diff", { input: { cardId, index } });
+  return ask("mergeFileDiff", { kind: "mergeFileDiff", input: { cardId, index } });
 }
 
 export function taskRecord(taskId: string): Promise<TaskRecord> {
-  return invoke<TaskRecord>("task_record", { taskId });
+  return ask("taskRecord", { kind: "taskRecord", input: { taskId } });
 }
 
 export function startTaskAgain(taskId: string): Promise<TaskStartedAgain> {
-  return invoke<TaskStartedAgain>("start_task_again", { taskId });
+  return ask("taskStarted", { kind: "startTaskAgain", input: { taskId } });
 }
 
 export function movePreview(taskId: string): Promise<MoveView> {
-  return invoke<MoveView>("move_preview", { taskId });
+  return ask("moveView", { kind: "movePreview", input: { taskId } });
 }
 
 export function moveTask(input: MoveTask): Promise<MoveResult> {
-  return invoke<MoveResult>("move_task", { input });
+  return ask("moveResult", { kind: "moveTask", input });
 }
 
 export function movedTasks(): Promise<MovedTasks> {
-  return invoke<MovedTasks>("moved_tasks");
+  return ask("movedTasks", { kind: "movedTasks" });
 }
 
 export function openMovedTask(input: OpenMovedTask): Promise<TaskStartedAgain> {
-  return invoke<TaskStartedAgain>("open_moved_task", { input });
+  return ask("taskStarted", { kind: "openMovedTask", input });
 }
 
 export function steerTask(input: SteerTask): Promise<InboxMessage> {
-  return invoke<InboxMessage>("steer_task", { input });
+  return ask("message", { kind: "steerTask", input });
 }
 
 export function schedules(): Promise<Schedule[]> {
-  return invoke<Schedule[]>("schedules");
+  return ask("schedules", { kind: "schedules" });
 }
 
 export function createSchedule(input: CreateSchedule): Promise<Schedule> {
-  return invoke<Schedule>("create_schedule", { input });
+  return ask("schedule", { kind: "createSchedule", input });
 }
 
 export function setSchedulePaused(input: SetSchedulePaused): Promise<Schedule> {
-  return invoke<Schedule>("set_schedule_paused", { input });
+  return ask("schedule", { kind: "setSchedulePaused", input });
 }
 
-export function deleteSchedule(scheduleId: string): Promise<void> {
-  return invoke<void>("delete_schedule", { scheduleId });
+export async function deleteSchedule(scheduleId: string): Promise<void> {
+  await ask("schedules", { kind: "deleteSchedule", input: { scheduleId } });
 }
 
 export function directions(): Promise<Direction[]> {
-  return invoke<Direction[]>("directions");
+  return ask("directions", { kind: "directions" });
 }
 
 export function addDirection(input: AddDirection): Promise<Direction[]> {
-  return invoke<Direction[]>("add_direction", { input });
+  return ask("directions", { kind: "addDirection", input });
 }
 
 export function updateDirection(input: UpdateDirection): Promise<Direction[]> {
-  return invoke<Direction[]>("update_direction", { input });
+  return ask("directions", { kind: "updateDirection", input });
 }
 
 export function deleteDirection(directionId: string): Promise<Direction[]> {
-  return invoke<Direction[]>("delete_direction", { directionId });
+  return ask("directions", { kind: "deleteDirection", input: { directionId } });
 }
 
 export function codeHosts(): Promise<CodeHostView[]> {
-  return invoke<CodeHostView[]>("code_hosts");
+  return ask("codeHosts", { kind: "codeHosts" });
 }
 
 export function saveCodeHost(input: SaveCodeHost): Promise<CodeHostView[]> {
-  return invoke<CodeHostView[]>("save_code_host", { input });
+  return ask("codeHosts", { kind: "saveCodeHost", input });
 }
 
 export function removeCodeHost(codeHostId: string): Promise<CodeHostView[]> {
-  return invoke<CodeHostView[]>("remove_code_host", { codeHostId });
+  return ask("codeHosts", { kind: "removeCodeHost", input: { codeHostId } });
 }
 
 export function hooks(): Promise<Hook[]> {
-  return invoke<Hook[]>("hooks");
+  return ask("hooks", { kind: "hooks" });
 }
 
 export function addHook(input: AddHook): Promise<AddedHook> {
-  return invoke<AddedHook>("add_hook", { input });
+  return ask("addedHook", { kind: "addHook", input });
 }
 
 export function setHookEnabled(input: SetHookEnabled): Promise<Hook[]> {
-  return invoke<Hook[]>("set_hook_enabled", { input });
+  return ask("hooks", { kind: "setHookEnabled", input });
 }
 
 export function deleteHook(hookId: string): Promise<Hook[]> {
-  return invoke<Hook[]>("delete_hook", { hookId });
+  return ask("hooks", { kind: "deleteHook", input: { hookId } });
 }
 
 export function computers(): Promise<ComputerView[]> {
@@ -305,35 +324,39 @@ export function onComputersChanged(handler: () => void): Promise<() => void> {
 }
 
 export function serviceKeys(): Promise<ServiceKey[]> {
-  return invoke<ServiceKey[]>("service_keys");
+  return ask("serviceKeys", { kind: "serviceKeys" });
 }
 
 export function addServiceKey(input: AddServiceKey): Promise<ServiceKey[]> {
-  return invoke<ServiceKey[]>("add_service_key", { input });
+  return ask("serviceKeys", { kind: "addServiceKey", input });
 }
 
 export function replaceServiceKey(input: ReplaceServiceKey): Promise<ServiceKey[]> {
-  return invoke<ServiceKey[]>("replace_service_key", { input });
+  return ask("serviceKeys", { kind: "replaceServiceKey", input });
 }
 
 export function deleteServiceKey(serviceKeyId: string): Promise<ServiceKey[]> {
-  return invoke<ServiceKey[]>("delete_service_key", { serviceKeyId });
+  return ask("serviceKeys", { kind: "deleteServiceKey", input: { serviceKeyId } });
+}
+
+export function checkNotifications(): Promise<void> {
+  return invoke<void>("check_notifications");
 }
 
 export function settings(): Promise<SettingsView> {
-  return invoke<SettingsView>("settings");
+  return ask("settings", { kind: "settings" });
 }
 
 export function setAssistantAgent(input: SetAssistantAgent): Promise<SettingsView> {
-  return invoke<SettingsView>("set_assistant_agent", { input });
+  return ask("settings", { kind: "setAssistantAgent", input });
 }
 
 export function setReviewerAgent(input: SetReviewerAgent): Promise<SettingsView> {
-  return invoke<SettingsView>("set_reviewer_agent", { input });
+  return ask("settings", { kind: "setReviewerAgent", input });
 }
 
 export function setAppSwitch(input: SetAppSwitch): Promise<SettingsView> {
-  return invoke<SettingsView>("set_app_switch", { input });
+  return ask("settings", { kind: "setAppSwitch", input });
 }
 
 export function keyboard(): Promise<KeyboardView> {
@@ -353,59 +376,59 @@ export function markKeyShown(command: string): Promise<KeyboardView> {
 }
 
 export function removeAnthropicKey(): Promise<SettingsView> {
-  return invoke<SettingsView>("remove_anthropic_key");
+  return ask("settings", { kind: "removeAnthropicKey" });
 }
 
 export function addProject(input: AddProject): Promise<SettingsView> {
-  return invoke<SettingsView>("add_project", { input });
+  return ask("settings", { kind: "addProject", input });
 }
 
 export function removeProject(input: RemoveProject): Promise<SettingsView> {
-  return invoke<SettingsView>("remove_project", { input });
+  return ask("settings", { kind: "removeProject", input });
 }
 
 export function setProjectAgent(input: SetProjectAgent): Promise<SettingsView> {
-  return invoke<SettingsView>("set_project_agent", { input });
+  return ask("settings", { kind: "setProjectAgent", input });
 }
 
 export function setProjectCare(input: SetProjectCare): Promise<SettingsView> {
-  return invoke<SettingsView>("set_project_care", { input });
+  return ask("settings", { kind: "setProjectCare", input });
 }
 
 export function setProjectBuilderModel(input: SetProjectBuilderModel): Promise<SettingsView> {
-  return invoke<SettingsView>("set_project_builder_model", { input });
+  return ask("settings", { kind: "setProjectBuilderModel", input });
 }
 
 export function setProjectReviewerModel(input: SetProjectReviewerModel): Promise<SettingsView> {
-  return invoke<SettingsView>("set_project_reviewer_model", { input });
+  return ask("settings", { kind: "setProjectReviewerModel", input });
 }
 
 export function setProjectWorkerLocation(input: SetWorkerLocation): Promise<SettingsView> {
-  return invoke<SettingsView>("set_project_worker_location", { input });
+  return ask("settings", { kind: "setProjectWorkerLocation", input });
 }
 
 export function setProjectFinishMode(input: SetFinishMode): Promise<SettingsView> {
-  return invoke<SettingsView>("set_project_finish_mode", { input });
+  return ask("settings", { kind: "setProjectFinishMode", input });
 }
 
 export function setShareCards(input: SetShareCards): Promise<SettingsView> {
-  return invoke<SettingsView>("set_share_cards", { input });
+  return ask("settings", { kind: "setShareCards", input });
 }
 
 export function cardSharing(cardId: string): Promise<CardSharing> {
-  return invoke<CardSharing>("card_sharing", { cardId });
+  return ask("cardSharing", { kind: "cardSharing", input: { cardId } });
 }
 
 export function creatingLink(): Promise<string | null> {
-  return invoke<string | null>("creating_link");
+  return ask("creatingLink", { kind: "creatingLink" });
 }
 
 export function shareCard(input: ShareCard): Promise<SharedCard> {
-  return invoke<SharedCard>("share_card", { input });
+  return ask("sharedCard", { kind: "shareCard", input });
 }
 
 export function removeCardLink(cardId: string): Promise<SettingsView> {
-  return invoke<SettingsView>("remove_card_link", { cardId });
+  return ask("settings", { kind: "removeCardLink", input: { cardId } });
 }
 
 export function chooseProjectFolder(): Promise<string | null> {
@@ -413,11 +436,11 @@ export function chooseProjectFolder(): Promise<string | null> {
 }
 
 export function checkAgents(): Promise<AgentStatusView[]> {
-  return invoke<AgentStatusView[]>("check_agents");
+  return ask("agentStatuses", { kind: "checkAgents" });
 }
 
 export function checkAgent(agent: AgentKind): Promise<AgentStatusView> {
-  return invoke<AgentStatusView>("check_agent", { agent });
+  return ask("agentStatus", { kind: "checkAgent", input: { agent } });
 }
 
 export function updateView(): Promise<UpdateView> {
