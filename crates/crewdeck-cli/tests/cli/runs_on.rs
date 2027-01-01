@@ -5,10 +5,11 @@ use crewdeck_core::{
     AgentProfiles, AllComputers, Core, CoreParts, Host, KEYS_IN_MEMORY_NOTICE, MemorySecretStore,
 };
 use crewdeck_types::{
-    AddDirection, AddProjectCheck, AddProjectOn, AddServiceKey, AnswerCard, CardId, ChangeComputer,
-    ChangedComputer, ComputerId, CoreAnswer, CoreCommand, FinishMode, MessageSent, MessageTo,
-    NewAttachment, NotificationProblem, Project, ProjectCommand, ProjectId, ProjectSource,
-    SecretText, SetFinishMode, SubmitText, WaitingMessage,
+    AddDirection, AddHook, AddProjectCheck, AddProjectOn, AddServiceKey, AnswerCard, CardId,
+    ChangeComputer, ChangedComputer, ComputerId, CoreAnswer, CoreCommand, CreateSchedule,
+    FinishMode, HookEvent, HookKind, MessageSent, MessageTo, NewAttachment, NotificationProblem,
+    Project, ProjectCommand, ProjectId, ProjectSource, ScheduleRule, SecretText, SetFinishMode,
+    SubmitText, WaitingMessage,
 };
 
 use super::*;
@@ -498,6 +499,7 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
         reader.leaving_project(project_id)
     };
     let kept = left().unwrap().copy;
+    assert!(!reason.contains("hooks"), "{reason}");
     assert_eq!(kept.checks[0].command, "cargo clippy");
     assert_eq!(
         kept.remembered_commands,
@@ -505,6 +507,43 @@ async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
     );
 
     let changed = while_it_clones(&all, &side, clone_into("second"), async {
+        for change in [
+            CoreCommand::AddHook(AddHook {
+                name: "Team chat".to_owned(),
+                project_id: Some(project_id),
+                kind: HookKind::Webhook,
+                events: vec![HookEvent::TaskFinished],
+                address: Some(SecretText::new("https://hooks.invalid/secret".to_owned())),
+                command: None,
+            }),
+            CoreCommand::CreateSchedule(CreateSchedule {
+                project_id,
+                name: "Morning".to_owned(),
+                text: "Look at the open issues".to_owned(),
+                rule: ScheduleRule::parse("weekdays", "09:00", "UTC").unwrap(),
+            }),
+        ] {
+            all.core.answer(change).await.unwrap();
+        }
+    })
+    .await;
+    let ChangedComputer::OnBoth { reason, .. } = changed else {
+        panic!("{changed:?}");
+    };
+    assert!(
+        reason.contains("hooks and schedules were added or removed"),
+        "{reason}"
+    );
+    let Ok(CoreAnswer::Hooks(hooks)) = all.core.answer(CoreCommand::Hooks).await else {
+        panic!("no hooks");
+    };
+    assert_eq!(hooks[0].name, "Team chat");
+    let Ok(CoreAnswer::Schedules(schedules)) = all.core.answer(CoreCommand::Schedules).await else {
+        panic!("no schedules");
+    };
+    assert_eq!(schedules[0].name, "Morning");
+
+    let changed = while_it_clones(&all, &side, clone_into("third"), async {
         for change in [CoreCommand::ForgetCommand, CoreCommand::RememberCommand] {
             let change = change(remembered("cargo build"));
             all.core.answer(change).await.unwrap();

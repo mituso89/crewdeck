@@ -186,7 +186,7 @@ impl AllComputers {
             copy: Some(leaving.copy.clone()),
         };
         let project = self.place(to, place).await?;
-        if let Some(reason) = self.why_it_stays(from, project_id, leaving.copy).await {
+        if let Some(reason) = self.why_it_stays(from, project_id, leaving).await {
             return Ok(ChangedComputer::OnBoth { project, reason });
         }
         let remove = CoreCommand::RemoveProject(RemoveProject { project_id });
@@ -217,7 +217,7 @@ impl AllComputers {
         &self,
         from: Option<ComputerId>,
         project_id: ProjectId,
-        sent: ProjectCopy,
+        first: LeavingProject,
     ) -> Option<String> {
         let not_checked = |what: &str, error: &CommandError| {
             format!(
@@ -225,14 +225,29 @@ impl AllComputers {
                 error.message
             )
         };
-        let settings = match self.leaving(from, project_id).await {
-            Ok(leaving) => changed_since(sent, leaving.copy).map(|parts| {
-                format!(
-                    "Its {parts} changed there in the meantime, and the new copy does not have these changes. Make them on the new computer too."
-                )
-            }),
-            Err(error) => Some(not_checked("its settings changed there in the meantime", &error)),
-        };
+        let mut reasons = Vec::new();
+        match self.leaving(from, project_id).await {
+            Ok(now) => {
+                let left_behind = in_words(changed_left_behind(&first, &now));
+                let copied = in_words(changed_copy(first.copy, now.copy));
+                reasons.extend(copied.map(|parts| {
+                    format!(
+                        "Its {parts} changed there in the meantime, and the new copy does not have these changes. Make them on the new computer too."
+                    )
+                }));
+                reasons.extend(left_behind.map(|parts| {
+                    format!(
+                        "Its {parts} were added or removed there in the meantime. They do not go along; make them again on the new computer."
+                    )
+                }));
+            }
+            Err(error) => {
+                reasons.push(not_checked(
+                    "its settings changed there in the meantime",
+                    &error,
+                ));
+            }
+        }
         let messages = match from {
             None => None,
             Some(from) => match self.computers.messages_for(from, project_id).await {
@@ -244,7 +259,7 @@ impl AllComputers {
                 Err(error) => Some(not_checked("messages wait for it there", &error)),
             },
         };
-        let reasons = settings.into_iter().chain(messages).collect::<Vec<_>>();
+        reasons.extend(messages);
         (!reasons.is_empty()).then(|| reasons.join(" "))
     }
 
@@ -257,7 +272,18 @@ impl AllComputers {
     }
 }
 
-fn changed_since(mut sent: ProjectCopy, mut now: ProjectCopy) -> Option<String> {
+fn changed_left_behind(first: &LeavingProject, now: &LeavingProject) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    if first.hooks != now.hooks {
+        changed.push("hooks");
+    }
+    if first.schedules != now.schedules {
+        changed.push("schedules");
+    }
+    changed
+}
+
+fn changed_copy(mut sent: ProjectCopy, mut now: ProjectCopy) -> Vec<&'static str> {
     for copy in [&mut sent, &mut now] {
         copy.remembered_commands.sort();
         copy.directions.sort();
@@ -285,11 +311,15 @@ fn changed_since(mut sent: ProjectCopy, mut now: ProjectCopy) -> Option<String> 
     if sent != others {
         changed.insert(0, "settings");
     }
-    let last = changed.pop()?;
-    Some(if changed.is_empty() {
+    changed
+}
+
+fn in_words(mut parts: Vec<&str>) -> Option<String> {
+    let last = parts.pop()?;
+    Some(if parts.is_empty() {
         last.to_owned()
     } else {
-        format!("{} and {last}", changed.join(", "))
+        format!("{} and {last}", parts.join(", "))
     })
 }
 
