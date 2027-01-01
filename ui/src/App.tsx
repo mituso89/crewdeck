@@ -765,10 +765,13 @@ export function App() {
   const takePlaced = useEffectEvent(({ project, notice, movedId }: PlacedProject) => {
     const isWriting = input.length > 0 || attached.length > 0;
     const goesAlong = isWriting && messageProject.wasFor(movedId);
+    const whyMoved = isWriting ? messageProject.whyMoved() : null;
     if (!isWriting || goesAlong) {
       chooseProject(project.id);
     }
-    const text = goesAlong ? `${notice} The message you are writing goes there too.` : notice;
+    const text = goesAlong
+      ? `${notice} The message you are writing goes there too.`
+      : [whyMoved, notice].filter((part) => part !== null).join(" ");
     announce(text);
     setReceipt({ text, error: false, atMs: Date.now() });
   });

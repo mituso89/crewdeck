@@ -380,6 +380,27 @@ describe("a project that moved to another computer", () => {
     expect(receipt()).toBe("harbor was removed. Messages now go to alpha.");
   });
 
+  it.each(["with the answer", "before the answer"])("says both when a draft of a removed project goes to one that is added on another computer and appears %s", async (order) => {
+    await showHere({ ...empty, projects: [project("here", "harbor")] });
+    await type(field(), "For harbor");
+    await showHere(empty);
+    const adding = late();
+    placing = adding.answer;
+    await click("Add a project to start");
+    await select("Runs on", "mini-id");
+    await type(container.querySelector<HTMLInputElement>('input[aria-label="Project path"]')!, "/srv/alpha");
+    await click("Add");
+    const alpha = project("far-alpha", "alpha");
+    if (order === "before the answer") {
+      await show([mini({ snapshot: { ...empty, projects: [alpha] } })]);
+    }
+    await adding.resolve(alpha);
+    const both = "harbor was removed. Messages now go to alpha (mac-mini). alpha was added. It runs on mac-mini.";
+    expect([receipt(), spoken()]).toEqual([both, both]);
+    expect(goesTo()).toContain("Goes to project alpha (mac-mini)");
+    expect(field().value).toBe("For harbor");
+  });
+
   it("says that the shown project was removed when the new one is on a computer that is gone", async () => {
     const change = late();
     placing = change.answer;

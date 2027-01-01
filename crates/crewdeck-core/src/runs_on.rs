@@ -8,7 +8,8 @@ use crewdeck_process::group_output;
 use crewdeck_types::{
     AddProjectOn, AgentKind, AgentStatus, AgentStatusView, ChangeComputer, ChangedComputer,
     CommandError, ComputerId, ComputerSignIns, ComputerSystem, CoreAnswer, CoreCommand,
-    PlaceProject, Project, ProjectSource, RemoveProject, SignInThere, SignIns,
+    LeavingProject, PlaceProject, Project, ProjectCopy, ProjectId, ProjectSource, RemoveProject,
+    SignInThere, SignIns,
 };
 
 use crate::agent_checks::check_agents;
@@ -173,13 +174,7 @@ impl AllComputers {
                 )));
             }
         }
-        let leaving = match self
-            .ask(from, CoreCommand::LeavingProject { project_id })
-            .await?
-        {
-            CoreAnswer::LeavingProject(leaving) => leaving,
-            _ => return Err(refused(OTHER_ANSWER)),
-        };
+        let leaving = self.leaving(from, project_id).await?;
         if leaving.open_tasks > 0 {
             return Err(refused(format!(
                 "this project still has {}; finish, cancel or move them first",
@@ -188,9 +183,12 @@ impl AllComputers {
         }
         let place = PlaceProject {
             source,
-            copy: Some(leaving.copy),
+            copy: Some(leaving.copy.clone()),
         };
         let project = self.place(to, place).await?;
+        if let Some(reason) = self.why_it_stays(from, project_id, leaving.copy).await {
+            return Ok(ChangedComputer::OnBoth { project, reason });
+        }
         let remove = CoreCommand::RemoveProject(RemoveProject { project_id });
         Ok(match self.ask(from, remove).await {
             Ok(_) => ChangedComputer::Changed { project },
@@ -201,6 +199,55 @@ impl AllComputers {
         })
     }
 
+    async fn leaving(
+        &self,
+        from: Option<ComputerId>,
+        project_id: ProjectId,
+    ) -> Result<LeavingProject, CommandError> {
+        match self
+            .ask(from, CoreCommand::LeavingProject { project_id })
+            .await?
+        {
+            CoreAnswer::LeavingProject(leaving) => Ok(leaving),
+            _ => Err(refused(OTHER_ANSWER)),
+        }
+    }
+
+    async fn why_it_stays(
+        &self,
+        from: Option<ComputerId>,
+        project_id: ProjectId,
+        sent: ProjectCopy,
+    ) -> Option<String> {
+        let not_checked = |what: &str, error: &CommandError| {
+            format!(
+                "crewdeck could not check whether {what}. Look there first. {}",
+                error.message
+            )
+        };
+        let settings = match self.leaving(from, project_id).await {
+            Ok(leaving) => changed_since(sent, leaving.copy).map(|parts| {
+                format!(
+                    "Its {parts} changed there in the meantime, and the new copy does not have these changes. Make them on the new computer too."
+                )
+            }),
+            Err(error) => Some(not_checked("its settings changed there in the meantime", &error)),
+        };
+        let messages = match from {
+            None => None,
+            Some(from) => match self.computers.messages_for(from, project_id).await {
+                Ok(0) => None,
+                Ok(waiting) => Some(format!(
+                    "{} for it there. Let them arrive, or cancel them and write them again for the new computer.",
+                    counted(waiting, "message still waits", "messages still wait")
+                )),
+                Err(error) => Some(not_checked("messages wait for it there", &error)),
+            },
+        };
+        let reasons = settings.into_iter().chain(messages).collect::<Vec<_>>();
+        (!reasons.is_empty()).then(|| reasons.join(" "))
+    }
+
     pub async fn sign_ins(&self, id: ComputerId) -> Result<ComputerSignIns, CommandError> {
         let address = self.computers.address(id)?;
         match self.ask(Some(id), CoreCommand::SignIns).await? {
@@ -208,6 +255,42 @@ impl AllComputers {
             _ => Err(refused(OTHER_ANSWER)),
         }
     }
+}
+
+fn changed_since(mut sent: ProjectCopy, mut now: ProjectCopy) -> Option<String> {
+    for copy in [&mut sent, &mut now] {
+        copy.remembered_commands.sort();
+        copy.directions.sort();
+    }
+    let mut changed = Vec::new();
+    if sent.second_target != now.second_target {
+        changed.push("second target");
+    }
+    if sent.checks != now.checks {
+        changed.push("required checks");
+    }
+    if sent.remembered_commands != now.remembered_commands {
+        changed.push("remembered commands");
+    }
+    if sent.directions != now.directions {
+        changed.push("directions");
+    }
+    let others = ProjectCopy {
+        second_target: sent.second_target.clone(),
+        checks: sent.checks.clone(),
+        remembered_commands: sent.remembered_commands.clone(),
+        directions: sent.directions.clone(),
+        ..now
+    };
+    if sent != others {
+        changed.insert(0, "settings");
+    }
+    let last = changed.pop()?;
+    Some(if changed.is_empty() {
+        last.to_owned()
+    } else {
+        format!("{} and {last}", changed.join(", "))
+    })
 }
 
 fn counted(count: usize, one: &str, more: &str) -> String {

@@ -5,10 +5,10 @@ use crewdeck_core::{
     AgentProfiles, AllComputers, Core, CoreParts, Host, KEYS_IN_MEMORY_NOTICE, MemorySecretStore,
 };
 use crewdeck_types::{
-    AddDirection, AddProjectOn, AddServiceKey, AnswerCard, CardId, ChangeComputer, ChangedComputer,
-    ComputerId, CoreAnswer, CoreCommand, FinishMode, MessageSent, MessageTo, NewAttachment,
-    NotificationProblem, Project, ProjectCommand, ProjectId, ProjectSource, SecretText,
-    SetFinishMode, SubmitText, WaitingMessage,
+    AddDirection, AddProjectCheck, AddProjectOn, AddServiceKey, AnswerCard, CardId, ChangeComputer,
+    ChangedComputer, ComputerId, CoreAnswer, CoreCommand, FinishMode, MessageSent, MessageTo,
+    NewAttachment, NotificationProblem, Project, ProjectCommand, ProjectId, ProjectSource,
+    SecretText, SetFinishMode, SubmitText, WaitingMessage,
 };
 
 use super::*;
@@ -403,6 +403,197 @@ async fn a_project_changes_its_computer_with_its_settings_and_comes_back() {
     assert_eq!(copy(back.id), before);
     assert!(projects_there(&all.computers, id).await.is_empty());
     all.computers.stop().await;
+}
+
+fn clones_wait(side: &FarSide) {
+    let program = side.path("bin/git-upload-pack");
+    let (started, go) = (side.path("started"), side.path("go"));
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nexec /usr/bin/git-upload-pack \"$@\"\n",
+            started.display(),
+            go.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+async fn while_it_clones(
+    all: &AllComputers,
+    cloning: &FarSide,
+    change: ChangeComputer,
+    meanwhile: impl Future<Output = ()>,
+) -> ChangedComputer {
+    let (started, go) = (cloning.path("started"), cloning.path("go"));
+    for file in [&started, &go] {
+        let _ = fs::remove_file(file);
+    }
+    let meanwhile = async {
+        let deadline = Instant::now() + WAIT;
+        while !started.exists() {
+            assert!(Instant::now() < deadline, "the clone did not start");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        meanwhile.await;
+        fs::write(&go, "").unwrap();
+    };
+    let (changed, ()) = tokio::join!(all.change_computer(change), meanwhile);
+    changed.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_whose_settings_change_during_the_clone_is_not_removed() {
+    let side = FarSide::start();
+    clones_wait(&side);
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let (all, id) = joined(&side).await;
+    let here = side.path("harbor");
+    init_repo(&here);
+    let input = AddProjectOn {
+        computer_id: None,
+        source: folder(&here),
+    };
+    let project_id = all.add_project(input).await.unwrap().id;
+    let remembered = |command: &str| ProjectCommand {
+        project_id,
+        command: command.to_owned(),
+    };
+    for command in ["cargo build", "cargo test"] {
+        let remember = CoreCommand::RememberCommand(remembered(command));
+        all.core.answer(remember).await.unwrap();
+    }
+    let clone_into = |name: &str| ChangeComputer {
+        project_id,
+        from: None,
+        to: Some(id),
+        source: ProjectSource::Clone {
+            address: format!("box:{}", here.display()),
+            folder: Some(side.path(name).display().to_string()),
+        },
+    };
+    let changed = while_it_clones(&all, &side, clone_into("first"), async {
+        for change in [
+            CoreCommand::AddProjectCheck(AddProjectCheck {
+                project_id,
+                command: "cargo clippy".to_owned(),
+                minutes: 5,
+            }),
+            CoreCommand::RememberCommand(remembered("cargo check")),
+        ] {
+            all.core.answer(change).await.unwrap();
+        }
+    })
+    .await;
+    let ChangedComputer::OnBoth { reason, .. } = changed else {
+        panic!("{changed:?}");
+    };
+    assert!(
+        reason.contains("required checks and remembered commands changed"),
+        "{reason}"
+    );
+    let left = || {
+        let reader = all.core.store.reader().unwrap();
+        reader.leaving_project(project_id)
+    };
+    let kept = left().unwrap().copy;
+    assert_eq!(kept.checks[0].command, "cargo clippy");
+    assert_eq!(
+        kept.remembered_commands,
+        ["cargo build", "cargo test", "cargo check"]
+    );
+
+    let changed = while_it_clones(&all, &side, clone_into("second"), async {
+        for change in [CoreCommand::ForgetCommand, CoreCommand::RememberCommand] {
+            let change = change(remembered("cargo build"));
+            all.core.answer(change).await.unwrap();
+        }
+    })
+    .await;
+    assert!(
+        matches!(changed, ChangedComputer::Changed { .. }),
+        "{changed:?}"
+    );
+    assert!(
+        all.core
+            .store
+            .reader()
+            .unwrap()
+            .projects()
+            .unwrap()
+            .is_empty()
+    );
+    all.computers.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_a_message_waits_for_after_the_clone_is_not_removed() {
+    let (old, new) = (FarSide::start(), FarSide::start());
+    clones_wait(&new);
+    let config = old.path("ssh/config");
+    let both = [&old, &new].map(|side| fs::read_to_string(side.path("ssh/config")).unwrap());
+    let [ours, theirs] = both;
+    let theirs = theirs
+        .replace("Host box", "Host newer")
+        .replace("Host far", "Host unused");
+    fs::write(&config, format!("{ours}{theirs}")).unwrap();
+    let core = old.start_crewdeck_that_lets_computers_in();
+    let _newer = new.start_crewdeck_that_lets_computers_in();
+    let (all, from) = joined(&old).await;
+    let computers = &all.computers;
+    add(computers, "newer").await;
+    let to = computers.list()[1].id;
+    let mut views = computers.subscribe_views();
+    let seen = async {
+        while computers.others().len() < 2 {
+            views.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(WAIT, seen).await.unwrap();
+    let project = project_on(&all, from, &old.path("harbor")).await;
+    let remember = CoreCommand::RememberCommand(ProjectCommand {
+        project_id: project.id,
+        command: "cargo build".to_owned(),
+    });
+    computers.request(from, remember).await.unwrap();
+    let source = new.path("source");
+    init_repo(&source);
+
+    let change = ChangeComputer {
+        project_id: project.id,
+        from: Some(from),
+        to: Some(to),
+        source: ProjectSource::Clone {
+            address: format!("box:{}", source.display()),
+            folder: Some(new.path("cloned").display().to_string()),
+        },
+    };
+    let changed = while_it_clones(&all, &new, change, async {
+        drop(core);
+        out_of_reach(computers, from).await;
+        let sent = computers.send_message(message(from, project.id, "late"));
+        assert_eq!(sent.await.unwrap(), MessageSent::Waits);
+    })
+    .await;
+    let ChangedComputer::OnBoth { reason, .. } = changed else {
+        panic!("{changed:?}");
+    };
+    assert!(reason.contains("1 message still waits"), "{reason}");
+    assert!(reason.contains("could not check"), "{reason}");
+
+    let _core = old.start_crewdeck_that_lets_computers_in();
+    computers.check_again(from).unwrap();
+    waiting_until(computers, <[_]>::is_empty).await;
+    assert_eq!(arrived(computers, from).await, [("late".to_owned(), 0)]);
+    match computers.request(from, CoreCommand::Settings).await {
+        Ok(CoreAnswer::Settings(settings)) => {
+            assert_eq!(settings.projects, [project]);
+            assert_eq!(settings.remembered_commands[0].command, "cargo build");
+        }
+        _ => panic!("no settings"),
+    }
+    computers.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

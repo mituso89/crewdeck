@@ -77,6 +77,8 @@ crewdeck adds the project on the new computer with its settings, and then remove
 The old folder and its files stay on disk.
 When the project cannot be removed from the old computer, for example because the connection broke, crewdeck says so.
 The project is then on both computers; remove it on the old one yourself.
+It also stays on both when its settings change, or a message starts to wait for it, while the new computer clones it.
+crewdeck then removes nothing and says what changed, so that nothing is lost.
 
 Work that is not in the repository address yet does not go along with a clone: push it first.
 
