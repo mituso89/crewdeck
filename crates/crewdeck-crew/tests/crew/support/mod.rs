@@ -176,7 +176,7 @@ impl Fixture {
             worktrees_dir,
             state_dir: self.dir.path().join("agent-state"),
             data_dir: self.dir.path().to_path_buf(),
-            taken_over: false,
+            taken_over_in: None,
         }
     }
 
@@ -186,7 +186,7 @@ impl Fixture {
             Arc::clone(&self.mcp),
             self.crew_runtimes(),
             CrewConfig {
-                taken_over: true,
+                taken_over_in: Some(self.dir.path().to_path_buf()),
                 ..self.config(self.dir.path().join("worktrees"))
             },
         )

@@ -596,7 +596,7 @@ where
             worktrees_dir: worktrees_dir(dir),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
-            taken_over: copies::TakenFolder::is_at(dir),
+            taken_over_in: copies::TakenFolder::main_data_dir(dir),
         },
     );
     *running = Some((crew.clone(), Arc::clone(&mcp)));

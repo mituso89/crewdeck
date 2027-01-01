@@ -1235,7 +1235,7 @@ mod tests {
                     worktrees_dir: temp.path().join("worktrees"),
                     state_dir: temp.path().join("state"),
                     data_dir: temp.path().to_path_buf(),
-                    taken_over: false,
+                    taken_over_in: None,
                 },
             );
             let (events, event_rx) = mpsc::unbounded_channel();

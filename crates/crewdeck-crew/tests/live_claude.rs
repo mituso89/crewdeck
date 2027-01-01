@@ -69,7 +69,7 @@ async fn a_live_claude_builder_creates_and_commits_a_file() {
             worktrees_dir: data.join("worktrees"),
             state_dir: data.join("agent-state"),
             data_dir: data.clone(),
-            taken_over: false,
+            taken_over_in: None,
         },
     );
 

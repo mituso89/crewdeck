@@ -884,7 +884,7 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
             worktrees_dir: dir.path().join("worktrees"),
             state_dir: dir.path().join("agent-state"),
             data_dir: dir.path().to_path_buf(),
-            taken_over: false,
+            taken_over_in: None,
         },
     );
     let mut events = supervisor.subscribe();

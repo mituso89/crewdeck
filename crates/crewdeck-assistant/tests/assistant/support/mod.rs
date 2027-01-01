@@ -156,7 +156,7 @@ impl Fixture {
                 worktrees_dir: self.dir.path().join("worktrees"),
                 state_dir,
                 data_dir: self.dir.path().to_path_buf(),
-                taken_over: false,
+                taken_over_in: None,
             },
         )
     }

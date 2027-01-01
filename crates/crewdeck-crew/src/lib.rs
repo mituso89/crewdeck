@@ -114,7 +114,7 @@ pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
     pub data_dir: PathBuf,
-    pub taken_over: bool,
+    pub taken_over_in: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -983,7 +983,7 @@ where
     }
 
     async fn no_worktree(&self, git: &Git, task_id: TaskId, source: crewdeck_git::Error) -> Error {
-        let commits_not_here = self.inner.config.taken_over
+        let commits_not_here = self.inner.config.taken_over_in.is_some()
             && match &source {
                 crewdeck_git::Error::NotFound(_) => {
                     matches!(git.has_recorded_base(task_id).await, Ok(false))
@@ -2023,7 +2023,11 @@ where
             github_tokens,
         } = builder;
         let BuilderCheckout { repo, cwd, branch } = checkout;
-        let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
+        let read_scope = ReadScope::for_builder(
+            &cwd,
+            &self.inner.config.data_dir,
+            self.inner.config.taken_over_in.as_deref(),
+        );
         let sandbox = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
             let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
             sandbox.read.extend(

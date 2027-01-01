@@ -149,9 +149,7 @@ impl ReadScope {
             worktree,
             home,
             user,
-            data_dir: vec![
-                canonicalize_lenient(data_dir).unwrap_or_else(|| data_dir.to_path_buf()),
-            ],
+            data_dir: vec![canonical_or_given(data_dir)],
             secrets,
             credential_files,
         }
@@ -220,10 +218,16 @@ impl ReadScope {
                 .is_ok_and(|resolved| resolved.starts_with(&self.worktree))
     }
 
-    pub(crate) fn for_builder(worktree: &Path, data_dir: &Path) -> Self {
-        Self::new(worktree, data_dir, dirs::home_dir(), |key| {
+    pub(crate) fn for_builder(
+        worktree: &Path,
+        data_dir: &Path,
+        taken_over_in: Option<&Path>,
+    ) -> Self {
+        let mut scope = Self::new(worktree, data_dir, dirs::home_dir(), |key| {
             std::env::var_os(key)
-        })
+        });
+        scope.data_dir.extend(taken_over_in.map(canonical_or_given));
+        scope
     }
 
     pub(crate) fn classify(&self, raw: &Path) -> (Access, PathBuf) {
@@ -937,13 +941,17 @@ fn is_automount_path(path: &str) -> bool {
 }
 
 fn deny_target(path: &Path) -> PathBuf {
-    let mut target = canonicalize_lenient(path).unwrap_or_else(|| path.to_path_buf());
+    let mut target = canonical_or_given(path);
     if cfg!(target_os = "linux") {
         while target.parent().is_some_and(|parent| !parent.exists()) {
             target.pop();
         }
     }
     target
+}
+
+fn canonical_or_given(path: &Path) -> PathBuf {
+    canonicalize_lenient(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
@@ -1407,6 +1415,40 @@ mod tests {
             scope.classify(&database),
             (Access::Secret, canonical(&database))
         );
+    }
+
+    #[test]
+    fn a_builder_on_taken_over_work_is_kept_out_of_both_data_folders() {
+        let fixture = Fixture::new();
+        let taken = fixture.data.join("taken-over/computer");
+        let worktree = taken.join("worktrees/task");
+        let own = worktree.join("hello.txt");
+        write(&own, "hello\n");
+        let scope = ReadScope::for_builder(&worktree, &taken, Some(&fixture.data));
+
+        for secret in [
+            fixture.data.join("cli-control.json"),
+            fixture.data.join("taken-over/other/copy.db"),
+            taken.join("copy.db"),
+        ] {
+            write(&secret, "secret\n");
+            assert_eq!(
+                scope.classify(&secret),
+                (Access::Secret, canonical(&secret))
+            );
+        }
+        assert_eq!(
+            scope.secret_path_in_command("cat ../../../../cli-control.json", None),
+            Some(canonical(&fixture.data.join("cli-control.json")))
+        );
+        assert_eq!(scope.classify(&own), (Access::Inside, canonical(&own)));
+        assert_eq!(scope.secret_path_in_command("cat hello.txt", None), None);
+        assert_eq!(scope.secret_store_within(&worktree), None);
+
+        let denied = scope.denied_paths();
+        for folder in [&fixture.data, &taken] {
+            assert!(denied.contains(&canonical(folder)), "{denied:?}");
+        }
     }
 
     #[cfg(unix)]

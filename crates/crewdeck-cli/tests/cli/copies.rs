@@ -98,6 +98,23 @@ fn commit_more() -> Value {
     })
 }
 
+fn ask_for(kind: &str, input: &Value, rule: &str) -> Value {
+    json!({
+        "type":"permission",
+        "toolCall":{
+            "toolCallId":input.to_string(),
+            "title":input.to_string(),
+            "kind":kind,
+            "rawInput":input,
+            "_meta":{"cognition.ai/permissionRule":rule}
+        },
+        "options":[
+            {"optionId":"allow_once","name":"allow_once","kind":"allow_once"},
+            {"optionId":"reject_once","name":"reject_once","kind":"reject_once"}
+        ]
+    })
+}
+
 struct TwoComputers {
     side: FarSide,
     core: Option<CoreRun>,
@@ -855,6 +872,40 @@ async fn a_task_with_edits_starts_again_in_the_folder_it_was_moved_from() {
     for commit in &commits {
         run_git(&folder, &["merge-base", "--is-ancestor", commit, &kept]);
     }
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crewmate_on_taken_over_work_cannot_read_the_control_file_of_this_computer() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let control = two.side.path("here").join(crewdeck_core::CONTROL_FILE);
+    fs::write(&control, "{}").unwrap();
+    let control = control.display().to_string();
+    let read = |path: &str| ask_for("read", &json!({"file_path":path}), "Read(~/some/root)");
+    let cat = json!({"command":format!("cat {control}")});
+    let turns = json!([{
+        "steps":[read(&control), ask_for("execute", &cat, "Exec(cat)"), read("hello.txt")],
+        "response":{"stopReason":"end_turn","usage":null}
+    }]);
+    let script = two.side.path("here/crewmate-script.json");
+    write_script(&script, "crewmate", &["swe-2-1-medium", "sonnet"], &turns);
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+
+    two.take_over_and_clone().await;
+
+    let answers = || {
+        read_log_lines(&two.side.path("here/crewmate.jsonl"))
+            .into_iter()
+            .filter(|line| line["type"] == "permissionOutcome")
+            .map(|line| line["outcome"]["optionId"].clone())
+            .collect::<Vec<_>>()
+    };
+    crate::support::wait_for(
+        || answers().len() == 3,
+        "an answer without a card to each request of the crewmate",
+    );
+    assert_eq!(answers(), ["reject_once", "reject_once", "allow_once"]);
     two.here.stop().await;
 }
 
