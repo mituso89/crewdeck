@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AddedComputer, ComputerConnection, ComputerView } from "@contract";
+import type { AddedComputer, ComputerConnection, ComputerCopy, ComputerView } from "@contract";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
 
@@ -213,13 +213,34 @@ describe("Settings > Computers", () => {
   it("removes a computer only after a second press", async () => {
     await render([computer("c1", "build", connected)]);
     await click("Remove build");
-    expect(container.textContent).toContain("Nothing changes on that computer");
+    expect(container.textContent).toContain("The tasks, projects and settings there stay as they are.");
     await click("Keep");
     expect(list).toHaveLength(1);
     await click("Remove build");
     await click("Remove");
     expect(invokeMock).toHaveBeenCalledWith("remove_computer", { computerId: "c1" });
     expect(container.textContent).toContain("No other computers added yet");
+  });
+});
+
+describe("the text before a computer is removed", () => {
+  const away: ComputerConnection = { kind: "notConnected", problem: refused, tryingAgain: true };
+  const off: ComputerCopy = { kind: "off" };
+  const from: ComputerCopy = { kind: "from", copiedAtMs: 0, problem: null, leftOut: [] };
+
+  it.each<[string, ComputerConnection, ComputerCopy, boolean]>([
+    ["a copy and not connected", away, from, true],
+    ["a copy and still connecting", { kind: "connecting" }, from, true],
+    ["a first copy on its way and not connected", away, { kind: "notYet", problem: null }, true],
+    ["a copy and connected", connected, { kind: "inSync", copiedAtMs: 0, leftOut: [] }, false],
+    ["no copy and not connected", away, off, false],
+    ["no copy and connected", connected, off, false],
+  ])("says what to do there only when it cannot be told: %s", async (_case, connection, copy, isShown) => {
+    await render([{ ...computer("c1", "build", connection), copy }]);
+    await click("Remove build");
+    const text = container.textContent ?? "";
+    expect(text).toContain("The tasks, projects and settings there stay as they are.");
+    expect(text.includes("nothing leaves it until you press Forget this copy there")).toBe(isShown);
   });
 });
 

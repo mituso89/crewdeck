@@ -84,7 +84,7 @@ function OtherComputerRow({ computer, copy, actions }: OtherComputerRowProps) {
       }
       sentence={
         removing
-          ? removeComputerText
+          ? removeComputerText(computer)
           : computerSentence(computer)
       }
       error={error}
