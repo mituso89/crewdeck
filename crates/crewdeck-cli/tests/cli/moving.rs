@@ -96,6 +96,9 @@ impl FarSide {
     fn clones(&self, remote: &Path) {
         let remote = remote.display().to_string();
         run_git(self.dir.path(), &["clone", "-q", &remote, "harbor"]);
+        let harbor = self.path("harbor");
+        run_git(&harbor, &["config", "user.name", "crewdeck-test"]);
+        run_git(&harbor, &["config", "user.email", "test@example.invalid"]);
     }
 
     fn harbor(&self) -> String {
