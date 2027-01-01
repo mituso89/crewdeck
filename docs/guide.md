@@ -93,7 +93,7 @@ A successful answer is cached while crewdeck stays open.
 If a program is still missing, crewdeck checks the usual install folders.
 On Linux and macOS these include `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 On Windows these are the usual user and system install folders for Devin and Node.js.
-The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) on GitHub, for [sharing a card](#sharing-a-card-as-a-link), and by [Move](#moving-a-task-to-another-computer).
+The same lookup covers `devin`, the `npx` and `node` programs used by the Claude and Codex adapters, and the `gh` program used by projects that finish with a [pull request](#pull-request) on GitHub, for [sharing a card](#sharing-a-card-as-a-link), and for [moving a task through GitHub](#moving-a-task-to-another-computer).
 
 This means crewdeck can be opened from Finder, the Dock, or a Linux desktop launcher even when that app receives a short system `PATH`.
 When a program is found, the Agents section shows its resolved path, so you can see exactly which binary crewdeck will start.
@@ -365,7 +365,7 @@ Text files reach every crewmate, also in the cloud, so do not attach secrets.
 #### How long files are kept
 
 Files you sent are kept in crewdeck's data folder and last across restarts.
-crewdeck puts them in your project's Git data only for [Move](#moving-a-task-to-another-computer), already when it shows the preview, and never among your project's files.
+crewdeck puts them in your project's Git data only for [moving the task](#moving-a-task-to-another-computer), already when it shows the preview, and never among your project's files.
 crewdeck removes the content 30 days after you sent it, once the assistant has handled the message and every task that uses the file is finished.
 If that clean-up fails, crewdeck still starts and still takes your messages, and tries again with your next message or the next start.
 The name and size stay in the conversation and in the task record, and opening the file then says that its content is no longer stored.
@@ -1338,6 +1338,7 @@ A task that starts from saved work always runs on this computer, also when the p
 ### Moving a task to another computer
 
 You can start a task on one computer and go on with it on another one, with Devin, Claude and Codex crewmates alike.
+The computer that sends the task needs Git 2.31 or newer.
 There are two ways:
 
 - **Straight to a computer.** When both computers are on and one is in Settings > Computers of the other, crewdeck sends the task through that connection, and it goes on there at once.
@@ -1350,8 +1351,6 @@ For the GitHub way, both computers need:
 - crewdeck, with this project added
 - an `origin` remote on github.com that this computer may push to
 - the target branch, with every commit the task started from, on `origin`
-
-The computer that sends the task also needs Git 2.31 or newer.
 
 **On the first computer.**
 
@@ -1490,7 +1489,7 @@ crewdeck uses Git in the task folders for you, for example to look at the change
 Programs that a crewmate puts into a task folder do not run because of that, apart from three limits named at the end of this section: the filling of a new task folder, a program of a crewmate that is still running, and a setting of your project that points into a task folder in a way that crewdeck does not recognize:
 
 - No Git hooks run when crewdeck uses Git in a review checkout, or in a task folder once it is made.
-- Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request) or a [task that moves](#moving-a-task-to-another-computer).
+- Your project's own hooks still run when crewdeck prepares a new task folder, when it lands work in your checkout, and when it pushes a task's branch for a [pull request](#pull-request) or a [task that moves through GitHub](#moving-a-task-to-another-computer).
   A new task folder is prepared from the branch that the task starts from, with the hooks of your project folder; for `Start again`, the saved work is put in after that, without hooks.
   A task that starts from another task's branch gets no hooks.
 - Git LFS keeps working in its standard form, as `git lfs install` sets it up.
@@ -1755,7 +1754,7 @@ If crewdeck stops in the middle, it finishes the move the next time.
 If the branch does not clearly belong to the task, or both names exist with different work, crewdeck changes nothing and says that the task folder is not recognized as its own.
 
 Version 0.5.0 and older do not start on a data folder that this version has used.
-Tasks still [move between computers](#moving-a-task-to-another-computer) that run different versions, because the task branch is not part of a move.
+Tasks still [move through GitHub](#moving-a-task-to-another-computer) between computers that run different versions, because the task branch is not part of a move.
 
 ## What workers can read
 
@@ -1897,8 +1896,8 @@ A second `crewdeck-cli run` exits with an already-running error.
   Not tested on GitHub: a protected branch, a repository with auto-merge or a merge queue, SSH, an account without permission, GitHub's rate limit, a branch from a Devin cloud worker, and the app on macOS or Windows.
 - If squash merging is switched off on GitHub just before you press `Merge`, the card can say that the answer was lost, although GitHub refused the merge.
   Nothing is merged, but crewdeck does not offer `Merge` for that commit again, even after squash merging is on again; merge it on GitHub instead.
-- Tasks move between computers through github.com only.
-- Moving a task has been tested with scripted agents and a local Git server, not on github.com itself, and not by hand on macOS or Windows.
+- A task can move through the code host only on github.com; [straight to a computer](move-to-a-computer.md) it moves with every code host.
+- Moving a task through GitHub has been tested with scripted agents and a local Git server, not on github.com itself, and not by hand on macOS or Windows.
 - Moving a task finds a token in a picture or another binary file of the commits only when it is stored there as plain text; crewdeck does not look inside compressed or encoded content.
 - Shared cards go to gists on github.com only, and sharing works in the desktop app, not in `crewdeck-cli`.
 - Sharing a card was tried by hand once, on Linux against GitHub itself, before the last changes to it; the finished version was tested only with a stand-in for GitHub, and on macOS and Windows only the automated tests ran.

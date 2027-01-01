@@ -13,6 +13,7 @@ For a computer that is off, move the task [through GitHub](guide.md#moving-a-tas
 - The project is added in crewdeck on both computers, as a clone of the same repository.
 - The repository has an `origin` remote, on any code host or server, and `origin` has every commit that the task started from.
 - The target branch of the task exists on the computer that takes it, and is not older than the one the task started from.
+- The computer that sends the task has the Git version that [the guide](guide.md#moving-a-task-to-another-computer) names.
 
 ## Move the task
 
