@@ -167,5 +167,6 @@ You also need it when you switched the copy off, or removed the computer, while 
 - Holding back a crewmate in the cloud was tested with a scripted agent, not with Devin's cloud itself.
 - When a task gets another target branch before its first commit, the copy can still name the old one, so check the target branch of such a task after a take over.
 - A task that is based on another task that is already finished cannot be brought back when the branch of that other task is gone: create a new task with the same brief from the main branch and cancel the old one.
+- After a take over, when a second target was already merged and crewdeck refuses to push a later fix for it because the branch `crewdeck/second/<task-id>` has commits that it did not push, check that nobody else pushed there, then delete that branch on origin and try again.
 - A taken over crewdeck does not keep this computer awake.
 - Each new copy writes the whole database file on this computer again, also when little was sent.
