@@ -3,9 +3,11 @@ mod batches;
 mod checks;
 mod code_hosts;
 mod computers;
+mod copies;
 mod directions;
 mod error;
 mod hooks;
+mod leaving;
 mod migrations;
 mod notice_marks;
 mod picture;
@@ -17,8 +19,8 @@ mod shares;
 mod writer;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,6 +34,7 @@ pub use attachments::{
 pub use batches::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 pub use checks::WaitingCheck;
 pub use computers::SavedView;
+pub use copies::{HeldCopy, KeptCopy, UnfinishedWork, put_aside, schema_version_of};
 pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use hooks::{
@@ -39,6 +42,7 @@ pub use hooks::{
     HOOK_RUNS_WINDOW_MS, HOOK_TRIES, HookError, HookOutcome, NewHook, NewHookRun, StartScript,
     StartText,
 };
+pub use leaving::{ExitGuard, Leaving, StaysHere};
 pub use migrations::SCHEMA_VERSION;
 pub use reader::Reader;
 pub use shares::{ShareError, StoredShare};
@@ -93,6 +97,7 @@ pub struct Store {
     cards_version: watch::Sender<u64>,
     changes_version: watch::Sender<u64>,
     closed: AtomicBool,
+    exit: OnceLock<Arc<dyn ExitGuard>>,
 }
 
 impl Store {
@@ -101,7 +106,15 @@ impl Store {
     }
 
     pub fn open_with_clock(path: impl AsRef<Path>, clock: Arc<dyn Clock>) -> Result<Self> {
-        let path = path.as_ref().to_path_buf();
+        Self::open_record(path.as_ref(), clock, None)
+    }
+
+    pub fn open_after_take_over(path: impl AsRef<Path>, number: i64) -> Result<Self> {
+        Self::open_record(path.as_ref(), Arc::new(SystemClock), Some(number))
+    }
+
+    fn open_record(path: &Path, clock: Arc<dyn Clock>, taken_over: Option<i64>) -> Result<Self> {
+        let path = path.to_path_buf();
         let mut conn = open_connection(&path)?;
         conn.busy_timeout(BUSY_TIMEOUT)
             .map_err(|error| corrupt_or(&path, error.into()))?;
@@ -110,6 +123,9 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         quick_check(&conn, &path)?;
         migrations::apply(&mut conn)?;
+        if let Some(number) = taken_over {
+            copies::start_after_take_over(&conn, number)?;
+        }
         attachments::log_failed_clean_up(attachments::remove_old_content(&conn, clock.now_ms()));
         let (timers_version, _) = watch::channel(0);
         let (inbox_version, _) = watch::channel(0);
@@ -132,6 +148,7 @@ impl Store {
             cards_version,
             changes_version,
             closed: AtomicBool::new(false),
+            exit: OnceLock::new(),
         })
     }
 
