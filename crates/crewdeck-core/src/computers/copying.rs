@@ -288,12 +288,8 @@ pub(super) async fn tell_the_old_one(
     let mut again = FIRST_TELL_AGAIN;
     while !taken.told().done {
         if let Ok(link) = Link::open(&setup, &taken.told().address).await {
-            let there = match ask_copy(&link, device_id, took_over(&taken)).await {
-                Ok(CopyAnswer::Stopped { there }) => Some(there),
-                Ok(CopyAnswer::OtherComputer) => Some(None),
-                _ => None,
-            };
-            if let Some(there) = there {
+            let answer = ask_copy(&link, device_id, took_over(&taken)).await;
+            if let Ok(CopyAnswer::Stopped { there }) = answer {
                 match taken.note_told(there) {
                     Ok(()) => {
                         Signals::tell(&signals.connections);

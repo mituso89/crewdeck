@@ -95,6 +95,7 @@ async fn the_commits_of_a_task_arrive_without_what_was_not_committed() {
         .restore_work(task_id, &base, &head, Some(&both.bundle()))
         .await
         .unwrap();
+    let restored = restored.worktree;
     let inspection = both.here.inspect(&restored).await.unwrap();
     assert_eq!((inspection.head, inspection.base), (head, base));
     assert_eq!(inspection.ahead_of_base, 1);
@@ -136,7 +137,7 @@ async fn a_task_without_own_commits_needs_no_bundle() {
         unreachable!("the work has no commits");
     };
     let restored = both.here.restore_work(task_id, &base, &head, None).await;
-    assert!(restored.unwrap().path.join("shared.txt").exists());
+    assert!(restored.unwrap().worktree.path.join("shared.txt").exists());
 }
 
 #[tokio::test]
@@ -176,6 +177,78 @@ async fn a_project_without_an_origin_copies_only_the_work_of_the_task() {
         &["bundle", "verify", &both.bundle().to_string_lossy()],
     );
     assert!(listed.contains("requires this ref"), "{listed}");
+}
+
+fn refs_and_settings(repo: &Path) -> (String, String) {
+    (
+        git(repo, &["for-each-ref"]),
+        git(repo, &["config", "--local", "--list"]),
+    )
+}
+
+#[tokio::test]
+async fn restored_work_can_be_taken_back_and_brought_into_another_folder() {
+    let both = TwoComputers::new().await;
+    git(both.there.repo(), &["branch", "dev", "origin/dev"]);
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "dev").await.unwrap();
+    let head = commit(&worktree.path, "work.txt", "work\n");
+    let prepared = format!("refs/crewdeck/second/{task_id}/main");
+    git(both.there.repo(), &["update-ref", &prepared, &head]);
+    let bundle = both.bundle();
+    both.there.bundle_work(task_id, &bundle).await.unwrap();
+
+    let here = both.here.repo();
+    let own = git(here, &["rev-parse", "HEAD"]);
+    git(here, &["update-ref", &prepared, &own]);
+    let before = refs_and_settings(here);
+    let restored = both
+        .here
+        .restore_work(task_id, "dev", &head, Some(&bundle))
+        .await
+        .unwrap();
+    assert_eq!(git(here, &["rev-parse", &prepared]), head);
+    both.here.undo_restore(&restored).await.unwrap();
+    assert_eq!(refs_and_settings(here), before);
+    assert!(!restored.worktree.path.exists());
+
+    let origin = both.here.origin_to_clone().await.unwrap().unwrap();
+    let other = both.temp.path().join("other");
+    let other = clone_repository(&origin, &other).await.unwrap();
+    let other = Git::new(other, both.here.worktrees());
+    let restore = || other.restore_work(task_id, "dev", &head, Some(&bundle));
+    let first = restore().await.unwrap();
+    assert!(first.worktree.path.join("work.txt").exists());
+    let again = restore().await.unwrap();
+    other.undo_restore(&again).await.unwrap();
+    assert!(again.worktree.path.join("work.txt").exists());
+}
+
+#[tokio::test]
+async fn work_that_cannot_be_restored_leaves_nothing_behind() {
+    let both = TwoComputers::new().await;
+    git(both.there.repo(), &["branch", "dev", "origin/dev"]);
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "dev").await.unwrap();
+    let head = commit(&worktree.path, "work.txt", "work\n");
+    let bundle = both.bundle();
+    both.there.bundle_work(task_id, &bundle).await.unwrap();
+
+    let here = both.here.repo();
+    let in_the_way = Git::local_branch_name(task_id);
+    git(here, &["branch", &in_the_way]);
+    for (base, missing) in [("dev", false), ("gone", true)] {
+        let before = refs_and_settings(here);
+        let fits = both.here.copied_base_fits(base).await;
+        assert_eq!(matches!(fits, Err(Error::BaseNotFound(_))), missing);
+        let restored = both
+            .here
+            .restore_work(task_id, base, &head, Some(&bundle))
+            .await;
+        assert!(restored.is_err());
+        assert_eq!(refs_and_settings(here), before, "{base}");
+        assert!(!both.here.worktrees().join(task_id.to_string()).exists());
+    }
 }
 
 #[tokio::test]

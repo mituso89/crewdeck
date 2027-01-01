@@ -21,6 +21,7 @@ The row then says how good the copy is:
 
 The first copy sends the whole database.
 After that crewdeck sends only the parts that changed, a few seconds after a change.
+The last whole copy stays as it is until the next one has arrived completely and was checked, so a cut in the middle of a copy loses nothing of it.
 
 Turning it off, or removing the computer, deletes the copy here.
 
@@ -47,6 +48,7 @@ It can hold work content, so keep it only on a computer that you trust.
 
 Before crewdeck there pushes a branch, opens, closes or merges a pull request, shares a card or moves a task, it brings the copy up to date first.
 It waits up to 20 seconds for that, and goes on when this computer cannot be reached.
+A computer that keeps no copy never makes it wait.
 
 ## Take over
 
@@ -80,7 +82,8 @@ So check first whether the other computer still runs:
 ### When commits do not fit
 
 If the folder does not have the commits that a task starts from, crewdeck fetches from origin once.
-When that does not help, it names the task and sets nothing.
+When that does not help, or when the folder does not have the target branch of a task, it names the task and sets nothing.
+It also removes the task folders and branches it had already made for that try; only what it fetched from origin stays, under `refs/crewdeck/origin`.
 Choose the right folder, or get the missing commits there and choose it again.
 
 `Use this folder without them` goes on without the commits of the named tasks.
@@ -95,6 +98,8 @@ When this crewdeck is older, it says so, and you update it first.
 
 Each take over has a number that is higher than the one before.
 This computer keeps trying to reach the old one at its address, and tells it the number.
+When another crewdeck answers at that address, for example on a new machine with the same name, the old one still counts as not told.
+If the old computer comes back under another address, add it there: crewdeck tells it the number first.
 
 The old crewdeck then stops: its assistant and crewmates end, and it refuses every change.
 Nothing there is deleted:

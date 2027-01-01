@@ -15,7 +15,8 @@ use crate::computers::{Link, LinkAsk, LinkResult};
 
 const COPY_ANSWER_WAIT: Duration = Duration::from_secs(300);
 const PLACES_OF_A_COMMIT: [usize; 2] = [40, 64];
-const CHANGED_ON_THE_WAY: &str = "the copy changed on its way, so crewdeck starts it again";
+const PLACES_OF_A_NAME: usize = 64;
+const CHANGED_ON_THE_WAY: &str = "the copy changed on its way, so crewdeck tries again";
 
 fn failed(error: impl std::fmt::Display) -> CommandError {
     CommandError {
@@ -98,24 +99,23 @@ impl Copying<'_> {
         let commits = self.folder.commits();
         on_disk(move || fs::create_dir_all(commits)).await?;
         let earlier = self.folder.list();
-        let has_database = self.folder.database().exists();
-        let have = has_database.then(|| {
-            earlier
-                .as_ref()
-                .map_or_else(String::new, |list| list.copy.clone())
+        let checked = Some(self.folder.checked_database()).filter(|file| file.exists());
+        let newest = checked.or_else(|| {
+            let list = earlier.as_ref()?;
+            Some(self.folder.database(&list.copy))
         });
+        let here = on_disk(move || {
+            Ok(newest.and_then(|file| Pages::of(&file).ok().map(|pages| (file, pages))))
+        })
+        .await?;
+        let have = here.as_ref().map(|(_, pages)| pages.id());
         let start = CopyAsk::Start {
             name: name_of_this_computer(),
             have: have.clone(),
         };
-        let plan = match self.ask(start).await? {
-            CopyAnswer::Plan { plan } => plan,
-            CopyAnswer::SendPages { copy } => {
-                let database = self.folder.database();
-                let pages = on_disk(move || Pages::of(&database)).await;
-                let Ok(pages) = pages else {
-                    return Err(self.start_again().await);
-                };
+        let plan = match (self.ask(start).await?, &here) {
+            (CopyAnswer::Plan { plan }, _) => plan,
+            (CopyAnswer::SendPages { copy }, Some((_, pages))) => {
                 let compare = CopyAsk::Compare {
                     copy,
                     pages: pages.written(),
@@ -127,30 +127,28 @@ impl Copying<'_> {
             }
             _ => return Err(unexpected()),
         };
-        if !plan.changed.is_empty() || have.as_ref() != Some(&plan.copy) {
-            self.take_pages(&plan, has_database).await?;
+        let names_files = |name: &str| {
+            name.len() == PLACES_OF_A_NAME && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        if !names_files(&plan.copy) || !plan.works.iter().all(|work| names_files(&work.mark)) {
+            return Err(unexpected());
+        }
+        if have.as_ref() != Some(&plan.copy) {
+            self.take_pages(&plan, here.map(|(file, _)| file)).await?;
         }
         let list = self.take_commits(plan, earlier).await?;
-        let (folder, saved) = (self.folder.clone(), list.clone());
-        on_disk(move || {
-            folder.save_list(&saved)?;
-            remove_others(&folder, &saved)
-        })
-        .await?;
+        let (folder, next) = (self.folder.clone(), list.clone());
+        on_disk(move || folder.switch_to(&next)).await?;
         let copy = list.copy.clone();
         self.ask(CopyAsk::Kept { copy }).await?;
         Ok(list)
     }
 
-    async fn start_again(&self) -> CommandError {
-        let database = self.folder.database();
-        match on_disk(move || fs::remove_file(database)).await {
-            Ok(()) => failed(CHANGED_ON_THE_WAY),
-            Err(error) => error,
-        }
-    }
-
-    async fn take_pages(&self, plan: &CopyPlan, has_database: bool) -> Result<(), CommandError> {
+    async fn take_pages(
+        &self,
+        plan: &CopyPlan,
+        older: Option<PathBuf>,
+    ) -> Result<(), CommandError> {
         let in_range = plan.changed.iter().all(|run| {
             run.first
                 .checked_add(run.count)
@@ -161,9 +159,8 @@ impl Copying<'_> {
         }
         let size = usize::try_from(plan.page_size).map_err(failed)?;
         let count = plan.page_count;
-        let database = self.folder.database();
-        let new = database.with_extension("db.new");
-        let older = has_database.then(|| database.clone());
+        let checked = self.folder.checked_database();
+        let new = checked.with_extension("db.new");
         let target = new.clone();
         let mut pages =
             on_disk(move || NewPages::start(&target, older.as_deref(), size, count)).await?;
@@ -189,7 +186,7 @@ impl Copying<'_> {
             pages.finish()?;
             let is_right = Pages::of(&new)?.id() == copy;
             if is_right {
-                fs::rename(&new, &database)?;
+                fs::rename(&new, &checked)?;
             } else {
                 fs::remove_file(&new)?;
             }
@@ -199,7 +196,7 @@ impl Copying<'_> {
         if is_right {
             Ok(())
         } else {
-            Err(self.start_again().await)
+            Err(failed(CHANGED_ON_THE_WAY))
         }
     }
 
@@ -208,16 +205,16 @@ impl Copying<'_> {
         plan: CopyPlan,
         earlier: Option<CopyList>,
     ) -> Result<CopyList, CommandError> {
-        let mut kept = earlier.map_or_else(Vec::new, |list| list.works);
+        let kept = earlier.map_or_else(Vec::new, |list| list.works);
         let mut works = Vec::new();
         for work in plan.works {
             let same = kept
                 .iter()
-                .position(|kept| kept.task_id == work.task_id && kept.mark == work.mark);
+                .find(|kept| kept.task_id == work.task_id && kept.mark == work.mark);
             match same {
-                Some(at) => works.push(KeptWork {
+                Some(kept) => works.push(KeptWork {
                     key: work.key,
-                    ..kept.swap_remove(at)
+                    ..kept.clone()
                 }),
                 None => works.extend(self.take_work(work).await?),
             }
@@ -234,7 +231,7 @@ impl Copying<'_> {
     }
 
     async fn take_work(&self, work: CopiedWork) -> Result<Option<KeptWork>, CommandError> {
-        let file = self.folder.bundle(work.task_id);
+        let file = self.folder.bundle(work.task_id, &work.mark);
         let new = file.with_extension("new");
         let mut at = 0;
         let (base, head, commits) = loop {
@@ -296,20 +293,4 @@ fn write_part(file: &Path, at: u64, data: &[u8]) -> std::io::Result<()> {
     file.seek(SeekFrom::Start(at))?;
     file.write_all(data)?;
     file.sync_all()
-}
-
-fn remove_others(folder: &CopyFolder, list: &CopyList) -> std::io::Result<()> {
-    let wanted: Vec<PathBuf> = list
-        .works
-        .iter()
-        .filter(|work| work.commits == KeptCommits::Bundle)
-        .map(|work| folder.bundle(work.task_id))
-        .collect();
-    for entry in fs::read_dir(folder.commits())? {
-        let path = entry?.path();
-        if !wanted.contains(&path) {
-            fs::remove_file(path)?;
-        }
-    }
-    Ok(())
 }

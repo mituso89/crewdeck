@@ -8,7 +8,8 @@ use crate::process::{self, Place, argv};
 use crate::second_target::PREPARED_PREFIX;
 use crate::task_branch::{LOCAL_PREFIX, branch_ref};
 use crate::{
-    Error, Git, REMOTE_HEADS_PREFIX, Result, TaskWorktree, is_secret_file_name, stdout_line,
+    Error, Git, REMOTE_HEADS_PREFIX, Result, TaskArtifacts, TaskWorktree, is_secret_file_name,
+    stdout_line,
 };
 
 const COPIED_PREFIX: &str = "refs/crewdeck/copied/";
@@ -24,6 +25,29 @@ pub enum CopiedCommits {
     None { base: String, head: String },
     Bundle { base: String, head: String },
     Secret { file: String },
+}
+
+#[derive(Debug)]
+pub struct RestoredWork {
+    pub worktree: TaskWorktree,
+    made: Option<MadeHere>,
+}
+
+#[derive(Debug)]
+struct MadeHere {
+    head: String,
+    refs: Vec<ChangedRef>,
+}
+
+#[derive(Debug)]
+struct ChangedRef {
+    name: String,
+    was: Option<String>,
+    now: String,
+}
+
+fn origin_ref(base: &str) -> String {
+    format!("refs/remotes/origin/{base}")
 }
 
 fn task_of(reference: &str) -> Option<TaskId> {
@@ -162,17 +186,59 @@ impl Git {
         base: &str,
         head: &str,
         bundle: Option<&Path>,
-    ) -> Result<TaskWorktree> {
+    ) -> Result<RestoredWork> {
         if let Ok(worktree) = self.open_worktree(task_id).await {
-            return Ok(worktree);
+            return Ok(RestoredWork {
+                worktree,
+                made: None,
+            });
         }
         if !self.copied_work_fits(head, bundle).await? {
             return Err(Error::CopiedWorkDoesNotFit);
         }
+        let _writing = self.lock_writes().await?;
+        let before = self.refs_to_change(task_id, base).await?;
+        let restored = self.restore_at(task_id, base, head, bundle).await;
+        let refs = self
+            .refs_to_change(task_id, base)
+            .await?
+            .into_iter()
+            .filter(|(name, now)| before.get(name) != Some(now))
+            .map(|(name, now)| ChangedRef {
+                was: before.get(&name).cloned(),
+                name,
+                now,
+            })
+            .collect::<Vec<_>>();
+        match restored {
+            Ok(worktree) => Ok(RestoredWork {
+                worktree,
+                made: Some(MadeHere {
+                    head: head.to_owned(),
+                    refs,
+                }),
+            }),
+            Err(error) => {
+                if let Some(record) = self.creation_record(task_id).await? {
+                    self.recover_partial_create(task_id, &record).await?;
+                }
+                self.forget_copied(task_id).await?;
+                self.put_back(&refs).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn restore_at(
+        &self,
+        task_id: TaskId,
+        base: &str,
+        head: &str,
+        bundle: Option<&Path>,
+    ) -> Result<TaskWorktree> {
         if let Some(bundle) = bundle {
             self.take_bundle(task_id, bundle).await?;
         }
-        let _writing = self.lock_writes().await?;
         self.validate_base_name(base).await?;
         self.take_base_from_origin(base).await?;
         self.validate_base(base).await?;
@@ -180,11 +246,73 @@ impl Git {
             .rev_parse(&self.repo, &self.base_ref(base).await?)
             .await?;
         self.refuse_filters_of(&[&start, head]).await?;
-        let worktree = self
-            .create_worktree_at(task_id, base, start, Some(head.to_owned()))
-            .await?;
         self.forget_copied(task_id).await?;
-        Ok(worktree)
+        self.create_worktree_at(task_id, base, start, Some(head.to_owned()))
+            .await
+    }
+
+    pub async fn undo_restore(&self, restored: &RestoredWork) -> Result<()> {
+        let Some(made) = &restored.made else {
+            return Ok(());
+        };
+        let _writing = self.lock_writes().await?;
+        self.remove_task_folder(&restored.worktree.path).await?;
+        let artifacts = TaskArtifacts {
+            worktree_exists: true,
+            branch_exists: true,
+            marker_exists: true,
+            base_recorded: true,
+        };
+        self.remove_task_artifacts(&restored.worktree, &made.head, artifacts)
+            .await?;
+        self.put_back(&made.refs).await
+    }
+
+    async fn refs_to_change(
+        &self,
+        task_id: TaskId,
+        base: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let prepared = format!("{PREPARED_PREFIX}{task_id}/");
+        let base = branch_ref(base);
+        let listed = self
+            .run(
+                &self.repo,
+                argv![
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    prepared.clone(),
+                    base.clone(),
+                ],
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(name, _)| *name == base || name.starts_with(&prepared))
+            .map(|(name, commit)| (name.to_owned(), commit.to_owned()))
+            .collect())
+    }
+
+    async fn put_back(&self, refs: &[ChangedRef]) -> Result<()> {
+        for ChangedRef { name, was, now } in refs {
+            let change = match was {
+                Some(was) => argv!["update-ref", name.clone(), was.clone(), now.clone()],
+                None => argv!["update-ref", "-d", name.clone(), now.clone()],
+            };
+            self.run(&self.repo, change).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn copied_base_fits(&self, base: &str) -> Result<()> {
+        self.validate_base_name(base).await?;
+        for reference in [self.base_ref(base).await?, origin_ref(base)] {
+            if self.commit_of(&reference).await?.is_some() {
+                return Ok(());
+            }
+        }
+        Err(Error::BaseNotFound(base.to_owned()))
     }
 
     pub async fn copied_work_fits(&self, head: &str, bundle: Option<&Path>) -> Result<bool> {
@@ -242,8 +370,7 @@ impl Git {
         if self.commit_of(&self.base_ref(base).await?).await?.is_some() {
             return Ok(());
         }
-        let there = format!("refs/remotes/origin/{base}");
-        if let Some(commit) = self.commit_of(&there).await? {
+        if let Some(commit) = self.commit_of(&origin_ref(base)).await? {
             self.run(
                 &self.repo,
                 argv!["update-ref", branch_ref(base), commit, ""],

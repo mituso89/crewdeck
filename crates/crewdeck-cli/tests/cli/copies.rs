@@ -1,5 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use std::io::{Seek, SeekFrom};
+
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_types::{
     ComputerCopy, ComputerId, ComputerView, CoreAnswer, CoreCommand, TakenOver, TakenOverProject,
@@ -21,6 +23,28 @@ fn start_a_crewmate() -> Value {
             },"saveAs":"created"},
             {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
                 "taskId":"{{created.task.id}}","prompt":"create hello.txt and commit it"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    })
+}
+
+fn start_two_crewmates(crew_script: &Path) -> Value {
+    json!({
+        "steps":[
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt","brief":"add hello.txt"
+            },"saveAs":"first"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{first.task.id}}","prompt":"create hello.txt and commit it"
+            }},
+            {"type":"run","program":"sed","args":["-i","s/crew-session/second-session/",crew_script]},
+            {"type":"mcpCall","tool":"create_task","arguments":{
+                "title":"Add hello.txt for dev","brief":"add hello.txt on dev"
+            },"saveAs":"second"},
+            {"type":"mcpCall","tool":"spawn_crewmate","arguments":{
+                "taskId":"{{second.task.id}}","prompt":"create hello.txt and commit it",
+                "base":"dev"
             }}
         ],
         "response":{"stopReason":"end_turn","usage":null}
@@ -86,16 +110,26 @@ impl Drop for TwoComputers {
 
 impl TwoComputers {
     async fn with_a_copy() -> Self {
+        Self::with_a_copy_of(1, |_| start_a_crewmate()).await
+    }
+
+    async fn with_a_copy_of(tasks: usize, started_by: fn(&Path) -> Value) -> Self {
         let side = FarSide::start();
         init_repo(&side.path("seed"));
+        run_git(&side.path("seed"), &["branch", "dev"]);
         run_git(
             side.dir.path(),
             &["clone", "-q", "--bare", "seed", "origin.git"],
         );
         let origin = side.path("origin.git").display().to_string();
         run_git(side.dir.path(), &["clone", "-q", &origin, "harbor"]);
+        run_git(&side.path("harbor"), &["branch", "dev", "origin/dev"]);
         fs::create_dir_all(side.path("core")).unwrap();
-        let turns = json!([start_a_crewmate(), immediate_turn(), immediate_turn()]);
+        let turns = json!([
+            started_by(&side.path("core/crew-script.json")),
+            immediate_turn(),
+            immediate_turn()
+        ]);
         let crew = json!([commit_and_go_on_editing()]);
         let core = start_core(&side.path("core"), &side.data_dir(), &turns, &crew);
         side.let_computers_in("on");
@@ -115,13 +149,13 @@ impl TwoComputers {
             here,
             id,
         };
-        two.until_the_commit_is_there();
+        two.until_the_commits_are_there(tasks);
         two.here.set_copy(two.id, true).await.unwrap();
         two.when_copied().await;
         two
     }
 
-    fn until_the_commit_is_there(&self) {
+    fn until_the_commits_are_there(&self, tasks: usize) {
         let worktrees = self.side.data_dir().join("worktrees");
         crate::support::wait_for(
             || {
@@ -129,9 +163,11 @@ impl TwoComputers {
                     .into_iter()
                     .flatten()
                     .flatten()
-                    .any(|worktree| worktree.path().join(".env").exists())
+                    .filter(|worktree| worktree.path().join(".env").exists())
+                    .count()
+                    == tasks
             },
-            "the work of the crewmate",
+            "the work of the crewmates",
         );
     }
 
@@ -183,6 +219,39 @@ impl TwoComputers {
             ComputerCopy::TakenOver { there, .. } => there,
             _ => None,
         }
+    }
+
+    fn copy_folder(&self) -> PathBuf {
+        self.side.path("here/copies").join(self.id.to_string())
+    }
+
+    fn database_of_the_copy(&self) -> PathBuf {
+        let list = fs::read(self.copy_folder().join("copy.json")).unwrap();
+        let list: Value = serde_json::from_slice(&list).unwrap();
+        let copy = list["copy"].as_str().unwrap();
+        self.copy_folder().join(format!("{copy}.db"))
+    }
+
+    fn say_there(&self, text: &str) {
+        let harbor = self.side.path("harbor").display().to_string();
+        let said = run_cli(&self.side.data_dir(), &["say", text, "--project", &harbor]);
+        assert!(said.status.success(), "{said:?}");
+    }
+
+    fn task_with_base(&self, base: &str) -> String {
+        let bases = git_output(
+            &self.side.path("harbor"),
+            &["config", "--get-regexp", "crewdeck-base"],
+        );
+        let line = bases.lines().find(|line| line.ends_with(base)).unwrap();
+        line.split('/').nth(2).unwrap().to_owned()
+    }
+
+    fn taken_worktrees(&self) -> PathBuf {
+        self.side
+            .path("here/taken-over")
+            .join(self.id.to_string())
+            .join("worktrees")
     }
 
     fn project(&self) -> TakenOverProject {
@@ -251,11 +320,179 @@ fn holds(path: &Path, text: &str) -> bool {
         .any(|part| part == text.as_bytes())
 }
 
+fn refs_in(repo: &Path) -> String {
+    git_output(repo, &["for-each-ref"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_between_the_pages_and_the_commits_leaves_the_earlier_copy_whole() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let harbor = two.side.path("harbor");
+    let branch = format!(
+        "refs/heads/crewdeck/work/{}/task",
+        two.task_with_base("main")
+    );
+    let amended = two.side.path("amended");
+    let place = amended.display().to_string();
+    run_git(
+        &harbor,
+        &["worktree", "add", "-q", "--detach", &place, &branch],
+    );
+    fs::write(amended.join("hello.txt"), "hello again\n").unwrap();
+    run_git(
+        &amended,
+        &[
+            "-c",
+            "user.name=crewdeck-test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-q",
+            "-a",
+            "--amend",
+            "-m",
+            "Add hello.txt again",
+        ],
+    );
+    let commit = git_output(&amended, &["rev-parse", "HEAD"]);
+    let blob = git_output(&amended, &["rev-parse", "HEAD:hello.txt"]);
+    let (folder, name) = blob.split_at(2);
+    fs::remove_file(harbor.join(".git/objects").join(folder).join(name)).unwrap();
+    run_git(&harbor, &["update-ref", &branch, &commit]);
+    two.say_there("a wish that came too late");
+    two.when(|computer| {
+        matches!(
+            computer.copy,
+            ComputerCopy::From {
+                problem: Some(_),
+                ..
+            }
+        )
+    })
+    .await;
+
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    one_window::seen(&two.here, |view| !view.tasks.is_empty()).await;
+    let conversation = two.here.request(two.id, CoreCommand::Conversation).await;
+    let Ok(CoreAnswer::Conversation(conversation)) = conversation else {
+        panic!("no conversation");
+    };
+    let said: Vec<_> = conversation
+        .messages
+        .iter()
+        .map(|said| &said.text)
+        .collect();
+    assert_eq!(said, ["add hello.txt"]);
+    let clones = two.side.path("here/clones");
+    fs::create_dir_all(&clones).unwrap();
+    let project = two.project();
+    two.here
+        .clone_project(two.id, project.id, &clones)
+        .await
+        .unwrap();
+    assert_eq!(two.project().problems, Vec::<String>::new());
+    let worktree = two.taken_worktrees().join(two.task_with_base("main"));
+    let hello = fs::read_to_string(worktree.join("hello.txt")).unwrap();
+    assert_eq!(hello, "hello\n");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_is_not_accepted_keeps_nothing_and_the_right_one_gets_all_commits() {
+    let mut two = TwoComputers::with_a_copy_of(2, start_two_crewmates).await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    let origin = two.side.path("origin.git").display().to_string();
+    let clone = |name: &str, more: &[&str]| {
+        let mut args = vec!["clone", "-q"];
+        args.extend(more);
+        args.extend([origin.as_str(), name]);
+        run_git(two.side.dir.path(), &args);
+        two.side.path(name)
+    };
+    let without_dev = clone("without-dev", &["--single-branch", "--branch", "main"]);
+    let in_use = clone("in-use", &[]);
+    let (first, second) = (two.task_with_base("main"), two.task_with_base("dev"));
+    let own_branch = format!("crewdeck/work/{second}/task");
+    run_git(&in_use, &["branch", &own_branch]);
+
+    for folder in [&without_dev, &in_use] {
+        let before = refs_in(folder);
+        let project = two.project();
+        two.here
+            .set_project_folder(two.id, project.id, folder, false)
+            .await
+            .unwrap();
+        let project = two.project();
+        assert_eq!(project.folder, None);
+        assert_eq!(project.problems.len(), 1, "{:?}", project.problems);
+        assert_eq!(refs_in(folder), before, "{}", folder.display());
+        assert_eq!(files_in(&two.taken_worktrees()), Vec::<PathBuf>::new());
+    }
+
+    let right = clone("right", &[]);
+    let project = two.project();
+    two.here
+        .set_project_folder(two.id, project.id, &right, false)
+        .await
+        .unwrap();
+    let project = two.project();
+    assert_eq!(project.problems, Vec::<String>::new());
+    assert!(
+        project
+            .folder
+            .is_some_and(|folder| folder.ends_with("right"))
+    );
+    for task in [first, second] {
+        let hello = two.taken_worktrees().join(task).join("hello.txt");
+        assert_eq!(fs::read_to_string(hello).unwrap(), "hello\n");
+    }
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_crewdeck_at_the_old_address_does_not_count_as_the_old_one() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    let aside = two.side.path("old-data");
+    fs::rename(two.side.data_dir(), &aside).unwrap();
+    two.here.take_over(two.id).await.unwrap();
+    two.start_there_again();
+    two.side.let_computers_in("on");
+    let before = two.side.pids().len();
+    crate::support::wait_for(
+        || {
+            let pids = two.side.pids();
+            pids.len() > before && !is_running(&pids[before])
+        },
+        "the other crewdeck to be asked",
+    );
+    let copy = two.here.list().remove(0).copy;
+    assert!(
+        matches!(copy, ComputerCopy::TakenOver { told: false, .. }),
+        "{copy:?}"
+    );
+
+    two.cut_the_power();
+    fs::rename(two.side.data_dir(), two.side.path("new-data")).unwrap();
+    fs::rename(&aside, two.side.data_dir()).unwrap();
+    let config = two.side.path("ssh/config");
+    let addresses = fs::read_to_string(&config).unwrap();
+    fs::write(&config, addresses.replacen("Host box", "Host attic", 1)).unwrap();
+    two.start_there_again();
+    add(&two.here, "attic").await;
+    assert_eq!(two.when_told().await.unwrap().number, 1);
+    two.here.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
     let mut two = TwoComputers::with_a_copy().await;
-    let copy = two.side.path("here/copies").join(two.id.to_string());
-    let files = files_in(&copy);
+    let files = files_in(&two.copy_folder());
     assert!(
         files
             .iter()
@@ -272,7 +509,7 @@ async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
     let lost = two.when_out_of_reach().await;
     assert!(matches!(lost.copy, ComputerCopy::From { .. }), "{lost:?}");
     let set_version = |version: i64| {
-        let database = rusqlite::Connection::open(copy.join("crewdeck.db")).unwrap();
+        let database = rusqlite::Connection::open(two.database_of_the_copy()).unwrap();
         let before = database
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap();
@@ -320,12 +557,7 @@ async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
         .await;
     let snapshot = one_window::seen(&two.here, |view| !view.tasks.is_empty());
     let task_id = snapshot.await.snapshot.tasks[0].id;
-    let worktree = two
-        .side
-        .path("here/taken-over")
-        .join(two.id.to_string())
-        .join("worktrees")
-        .join(task_id.to_string());
+    let worktree = two.taken_worktrees().join(task_id.to_string());
     let hello = fs::read_to_string(worktree.join("hello.txt")).unwrap();
     assert_eq!(hello, "hello\n");
     assert!(!worktree.join(".env").exists());
@@ -362,7 +594,7 @@ async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
     let tasks = run_cli(&two.side.data_dir(), &["tasks", "--json"]);
     assert_eq!(String::from_utf8_lossy(&tasks.stdout).trim(), "[]");
     assert!(two.side.data_dir().join("set-aside/1/crewdeck.db").exists());
-    two.until_the_commit_is_there();
+    two.until_the_commits_are_there(1);
     two.here.stop().await;
 
     two.here = computers_with_agents(&two.side);
@@ -388,18 +620,30 @@ async fn after_a_power_cut_the_work_goes_on_here_and_the_old_computer_stops() {
 async fn a_copy_follows_each_change_and_is_deleted_when_it_is_switched_off() {
     let two = TwoComputers::with_a_copy().await;
     let first = two.when_copied().await;
-    let harbor = two.side.path("harbor").display().to_string();
-    let database = two
-        .side
-        .path("here/copies")
-        .join(two.id.to_string())
-        .join("crewdeck.db");
-    let said = run_cli(
-        &two.side.data_dir(),
-        &["say", "one more wish", "--project", &harbor],
-    );
-    assert!(said.status.success(), "{said:?}");
-    crate::support::wait_for(|| holds(&database, "one more wish"), "the newer copy");
+    let damaged = two.database_of_the_copy();
+    let length = fs::metadata(&damaged).unwrap().len();
+    let mut file = fs::OpenOptions::new().write(true).open(&damaged).unwrap();
+    file.seek(SeekFrom::Start(length / 2)).unwrap();
+    let zeros = vec![0; usize::try_from(length - length / 2).unwrap()];
+    file.write_all(&zeros).unwrap();
+    drop(file);
+    two.say_there("one more wish");
+    let newer_is_whole = || {
+        let path = two.database_of_the_copy();
+        let copy =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);
+        copy.and_then(|copy| {
+            let health: String = copy.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+            let wishes: i64 = copy.query_row(
+                "SELECT count(*) FROM inbox_messages WHERE body LIKE '%one more wish%'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(health == "ok" && wishes == 1)
+        })
+        .unwrap_or(false)
+    };
+    crate::support::wait_for(newer_is_whole, "the newer copy");
     let second = two.when(|computer| {
         matches!(computer.copy, ComputerCopy::InSync { .. }) && computer.copy != first.copy
     });
@@ -407,7 +651,7 @@ async fn a_copy_follows_each_change_and_is_deleted_when_it_is_switched_off() {
 
     let off = two.here.set_copy(two.id, false).await.unwrap();
     assert_eq!(off[0].copy, ComputerCopy::Off);
-    assert!(!database.exists());
+    assert!(!two.copy_folder().exists());
     let there = || async {
         match two.here.request(two.id, CoreCommand::Copies).await {
             Ok(CoreAnswer::Copies(copies)) => copies.holders.len(),

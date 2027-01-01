@@ -196,6 +196,12 @@ describe("work that was taken over", () => {
     expect(button("Choose the folder of harbor")).toBeUndefined();
   });
 
+  it("does not say that the old crewdeck is gone when it stopped without a list", async () => {
+    await render(takenOver({ working: true, told: true, there: null }));
+    expect(text()).toContain("mac-mini knows and has stopped.");
+    expect(text()).not.toContain("never reached the copy");
+  });
+
   it.each([false, true])("warns before it removes work the old computer has not heard of (told: %s)", async (told) => {
     await render(takenOver({ told }));
     await click("Remove mac-mini");

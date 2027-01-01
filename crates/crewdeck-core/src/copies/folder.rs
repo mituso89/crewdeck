@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use super::wire::CopiedProject;
 use super::{read_json, write_json};
-use crate::DB_FILE;
 
 const COPIES_FOLDER: &str = "copies";
 const TAKEN_FOLDER: &str = "taken-over";
 const LIST_FILE: &str = "copy.json";
+const CHECKED_FILE: &str = "next.db";
 const TOLD_FILE: &str = "told.json";
 const NO_FOLDER_YET: &str = "no-folder-yet";
 
@@ -69,24 +69,60 @@ impl CopyFolder {
         Self(data_dir.join(COPIES_FOLDER).join(computer_id.to_string()))
     }
 
-    pub fn database(&self) -> PathBuf {
-        self.0.join(DB_FILE)
+    pub fn database(&self, copy: &str) -> PathBuf {
+        self.0.join(format!("{copy}.db"))
+    }
+
+    pub fn checked_database(&self) -> PathBuf {
+        self.0.join(CHECKED_FILE)
     }
 
     pub fn commits(&self) -> PathBuf {
         self.0.join("commits")
     }
 
-    pub fn bundle(&self, task_id: TaskId) -> PathBuf {
-        self.commits().join(format!("{task_id}.bundle"))
+    pub fn bundle(&self, task_id: TaskId, mark: &str) -> PathBuf {
+        self.commits().join(format!("{task_id}-{mark}.bundle"))
+    }
+
+    pub fn bundles(&self, list: &CopyList) -> Vec<PathBuf> {
+        list.works
+            .iter()
+            .filter(|work| work.commits == KeptCommits::Bundle)
+            .map(|work| self.bundle(work.task_id, &work.mark))
+            .collect()
     }
 
     pub fn list(&self) -> Option<CopyList> {
-        read_json(&self.0.join(LIST_FILE)).filter(|_| self.database().exists())
+        read_json(&self.0.join(LIST_FILE))
+            .filter(|list: &CopyList| self.database(&list.copy).exists())
     }
 
     pub fn save_list(&self, list: &CopyList) -> Result<()> {
         write_json(&self.0.join(LIST_FILE), list)
+    }
+
+    pub fn switch_to(&self, list: &CopyList) -> Result<()> {
+        let checked = self.checked_database();
+        if checked.exists() {
+            std::fs::rename(checked, self.database(&list.copy))?;
+        }
+        self.save_list(list)?;
+        let mut named = self.bundles(list);
+        named.extend([
+            self.commits(),
+            self.0.join(LIST_FILE),
+            self.database(&list.copy),
+        ]);
+        for folder in [self.0.clone(), self.commits()] {
+            for entry in std::fs::read_dir(folder)? {
+                let path = entry?.path();
+                if !named.contains(&path) {
+                    std::fs::remove_file(path)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn remove(&self) -> Result<()> {

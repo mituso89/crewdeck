@@ -214,11 +214,19 @@ impl CopySource {
             return Err(stays);
         }
         let asked = Instant::now();
+        let holders = self
+            .holders()
+            .await
+            .map_err(|error| StaysHere(error.message))?;
         let is_behind = || {
-            self.heard().values().any(|heard| {
-                heard.at.elapsed() < REACHED_WITHIN
-                    && heard.has_all_until.is_none_or(|until| until < asked)
-            })
+            let heard = self.heard();
+            holders
+                .iter()
+                .filter_map(|holder| heard.get(&holder.device_id))
+                .any(|heard| {
+                    heard.at.elapsed() < REACHED_WITHIN
+                        && heard.has_all_until.is_none_or(|until| until < asked)
+                })
         };
         if !is_behind() {
             return Ok(());
@@ -296,16 +304,15 @@ impl CopySource {
         let writer = self.store.writer();
         match ask {
             CopyAsk::Hello { name, keeps } => {
-                let noted = if keeps {
-                    writer.welcome_copy_holder(from, shown_name(&name)).await
+                if keeps {
+                    writer
+                        .welcome_copy_holder(from, shown_name(&name))
+                        .await
+                        .map_err(|error| command_error(&error))?;
+                    self.note_heard(from).await?;
                 } else {
-                    writer.forget_copy_holder(from).await
-                };
-                noted.map_err(|error| command_error(&error))?;
-                if !keeps {
-                    self.forget_snapshot(from).await;
+                    self.forget_holder(from).await?;
                 }
-                self.note_heard(from).await?;
                 Ok(CopyAnswer::Noted)
             }
             CopyAsk::Start { name, have } => {
@@ -362,6 +369,7 @@ impl CopySource {
     async fn forget_snapshot(&self, from: DeviceId) {
         self.snapshots.lock().await.remove(&from);
         self.heard().remove(&from);
+        self.kept.send_modify(|times| *times += 1);
         let _ = tokio::fs::remove_file(self.snapshot_file(from)).await;
     }
 

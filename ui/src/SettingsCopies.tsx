@@ -184,7 +184,7 @@ interface TakenOverRowProps {
 function removeTakenOverText(told: boolean, address: string): string {
   const deleted =
     "This deletes the tasks, cards and conversation that were taken over from this computer. The project folders stay.";
-  return told ? deleted : `${deleted} ${address} has not heard of the take over yet, and will not hear of it after this.`;
+  return told ? deleted : `${deleted} The old crewdeck at ${address} has not heard of the take over yet, and will not hear of it after this.`;
 }
 
 export function TakenOverRow({ computer, copy, actions }: TakenOverRowProps) {

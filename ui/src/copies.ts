@@ -46,12 +46,12 @@ export function takenOverChip({ working }: TakenOverCopy): StatusChipView {
   return working ? { label: "Works here now", tone: "accent" } : { label: "Needs a folder", tone: "hot" };
 }
 
-export function takenOverSentence({ copiedAtMs, told, there }: TakenOverCopy, address: string, now: number): string {
+export function takenOverSentence({ copiedAtMs, told }: TakenOverCopy, address: string, now: number): string {
   const from = typeof copiedAtMs === "number" ? `Taken over from the copy of ${seenText(copiedAtMs, now)}.` : "Taken over from its copy.";
   if (!told) {
-    return `${from} ${address} has not heard of this yet; crewdeck keeps trying to tell it.`;
+    return `${from} The old crewdeck at ${address} has not heard of this yet; crewdeck keeps trying to tell it.`;
   }
-  return there ? `${from} ${address} knows and has stopped.` : `${from} There is no old crewdeck left at ${address}.`;
+  return `${from} ${address} knows and has stopped.`;
 }
 
 export function openTasksText({ openTasks }: TakenOverProject): string {

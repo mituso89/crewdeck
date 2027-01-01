@@ -181,6 +181,28 @@ async fn a_newer_copy_is_made_before_something_leaves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_keeps_no_copy_holds_nothing_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (laptop, other) = (DeviceId::new(), DeviceId::new());
+    let core = open_core(dir.path(), DeviceId::new());
+    let soon = Duration::from_secs(5);
+
+    core.copies.answer(other, hello(false)).await.unwrap();
+    let left = tokio::time::timeout(soon, core.store.before_leaving()).await;
+    assert_eq!(left.unwrap(), Ok(()));
+
+    let (first, _, _) = pages_to_send(&core, laptop, None).await;
+    keep(&core, laptop, &first).await;
+    let store = Arc::clone(&core.store);
+    let leaving = tokio::spawn(async move { store.before_leaving().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!leaving.is_finished());
+    core.copies.answer(laptop, hello(false)).await.unwrap();
+    let left = tokio::time::timeout(soon, leaving).await;
+    assert_eq!(left.unwrap().unwrap(), Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_changed_pages_are_sent_again() {
     let dir = tempfile::tempdir().unwrap();
     let laptop = DeviceId::new();

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crewdeck_acp::AgentProfile;
-use crewdeck_git::Git;
+use crewdeck_git::{Git, RestoredWork};
 use crewdeck_hooks::HookDriver;
 use crewdeck_inbox::TimerDriver;
 use crewdeck_store::{SCHEMA_VERSION, Store, UnfinishedWork, schema_version_of};
@@ -39,7 +39,7 @@ pub(crate) async fn prepare_take_over(
     let being_made = taken.being_made();
     let no_folder_yet = taken.no_folder_yet().to_string_lossy().into_owned();
     let (from, to) = (copy.clone(), being_made.clone());
-    let store = tokio::task::spawn_blocking(move || copy_folder(&from, &to, address))
+    let store = tokio::task::spawn_blocking(move || copy_folder(&from, &list, &to, address))
         .await
         .map_err(failed)??;
     let begun = store
@@ -56,10 +56,12 @@ pub(crate) async fn prepare_take_over(
 
 fn copy_folder(
     from: &CopyFolder,
+    list: &CopyList,
     being_made: &TakenFolder,
     address: String,
 ) -> Result<Store, CommandError> {
-    let made_by = schema_version_of(&from.database()).map_err(|error| command_error(&error))?;
+    let made_by =
+        schema_version_of(&from.database(&list.copy)).map_err(|error| command_error(&error))?;
     if made_by > SCHEMA_VERSION {
         return Err(failed(
             "this copy was made by a newer crewdeck. Update crewdeck on this computer, then take over",
@@ -68,21 +70,21 @@ fn copy_folder(
     being_made.remove().map_err(failed)?;
     let to = being_made.copy();
     std::fs::create_dir_all(to.commits()).map_err(failed)?;
-    std::fs::copy(from.database(), to.database()).map_err(failed)?;
-    for entry in std::fs::read_dir(from.commits()).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        std::fs::copy(entry.path(), to.commits().join(entry.file_name())).map_err(failed)?;
+    let database = to.database(&list.copy);
+    std::fs::copy(from.database(&list.copy), &database).map_err(failed)?;
+    for (bundle, target) in from.bundles(list).iter().zip(to.bundles(list)) {
+        if bundle.exists() {
+            std::fs::copy(bundle, target).map_err(failed)?;
+        }
     }
-    if let Some(list) = from.list() {
-        to.save_list(&list).map_err(failed)?;
-    }
+    to.save_list(list).map_err(failed)?;
     let told = Told {
         address,
         done: false,
         there: None,
     };
     being_made.save_told(&told).map_err(failed)?;
-    Store::open(to.database()).map_err(|error| command_error(&error))
+    Store::open(database).map_err(|error| command_error(&error))
 }
 
 struct TakenHost(mpsc::UnboundedSender<bool>);
@@ -161,7 +163,8 @@ impl Taken {
         let missing = || failed("the folder of the taken over work is missing or damaged");
         let list = folder.copy().list().ok_or_else(missing)?;
         let told = folder.told().ok_or_else(missing)?;
-        let store = Store::open(folder.copy().database()).map_err(|error| command_error(&error))?;
+        let store = Store::open(folder.copy().database(&list.copy))
+            .map_err(|error| command_error(&error))?;
         let (ask_to_follow, follow) = mpsc::unbounded_channel();
         let core = Core::new(CoreParts {
             store: Arc::new(store),
@@ -305,8 +308,9 @@ impl Taken {
             )));
         }
         let git = Git::new(root.clone(), worktrees_dir(self.folder.path()));
-        let problems = self.bring_back(&git, &work, leave_out).await?;
+        let (mut problems, restored) = self.bring_back(&git, &work, leave_out).await?;
         if !problems.is_empty() && !leave_out {
+            problems.extend(take_back(&git, &restored).await);
             let tried = Tried {
                 folder: root,
                 problems,
@@ -314,6 +318,21 @@ impl Taken {
             locked(&self.tried).insert(project_id, tried);
             return Ok(());
         }
+        if let Err(error) = self.accept_folder(&work, repo_path, &problems).await {
+            let mut problems = vec![error.message];
+            problems.extend(take_back(&git, &restored).await);
+            return Err(failed(problems.join("\n")));
+        }
+        locked(&self.tried).remove(&project_id);
+        self.start(&mut working).await
+    }
+
+    async fn accept_folder(
+        &self,
+        work: &UnfinishedWork,
+        repo_path: String,
+        problems: &[String],
+    ) -> Result<(), CommandError> {
         let writer = self.core.store.writer();
         if !problems.is_empty() {
             let text = format!(
@@ -331,11 +350,10 @@ impl Taken {
                 .map_err(|error| command_error(&error))?;
         }
         writer
-            .set_project_folder(project_id, repo_path)
+            .set_project_folder(work.project.id, repo_path)
             .await
             .map_err(|error| command_error(&error))?;
-        locked(&self.tried).remove(&project_id);
-        self.start(&mut working).await
+        Ok(())
     }
 
     async fn bring_back(
@@ -343,7 +361,7 @@ impl Taken {
         git: &Git,
         work: &UnfinishedWork,
         leave_out: bool,
-    ) -> Result<Vec<String>, CommandError> {
+    ) -> Result<(Vec<String>, Vec<RestoredWork>), CommandError> {
         let mut problems = Vec::new();
         let mut fitting = Vec::new();
         let mut fetched = false;
@@ -374,21 +392,33 @@ impl Taken {
                     .await
                     .map_err(failed)?;
             }
-            if fits {
-                fitting.push((key, kept));
+            let comes_along = |other: &KeptWork| Git::branch_name(other.task_id) == kept.base;
+            let checked = if !fits {
+                Err(crewdeck_git::Error::CopiedWorkDoesNotFit)
+            } else if self.list.works.iter().any(comes_along) {
+                Ok(())
             } else {
-                let why = crewdeck_git::Error::CopiedWorkDoesNotFit;
-                problems.push(format!("{key}: {why}"));
+                git.copied_base_fits(&kept.base).await
+            };
+            match checked {
+                Ok(()) => fitting.push((key, kept)),
+                Err(why) => problems.push(format!("{key}: {why}")),
             }
         }
         if !problems.is_empty() && !leave_out {
-            return Ok(problems);
+            return Ok((problems, Vec::new()));
         }
-        problems.extend(self.restore(git, fitting).await);
-        Ok(problems)
+        let (failed, restored) = self.restore(git, fitting).await;
+        problems.extend(failed);
+        Ok((problems, restored))
     }
 
-    async fn restore(&self, git: &Git, mut waiting: Vec<(String, &KeptWork)>) -> Vec<String> {
+    async fn restore(
+        &self,
+        git: &Git,
+        mut waiting: Vec<(String, &KeptWork)>,
+    ) -> (Vec<String>, Vec<RestoredWork>) {
+        let mut all_restored = Vec::new();
         loop {
             let before = waiting.len();
             let mut left = Vec::new();
@@ -398,20 +428,24 @@ impl Taken {
                 let restored = git
                     .restore_work(kept.task_id, &kept.base, &kept.head, bundle.as_deref())
                     .await;
-                if let Err(error) = restored {
-                    problems.push(format!("{key}: {error}"));
-                    left.push((key, kept));
+                match restored {
+                    Ok(restored) => all_restored.push(restored),
+                    Err(error) => {
+                        problems.push(format!("{key}: {error}"));
+                        left.push((key, kept));
+                    }
                 }
             }
             if left.is_empty() || left.len() == before {
-                return problems;
+                return (problems, all_restored);
             }
             waiting = left;
         }
     }
 
     fn bundle_of(&self, kept: &KeptWork) -> Option<PathBuf> {
-        (kept.commits == KeptCommits::Bundle).then(|| self.folder.copy().bundle(kept.task_id))
+        (kept.commits == KeptCommits::Bundle)
+            .then(|| self.folder.copy().bundle(kept.task_id, &kept.mark))
     }
 
     async fn had_commits(&self, task: &Task) -> Result<bool, CommandError> {
@@ -477,6 +511,19 @@ impl Taken {
     pub fn remove_folder(&self) -> std::io::Result<()> {
         self.folder.remove()
     }
+}
+
+async fn take_back(git: &Git, restored: &[RestoredWork]) -> Vec<String> {
+    let mut problems = Vec::new();
+    for restored in restored.iter().rev() {
+        if let Err(error) = git.undo_restore(restored).await {
+            problems.push(format!(
+                "{} could not be removed again: {error}",
+                restored.worktree.path.display()
+            ));
+        }
+    }
+    problems
 }
 
 async fn sit(
