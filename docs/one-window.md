@@ -83,7 +83,9 @@ The copy is saved at most every 30 seconds while something changes, when a new c
 
 It never has service keys, sign-ins, access tokens, settings, attached files, task records or the changes of a merge card.
 
-`Remove` in Settings > Computers deletes this copy together with the computer.
+A message that [waits for a computer](runs-on.md#when-that-computer-is-out-of-reach) is kept in the same database, with its attached files, until it arrives or you take it out of the list.
+
+`Remove` in Settings > Computers deletes this copy and the messages that wait, together with the computer.
 As with everything that crewdeck deletes from its database, traces can stay in the database files until their space is used again.
 Nothing changes on the other computer.
 
