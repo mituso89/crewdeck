@@ -62,11 +62,17 @@ export function useMessageProject(
 
   useEffect(() => {
     const before = previous.current;
-    previous.current = project && label ? { id: project.id, name: label.full } : null;
-    const hasOtherChoice = chosenId !== null && chosenId !== before?.id;
-    if (before && !hasOtherChoice && project && label && !projects.some((candidate) => candidate.id === before.id)) {
-      const notice = removedNotice(before.name, label.full);
-      removedId.current = before.id;
+    const showsChoice = project !== null && project.id === chosenId;
+    const lost = before && !showsChoice && !projects.some((candidate) => candidate.id === before.id) ? before : null;
+    if (lost) {
+      removedId.current = lost.id;
+    }
+    if (!project || !label) {
+      return;
+    }
+    previous.current = { id: project.id, name: label.full };
+    if (lost) {
+      const notice = removedNotice(lost.name, label.full);
       setChosenId(project.id);
       onRemoved(notice);
       announce(notice);

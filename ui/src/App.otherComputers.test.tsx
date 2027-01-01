@@ -353,6 +353,47 @@ describe("a project that moved to another computer", () => {
     expect(goesTo()).toBe("Goes to project alpha");
   });
 
+  it("takes along the message for the only project, and a project added later does not get it", async () => {
+    await showHere({ ...empty, projects: [project("here", "harbor")] });
+    const change = late();
+    placing = change.answer;
+    await moveHarborToMacMini();
+    await type(field(), "For harbor");
+    await showHere(empty);
+    await change.resolve(changedToMoved);
+    expect(goesTo()).toBe(waitsForHarbor);
+    expect(receipt()).toBe(`${notice} The message you are writing goes there too.`);
+    await showHere(withoutHarbor);
+    await show([moved]);
+    expect(goesTo()).toBe("Goes to project harbor (mac-mini)");
+    expect(field().value).toBe("For harbor");
+    await pressEnter();
+    expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "moved", text: "For harbor" } }]);
+  });
+
+  it("says where a message goes when its only project was removed and another one is added", async () => {
+    await showHere({ ...empty, projects: [project("here", "harbor")] });
+    await type(field(), "For harbor");
+    await showHere(empty);
+    await showHere(withoutHarbor);
+    expect(goesTo()).toBe("Goes to project alpha");
+    expect(receipt()).toBe("harbor was removed. Messages now go to alpha.");
+  });
+
+  it("says that the shown project was removed when the new one is on a computer that is gone", async () => {
+    const change = late();
+    placing = change.answer;
+    await moveHarborToMacMini();
+    await show([]);
+    await change.resolve(changedToMoved);
+    expect(goesTo()).toBe("Goes to project harbor");
+    await showHere(withoutHarbor);
+    const removed = "harbor was removed. Messages now go to alpha.";
+    expect([receipt(), spoken()]).toEqual([removed, removed]);
+    await showHere({ ...empty, projects: [project("first", "first"), project("alpha", "alpha")] });
+    expect(goesTo()).toBe("Goes to project alpha");
+  });
+
   it("says that the change failed after Settings was closed", async () => {
     const change = late();
     placing = change.answer;
