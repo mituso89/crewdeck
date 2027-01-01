@@ -12,7 +12,6 @@ mod moving;
 mod numbered;
 mod requests;
 mod second_targets;
-
 mod secrets;
 mod service_keys;
 mod sharing;
