@@ -77,6 +77,7 @@ pub struct CopyPlan {
     pub changed: Vec<PageRun>,
     pub projects: Vec<CopiedProject>,
     pub works: Vec<CopiedWork>,
+    pub unread: Vec<ProjectId>,
     pub left_out: Vec<String>,
 }
 
@@ -104,7 +105,9 @@ pub struct CopiedWork {
     rename_all_fields = "camelCase"
 )]
 pub enum CommitsPart {
-    Gone,
+    NotRead {
+        why: String,
+    },
     Secret {
         file: String,
     },

@@ -528,6 +528,11 @@ impl Git {
         if !path.is_dir() {
             return Err(Error::NotFound(task_id));
         }
+        self.carry_if_needed(task_id).await?;
+        self.open_carried(task_id, path).await
+    }
+
+    async fn carry_if_needed(&self, task_id: TaskId) -> Result<()> {
         let local_branch = Self::local_branch_name(task_id);
         if self
             .configured_base_if_present(&local_branch)
@@ -537,7 +542,7 @@ impl Git {
             let _writing = self.lock_writes().await?;
             Box::pin(self.carry_over(task_id)).await?;
         }
-        self.open_carried(task_id, path).await
+        Ok(())
     }
 
     async fn open_locked(&self, task_id: TaskId) -> Result<TaskWorktree> {

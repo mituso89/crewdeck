@@ -252,6 +252,67 @@ async fn work_that_cannot_be_restored_leaves_nothing_behind() {
 }
 
 #[tokio::test]
+async fn a_task_in_the_middle_of_a_rebase_is_copied_as_its_branch_is() {
+    let both = TwoComputers::new().await;
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "main").await.unwrap();
+    let head = commit(&worktree.path, "shared.txt", "of the task\n");
+    commit(both.there.repo(), "shared.txt", "of main\n");
+    let rebase = Command::new("git")
+        .current_dir(&worktree.path)
+        .args(["rebase", "main"])
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success());
+    assert!(both.there.open_worktree(task_id).await.is_err());
+
+    let copied = both.there.bundle_work(task_id, &both.bundle()).await;
+    let expected = CopiedCommits::Bundle {
+        base: "main".to_owned(),
+        head: head.clone(),
+    };
+    assert_eq!(copied.unwrap(), expected);
+    let restored = both
+        .here
+        .restore_work(task_id, "main", &head, Some(&both.bundle()))
+        .await
+        .unwrap();
+    let text = fs::read_to_string(restored.worktree.path.join("shared.txt")).unwrap();
+    assert_eq!(text, "of the task\n");
+}
+
+#[tokio::test]
+async fn a_target_branch_that_is_new_on_origin_is_made_and_an_own_one_is_never_moved() {
+    let both = TwoComputers::new().await;
+    let (there, here) = (both.there.repo(), both.here.repo());
+    git(there, &["switch", "-q", "-c", "release/2"]);
+    let start = commit(there, "release.txt", "two\n");
+    git(there, &["push", "-q", "origin", "release/2"]);
+    let task_id = TaskId::new();
+    let worktree = both.there.create_worktree(task_id, "release/2").await;
+    let head = commit(&worktree.unwrap().path, "work.txt", "work\n");
+    let bundle = both.bundle();
+    both.there.bundle_work(task_id, &bundle).await.unwrap();
+
+    let missing = both.here.copied_base_fits("release/2").await;
+    assert!(matches!(missing, Err(Error::BaseNotFound(_))));
+    both.here.fetch_for_copied_work().await;
+    both.here.copied_base_fits("release/2").await.unwrap();
+    let restore = || {
+        both.here
+            .restore_work(task_id, "release/2", &head, Some(&bundle))
+    };
+    let restored = restore().await.unwrap();
+    assert_eq!(git(here, &["rev-parse", "release/2"]), start);
+    both.here.undo_restore(&restored).await.unwrap();
+
+    let own = git(here, &["rev-parse", "main"]);
+    git(here, &["branch", "release/2", "main"]);
+    restore().await.unwrap();
+    assert_eq!(git(here, &["rev-parse", "release/2"]), own);
+}
+
+#[tokio::test]
 async fn a_clone_never_goes_into_a_folder_that_has_files() {
     let both = TwoComputers::new().await;
     let origin = both.here.origin_to_clone().await.unwrap().unwrap();

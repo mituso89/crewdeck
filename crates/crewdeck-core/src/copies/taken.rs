@@ -379,30 +379,15 @@ impl Taken {
                 ));
                 continue;
             }
-            let bundle = self.bundle_of(kept);
-            let mut fits = git
-                .copied_work_fits(&kept.head, bundle.as_deref())
-                .await
-                .map_err(failed)?;
-            if !fits && !fetched {
+            let mut misfit = self.misfit(git, kept).await?;
+            if misfit.is_some() && !fetched {
                 fetched = true;
                 git.fetch_for_copied_work().await;
-                fits = git
-                    .copied_work_fits(&kept.head, bundle.as_deref())
-                    .await
-                    .map_err(failed)?;
+                misfit = self.misfit(git, kept).await?;
             }
-            let comes_along = |other: &KeptWork| Git::branch_name(other.task_id) == kept.base;
-            let checked = if !fits {
-                Err(crewdeck_git::Error::CopiedWorkDoesNotFit)
-            } else if self.list.works.iter().any(comes_along) {
-                Ok(())
-            } else {
-                git.copied_base_fits(&kept.base).await
-            };
-            match checked {
-                Ok(()) => fitting.push((key, kept)),
-                Err(why) => problems.push(format!("{key}: {why}")),
+            match misfit {
+                None => fitting.push((key, kept)),
+                Some(why) => problems.push(format!("{key}: {why}")),
             }
         }
         if !problems.is_empty() && !leave_out {
@@ -411,6 +396,26 @@ impl Taken {
         let (failed, restored) = self.restore(git, fitting).await;
         problems.extend(failed);
         Ok((problems, restored))
+    }
+
+    async fn misfit(
+        &self,
+        git: &Git,
+        kept: &KeptWork,
+    ) -> Result<Option<crewdeck_git::Error>, CommandError> {
+        let bundle = self.bundle_of(kept);
+        let fits = git
+            .copied_work_fits(&kept.head, bundle.as_deref())
+            .await
+            .map_err(failed)?;
+        if !fits {
+            return Ok(Some(crewdeck_git::Error::CopiedWorkDoesNotFit));
+        }
+        let comes_along = |other: &KeptWork| Git::branch_name(other.task_id) == kept.base;
+        if self.list.works.iter().any(comes_along) {
+            return Ok(None);
+        }
+        Ok(git.copied_base_fits(&kept.base).await.err())
     }
 
     async fn restore(

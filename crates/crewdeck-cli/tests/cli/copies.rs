@@ -247,6 +247,65 @@ impl TwoComputers {
         line.split('/').nth(2).unwrap().to_owned()
     }
 
+    fn amend_without_its_file(&self) -> PathBuf {
+        let harbor = self.side.path("harbor");
+        let task = self.task_with_base("main");
+        let branch = format!("refs/heads/crewdeck/work/{task}/task");
+        let amended = self.side.path("amended");
+        let place = amended.display().to_string();
+        run_git(
+            &harbor,
+            &["worktree", "add", "-q", "--detach", &place, &branch],
+        );
+        fs::write(amended.join("hello.txt"), "hello again\n").unwrap();
+        commit_all(&amended, &["--amend", "-m", "Add hello.txt again"]);
+        let commit = git_output(&amended, &["rev-parse", "HEAD"]);
+        let blob = git_output(&amended, &["rev-parse", "HEAD:hello.txt"]);
+        let (folder, name) = blob.split_at(2);
+        let object = harbor.join(".git/objects").join(folder).join(name);
+        fs::remove_file(&object).unwrap();
+        run_git(&harbor, &["update-ref", &branch, &commit]);
+        object
+    }
+
+    async fn start_here_again(&mut self) {
+        self.here = computers_with_agents(&self.side);
+        self.here.start().await.unwrap();
+    }
+
+    async fn what_is_left_out(&self) -> Vec<String> {
+        match self.when_copied().await.copy {
+            ComputerCopy::InSync { left_out, .. } => left_out,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn take_over_and_clone(&self) {
+        self.here.take_over(self.id).await.unwrap();
+        let clones = self.side.path("here/clones");
+        fs::create_dir_all(&clones).unwrap();
+        self.here
+            .clone_project(self.id, self.project().id, &clones)
+            .await
+            .unwrap();
+        assert_eq!(self.project().problems, Vec::<String>::new());
+    }
+
+    async fn said(&self) -> Vec<String> {
+        one_window::seen(&self.here, |view| !view.tasks.is_empty()).await;
+        let conversation = self.here.request(self.id, CoreCommand::Conversation).await;
+        let Ok(CoreAnswer::Conversation(conversation)) = conversation else {
+            panic!("no conversation");
+        };
+        let messages = conversation.messages.into_iter();
+        messages.map(|said| said.text).collect()
+    }
+
+    fn taken_hello(&self, base: &str) -> String {
+        let worktree = self.taken_worktrees().join(self.task_with_base(base));
+        fs::read_to_string(worktree.join("hello.txt")).unwrap()
+    }
+
     fn taken_worktrees(&self) -> PathBuf {
         self.side
             .path("here/taken-over")
@@ -314,88 +373,126 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
 }
 
 fn holds(path: &Path, text: &str) -> bool {
-    let bytes = fs::read(path).unwrap();
+    has(&fs::read(path).unwrap(), text)
+}
+
+fn has(bytes: &[u8], text: &str) -> bool {
     bytes
         .windows(text.len())
         .any(|part| part == text.as_bytes())
 }
 
-fn refs_in(repo: &Path) -> String {
+fn refs_in(repo: &Path) -> Vec<String> {
     git_output(repo, &["for-each-ref"])
+        .lines()
+        .filter(|line| !line.contains("refs/crewdeck/origin/"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn commit_all(worktree: &Path, more: &[&str]) {
+    let mut args = vec![
+        "-c",
+        "user.name=crewdeck-test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-q",
+        "-a",
+    ];
+    args.extend(more);
+    run_git(worktree, &args);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_between_the_pages_and_the_commits_leaves_the_earlier_copy_whole() {
     let mut two = TwoComputers::with_a_copy().await;
-    let harbor = two.side.path("harbor");
-    let branch = format!(
-        "refs/heads/crewdeck/work/{}/task",
-        two.task_with_base("main")
-    );
-    let amended = two.side.path("amended");
-    let place = amended.display().to_string();
-    run_git(
-        &harbor,
-        &["worktree", "add", "-q", "--detach", &place, &branch],
-    );
-    fs::write(amended.join("hello.txt"), "hello again\n").unwrap();
-    run_git(
-        &amended,
-        &[
-            "-c",
-            "user.name=crewdeck-test",
-            "-c",
-            "user.email=test@example.invalid",
-            "commit",
-            "-q",
-            "-a",
-            "--amend",
-            "-m",
-            "Add hello.txt again",
-        ],
-    );
-    let commit = git_output(&amended, &["rev-parse", "HEAD"]);
-    let blob = git_output(&amended, &["rev-parse", "HEAD:hello.txt"]);
-    let (folder, name) = blob.split_at(2);
-    fs::remove_file(harbor.join(".git/objects").join(folder).join(name)).unwrap();
-    run_git(&harbor, &["update-ref", &branch, &commit]);
+    let earlier = two.database_of_the_copy();
+    two.here.stop().await;
+    let object = two.amend_without_its_file();
+    let made = Command::new("mkfifo").arg(&object).status().unwrap();
+    assert!(made.success());
     two.say_there("a wish that came too late");
-    two.when(|computer| {
-        matches!(
-            computer.copy,
-            ComputerCopy::From {
-                problem: Some(_),
-                ..
-            }
-        )
-    })
-    .await;
+    two.start_here_again().await;
+    let pages_arrived = || {
+        files_in(&two.copy_folder()).iter().any(|file| {
+            *file != earlier
+                && fs::read(file).is_ok_and(|bytes| has(&bytes, "a wish that came too late"))
+        })
+    };
+    crate::support::wait_for(pages_arrived, "the pages of the newer copy");
+    std::thread::sleep(Duration::from_millis(500));
+    two.cut_the_power();
+    let aside = object.with_extension("aside");
+    fs::rename(&object, &aside).unwrap();
+    let _ = Command::new("timeout")
+        .args(["5", "sh", "-c", "true > \"$0\""])
+        .arg(&aside)
+        .status();
+
+    two.when_out_of_reach().await;
+    assert_eq!(two.database_of_the_copy(), earlier);
+    two.take_over_and_clone().await;
+    assert_eq!(two.said().await, ["add hello.txt"]);
+    assert_eq!(two.taken_hello("main"), "hello\n");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_cannot_be_read_keeps_its_older_commits_and_holds_nothing_else_back() {
+    let mut two = TwoComputers::with_a_copy_of(2, start_two_crewmates).await;
+    two.here.stop().await;
+    two.amend_without_its_file();
+    let rebasing = two.side.data_dir().join("worktrees");
+    let rebasing = rebasing.join(two.task_with_base("dev"));
+    commit_all(&rebasing, &["-m", "More"]);
+    run_git(&rebasing, &["checkout", "-q", "--detach"]);
+    two.say_there("one more wish");
+    two.start_here_again().await;
+    let left_out = two.what_is_left_out().await;
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(
+        left_out[0].starts_with("The copy has only older commits of HA-1: "),
+        "{left_out:?}"
+    );
 
     two.cut_the_power();
     two.when_out_of_reach().await;
-    two.here.take_over(two.id).await.unwrap();
-    one_window::seen(&two.here, |view| !view.tasks.is_empty()).await;
-    let conversation = two.here.request(two.id, CoreCommand::Conversation).await;
-    let Ok(CoreAnswer::Conversation(conversation)) = conversation else {
-        panic!("no conversation");
-    };
-    let said: Vec<_> = conversation
-        .messages
+    two.take_over_and_clone().await;
+    assert_eq!(two.said().await, ["add hello.txt", "one more wish"]);
+    assert_eq!(two.taken_hello("main"), "hello\n");
+    assert_eq!(two.taken_hello("dev"), EDIT);
+
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let newer: Vec<_> = missed
         .iter()
-        .map(|said| &said.text)
+        .filter(|missed| missed.text.starts_with("Newer commits"))
+        .map(|missed| missed.task_key.as_deref())
         .collect();
-    assert_eq!(said, ["add hello.txt"]);
-    let clones = two.side.path("here/clones");
-    fs::create_dir_all(&clones).unwrap();
-    let project = two.project();
-    two.here
-        .clone_project(two.id, project.id, &clones)
-        .await
-        .unwrap();
-    assert_eq!(two.project().problems, Vec::<String>::new());
-    let worktree = two.taken_worktrees().join(two.task_with_base("main"));
-    let hello = fs::read_to_string(worktree.join("hello.txt")).unwrap();
-    assert_eq!(hello, "hello\n");
+    assert!(newer.contains(&Some("HA-1")), "{missed:?}");
+    assert!(!newer.contains(&Some("HA-2")), "{missed:?}");
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_that_is_not_there_leaves_its_earlier_commits_in_the_copy() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.here.stop().await;
+    let task = two.task_with_base("main");
+    fs::rename(two.side.path("harbor"), two.side.path("unplugged")).unwrap();
+    two.start_here_again().await;
+    let left_out = two.what_is_left_out().await;
+    assert_eq!(left_out.len(), 1, "{left_out:?}");
+    assert!(
+        left_out[0].starts_with("The newest commits of harbor are not in the copy: "),
+        "{left_out:?}"
+    );
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    let hello = two.taken_worktrees().join(task).join("hello.txt");
+    assert_eq!(fs::read_to_string(hello).unwrap(), "hello\n");
     two.here.stop().await;
 }
 
@@ -405,16 +502,22 @@ async fn a_folder_that_is_not_accepted_keeps_nothing_and_the_right_one_gets_all_
     two.cut_the_power();
     two.when_out_of_reach().await;
     two.here.take_over(two.id).await.unwrap();
-    let origin = two.side.path("origin.git").display().to_string();
-    let clone = |name: &str, more: &[&str]| {
+    let clone = |from: &str, name: &str, more: &[&str]| {
+        let origin = two.side.path(from).display().to_string();
         let mut args = vec!["clone", "-q"];
         args.extend(more);
         args.extend([origin.as_str(), name]);
         run_git(two.side.dir.path(), &args);
         two.side.path(name)
     };
-    let without_dev = clone("without-dev", &["--single-branch", "--branch", "main"]);
-    let in_use = clone("in-use", &[]);
+    let only_main = ["--single-branch", "--branch", "main"];
+    clone(
+        "origin.git",
+        "fork.git",
+        &["--bare", "--single-branch", "--branch", "main"],
+    );
+    let without_dev = clone("fork.git", "without-dev", &[]);
+    let in_use = clone("origin.git", "in-use", &[]);
     let (first, second) = (two.task_with_base("main"), two.task_with_base("dev"));
     let own_branch = format!("crewdeck/work/{second}/task");
     run_git(&in_use, &["branch", &own_branch]);
@@ -433,7 +536,7 @@ async fn a_folder_that_is_not_accepted_keeps_nothing_and_the_right_one_gets_all_
         assert_eq!(files_in(&two.taken_worktrees()), Vec::<PathBuf>::new());
     }
 
-    let right = clone("right", &[]);
+    let right = clone("origin.git", "right", &only_main);
     let project = two.project();
     two.here
         .set_project_folder(two.id, project.id, &right, false)

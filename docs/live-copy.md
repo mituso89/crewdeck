@@ -37,6 +37,10 @@ Turning it off, or removing the computer, deletes the copy here.
 - Edits that are not committed, and files that Git ignores.
 - The commits of a task that hold a file such as `.env`, also when a later commit removed it.
   The row names the task.
+- The newest commits of a task that Git cannot read at that moment, for example because its repository is damaged or not there.
+  The row names the task or the project with the reason, the copy keeps the older commits it already has, and everything else is copied.
+- The steps of a rebase that has not ended.
+  Until it ends, the copy holds the task branch as it was before the rebase.
 - Your repositories.
   Only the commits of a task that origin does not have are copied, or all commits since its target branch when the project has no origin.
   A merge on a local branch that you never pushed is not in the copy.
@@ -81,8 +85,8 @@ So check first whether the other computer still runs:
 
 ### When commits do not fit
 
-If the folder does not have the commits that a task starts from, crewdeck fetches from origin once.
-When that does not help, or when the folder does not have the target branch of a task, it names the task and sets nothing.
+If the folder does not have the commits that a task starts from, or its target branch, crewdeck fetches from origin once.
+When that does not help, it names the task and sets nothing.
 It also removes the task folders and branches it had already made for that try; only what it fetched from origin stays, under `refs/crewdeck/origin`.
 Choose the right folder, or get the missing commits there and choose it again.
 

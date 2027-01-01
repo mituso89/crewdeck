@@ -349,7 +349,10 @@ impl CopySource {
             }
             CopyAsk::Commits { task_id, from: at } => {
                 self.note_heard(from).await?;
-                let part = self.commits(from, task_id, at).await?;
+                let part = self
+                    .commits(from, task_id, at)
+                    .await
+                    .unwrap_or_else(|error| CommitsPart::NotRead { why: error.message });
                 Ok(CopyAnswer::Commits { part })
             }
             CopyAsk::Kept { copy } => {
@@ -438,6 +441,7 @@ impl CopySource {
         .await?;
         let mut projects = Vec::new();
         let mut works = Vec::new();
+        let mut unread = Vec::new();
         let mut left_out = Vec::new();
         for work in unfinished {
             let project = work.project;
@@ -445,9 +449,10 @@ impl CopySource {
             let found = async { Ok((git.origin_to_clone().await?, git.work_marks().await?)) };
             let found: crewdeck_git::Result<_> = found.await;
             let (origin, marks) = found.unwrap_or_else(|error| {
+                unread.push(project.id);
                 if !work.tasks.is_empty() {
                     left_out.push(format!(
-                        "The commits of {} are not in the copy: {error}",
+                        "The newest commits of {} are not in the copy: {error}",
                         project.name
                     ));
                 }
@@ -479,6 +484,7 @@ impl CopySource {
             changed,
             projects,
             works,
+            unread,
             left_out,
         })
     }
@@ -502,9 +508,10 @@ impl CopySource {
         task_id: TaskId,
         at: u64,
     ) -> Result<CommitsPart, CommandError> {
-        let Some(git) = self.git_of(task_id).await? else {
-            return Ok(CommitsPart::Gone);
-        };
+        let git = self
+            .git_of(task_id)
+            .await?
+            .ok_or_else(|| refused("the task or its project is gone"))?;
         let folder = self.data_dir.join(SNAPSHOT_FOLDER);
         let file = folder.join(format!("{from}-{task_id}.bundle"));
         let details = file.with_extension("json");
@@ -516,15 +523,13 @@ impl CopySource {
                 }
                 Ok(CopiedCommits::Secret { file }) => return Ok(CommitsPart::Secret { file }),
                 Ok(CopiedCommits::Bundle { base, head }) => (base, head),
-                Err(crewdeck_git::Error::NotFound(_)) => return Ok(CommitsPart::Gone),
                 Err(error) => return Err(refused(error)),
             };
             write_json(&details, &(base, head)).map_err(refused)?;
         }
         on_disk(move || {
-            let Some((base, head)) = read_json::<(String, String)>(&details) else {
-                return Ok(CommitsPart::Gone);
-            };
+            let (base, head) = read_json::<(String, String)>(&details)
+                .ok_or_else(|| refused("the commits could not be read to the end"))?;
             let mut bundle = std::fs::File::open(&file).map_err(refused)?;
             let size = bundle.metadata().map_err(refused)?.len();
             bundle.seek(SeekFrom::Start(at)).map_err(refused)?;

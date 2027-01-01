@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crewdeck_types::{CommandError, DeviceId};
+use crewdeck_types::{CommandError, DeviceId, ProjectId};
 
 use super::folder::{CopyFolder, CopyList, KeptCommits, KeptWork};
 use super::pages::{NewPages, Pages, in_parts};
@@ -205,7 +205,9 @@ impl Copying<'_> {
         plan: CopyPlan,
         earlier: Option<CopyList>,
     ) -> Result<CopyList, CommandError> {
-        let kept = earlier.map_or_else(Vec::new, |list| list.works);
+        let (kept, known) =
+            earlier.map_or_else(Default::default, |list| (list.works, list.projects));
+        let mut left_out = plan.left_out;
         let mut works = Vec::new();
         for work in plan.works {
             let same = kept
@@ -216,7 +218,29 @@ impl Copying<'_> {
                     key: work.key,
                     ..kept.clone()
                 }),
-                None => works.extend(self.take_work(work).await?),
+                None => match self.take_work(&work).await? {
+                    Ok(new) => works.push(new),
+                    Err(why) => {
+                        let older = kept.iter().find(|kept| {
+                            kept.task_id == work.task_id
+                                && !matches!(kept.commits, KeptCommits::Secret { .. })
+                        });
+                        left_out.push(if older.is_some() {
+                            format!("The copy has only older commits of {}: {why}", work.key)
+                        } else {
+                            format!("The commits of {} are not in the copy: {why}", work.key)
+                        });
+                        works.extend(older.cloned());
+                    }
+                },
+            }
+        }
+        let is_unread = |id: &ProjectId| plan.unread.contains(id);
+        works.extend(kept.into_iter().filter(|kept| is_unread(&kept.project_id)));
+        let mut projects = plan.projects;
+        for project in projects.iter_mut().filter(|project| is_unread(&project.id)) {
+            if let Some(known) = known.iter().find(|known| known.id == project.id) {
+                project.origin.clone_from(&known.origin);
             }
         }
         Ok(CopyList {
@@ -224,13 +248,13 @@ impl Copying<'_> {
             copy: plan.copy,
             made_at_ms: plan.made_at_ms,
             take_over_number: plan.take_over_number,
-            projects: plan.projects,
+            projects,
             works,
-            left_out: plan.left_out,
+            left_out,
         })
     }
 
-    async fn take_work(&self, work: CopiedWork) -> Result<Option<KeptWork>, CommandError> {
+    async fn take_work(&self, work: &CopiedWork) -> Result<Result<KeptWork, String>, CommandError> {
         let file = self.folder.bundle(work.task_id, &work.mark);
         let new = file.with_extension("new");
         let mut at = 0;
@@ -243,7 +267,7 @@ impl Copying<'_> {
                 return Err(unexpected());
             };
             match part {
-                CommitsPart::Gone => return Ok(None),
+                CommitsPart::NotRead { why } => return Ok(Err(why)),
                 CommitsPart::Secret { file } => {
                     break (String::new(), String::new(), KeptCommits::Secret { file });
                 }
@@ -272,11 +296,11 @@ impl Copying<'_> {
         if !matches!(commits, KeptCommits::Secret { .. }) && !is_commit(&head) {
             return Err(unexpected());
         }
-        Ok(Some(KeptWork {
+        Ok(Ok(KeptWork {
             task_id: work.task_id,
             project_id: work.project_id,
-            key: work.key,
-            mark: work.mark,
+            key: work.key.clone(),
+            mark: work.mark.clone(),
             base,
             head,
             commits,

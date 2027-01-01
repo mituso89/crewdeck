@@ -46,10 +46,6 @@ struct ChangedRef {
     now: String,
 }
 
-fn origin_ref(base: &str) -> String {
-    format!("refs/remotes/origin/{base}")
-}
-
 fn task_of(reference: &str) -> Option<TaskId> {
     reference
         .strip_prefix(&branch_ref(LOCAL_PREFIX))
@@ -123,10 +119,16 @@ impl Git {
     }
 
     pub async fn bundle_work(&self, task_id: TaskId, file: &Path) -> Result<CopiedCommits> {
-        let worktree = self.open_worktree(task_id).await?;
-        let branch = branch_ref(&worktree.local_branch());
-        let head = self.rev_parse(&self.repo, &branch).await?;
-        let base = worktree.base;
+        self.carry_if_needed(task_id).await?;
+        let branch = Self::local_branch_name(task_id);
+        let head = self
+            .commit_of(&branch_ref(&branch))
+            .await?
+            .ok_or_else(|| Error::NotOwned {
+                task_id,
+                reason: "the task branch is missing".to_owned(),
+            })?;
+        let base = self.configured_base(&branch, task_id).await?;
         let mut known = argv![
             "--not",
             format!("--glob={REMOTE_HEADS_PREFIX}*"),
@@ -307,12 +309,23 @@ impl Git {
 
     pub async fn copied_base_fits(&self, base: &str) -> Result<()> {
         self.validate_base_name(base).await?;
-        for reference in [self.base_ref(base).await?, origin_ref(base)] {
-            if self.commit_of(&reference).await?.is_some() {
-                return Ok(());
+        match self.find_base(base).await? {
+            Some(_) => Ok(()),
+            None => Err(Error::BaseNotFound(base.to_owned())),
+        }
+    }
+
+    async fn find_base(&self, base: &str) -> Result<Option<(String, String)>> {
+        for reference in [
+            self.base_ref(base).await?,
+            format!("refs/remotes/origin/{base}"),
+            format!("{REMOTE_HEADS_PREFIX}{base}"),
+        ] {
+            if let Some(commit) = self.commit_of(&reference).await? {
+                return Ok(Some((reference, commit)));
             }
         }
-        Err(Error::BaseNotFound(base.to_owned()))
+        Ok(None)
     }
 
     pub async fn copied_work_fits(&self, head: &str, bundle: Option<&Path>) -> Result<bool> {
@@ -367,10 +380,10 @@ impl Git {
     }
 
     async fn take_base_from_origin(&self, base: &str) -> Result<()> {
-        if self.commit_of(&self.base_ref(base).await?).await?.is_some() {
-            return Ok(());
-        }
-        if let Some(commit) = self.commit_of(&origin_ref(base)).await? {
+        let here = self.base_ref(base).await?;
+        if let Some((found, commit)) = self.find_base(base).await?
+            && found != here
+        {
             self.run(
                 &self.repo,
                 argv!["update-ref", branch_ref(base), commit, ""],
