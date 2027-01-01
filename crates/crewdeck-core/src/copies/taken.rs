@@ -211,6 +211,7 @@ impl Taken {
             not_told_because: locked(&self.not_told_because)
                 .clone()
                 .filter(|_| !told.done),
+            not_opened_because: None,
             there: told.there.clone(),
         }
     }

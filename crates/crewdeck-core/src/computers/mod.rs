@@ -95,6 +95,7 @@ fn refused(error: impl std::fmt::Display) -> CommandError {
 }
 
 fn taken_of(place: &Place) -> Result<Arc<Taken>, CommandError> {
+    place.refuse_not_opened()?;
     place
         .taken
         .clone()
@@ -266,6 +267,7 @@ impl Computers {
 
     pub fn check_again(&self, id: ComputerId) -> Result<Vec<ComputerView>, CommandError> {
         let place = self.place(id)?;
+        place.refuse_not_opened()?;
         place.show(ComputerConnection::Connecting);
         place.wake.notify_one();
         Ok(self.list())
@@ -292,6 +294,7 @@ impl Computers {
     pub async fn remove(&self, id: ComputerId) -> Result<Vec<ComputerView>, CommandError> {
         let _changing = self.changing.lock().await;
         let place = self.place(id)?;
+        place.refuse_not_opened()?;
         if let Some(taken) = &place.taken {
             let open = taken.open_tasks().await?;
             if open > 0 {
@@ -335,6 +338,7 @@ impl Computers {
     ) -> Result<Vec<ComputerView>, CommandError> {
         let _changing = self.changing.lock().await;
         let place = self.place(id)?;
+        place.refuse_not_opened()?;
         if place.taken.is_some() {
             return Err(refused("the work of this computer was taken over"));
         }
@@ -448,13 +452,12 @@ impl Computers {
         match Taken::open(self.parts.clone(), folder, copied_at_ms).await {
             Ok(taken) => {
                 self.take_overs.add(&taken);
-                let place = self.new_place(
-                    computer,
-                    ComputerConnection::Connecting,
-                    seen,
-                    None,
-                    Some(Arc::clone(&taken)),
-                );
+                let kept = KeptPart {
+                    copy: self.kept_copy(computer.id, None),
+                    taken: Some(Arc::clone(&taken)),
+                    not_opened: None,
+                };
+                let place = self.new_place(computer, ComputerConnection::Connecting, seen, kept);
                 let telling = tell_the_old_one(
                     self.setup.clone(),
                     self.device_id,
@@ -468,12 +471,13 @@ impl Computers {
                 }
             }
             Err(error) => {
+                let why = format!(
+                    "The work that was taken over could not be opened: {}; start crewdeck again to try once more.",
+                    error.message.trim_end_matches('.')
+                );
                 let problem = ComputerConnection::NotConnected {
                     problem: ComputerProblem {
-                        message: format!(
-                            "The work that was taken over could not be opened: {}",
-                            error.message
-                        ),
+                        message: why.clone(),
                         command: None,
                         update: None,
                         versions_differ: false,
@@ -482,8 +486,13 @@ impl Computers {
                     trying_again: false,
                     public_host: None,
                 };
+                let kept = KeptPart {
+                    copy: self.kept_copy(computer.id, None),
+                    taken: None,
+                    not_opened: Some(why),
+                };
                 Kept {
-                    place: self.new_place(computer, problem, seen, None, None),
+                    place: self.new_place(computer, problem, seen, kept),
                     keeping: tokio::spawn(std::future::pending()),
                     telling: None,
                 }
@@ -510,7 +519,12 @@ impl Computers {
         copied: Option<Option<i64>>,
         first: Option<FirstLook>,
     ) -> Kept {
-        let place = self.new_place(computer, connection, seen, copied, None);
+        let kept = KeptPart {
+            copy: self.kept_copy(computer.id, copied),
+            taken: None,
+            not_opened: None,
+        };
+        let place = self.new_place(computer, connection, seen, kept);
         Kept {
             keeping: tokio::spawn(self.keeper(&place).keep_connected(first)),
             place,
@@ -518,19 +532,17 @@ impl Computers {
         }
     }
 
+    fn kept_copy(&self, id: ComputerId, copied: Option<Option<i64>>) -> KeptCopy {
+        KeptCopy::new(CopyFolder::of(&self.parts.data_dir, id), copied)
+    }
+
     fn new_place(
         &self,
         computer: Computer,
         connection: ComputerConnection,
         seen: Option<Seen>,
-        copied: Option<Option<i64>>,
-        taken: Option<Arc<Taken>>,
+        kept: KeptPart,
     ) -> Arc<Place> {
-        let folder = CopyFolder::of(&self.parts.data_dir, computer.id);
-        let kept = KeptPart {
-            copy: KeptCopy::new(folder, copied),
-            taken,
-        };
         Arc::new(Place::new(
             computer,
             connection,

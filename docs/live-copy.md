@@ -174,5 +174,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - After a take over, when a second target was already merged and crewdeck refuses to push a later fix for it because the branch `crewdeck/second/<task-id>` has commits that it did not push, check that nobody else pushed there, then delete that branch on origin and try again.
 - When a target branch is rewritten or deleted on origin after the commits of a task were copied, the copy of that task can miss commits until the task gets a new commit.
 - When a task starts from commits with a file such as `.env` that were not on origin when crewdeck last fetched, its commits are not in the copy until it gets a new commit after the next fetch, and the row names the task.
+- When taken over work cannot be opened, for example because the disk is full, its row stays until a start of crewdeck can open it, and its files are in the folder `taken-over` of the data folder.
+- While taken over work cannot be opened, the old computer does not hear of the take over, so do not add that computer again before a start has opened the work.
 - A taken over crewdeck does not keep this computer awake.
 - Each new copy writes the whole database file on this computer again, also when little was sent.

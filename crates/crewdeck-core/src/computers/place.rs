@@ -2,8 +2,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crewdeck_store::Store;
 use crewdeck_types::{
-    CommandError, Computer, ComputerConnection, ComputerView, CoreAnswer, CoreCommand, CoreReply,
-    CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer, OtherConversation, RequestId,
+    CommandError, Computer, ComputerConnection, ComputerCopy, ComputerView, CoreAnswer,
+    CoreCommand, CoreReply, CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer,
+    OtherConversation, RequestId,
 };
 use tokio::sync::{Notify, watch};
 
@@ -77,6 +78,7 @@ struct Shown {
 pub(super) struct KeptPart {
     pub copy: KeptCopy,
     pub taken: Option<Arc<Taken>>,
+    pub not_opened: Option<String>,
 }
 
 pub(super) struct Place {
@@ -85,6 +87,7 @@ pub(super) struct Place {
     pub look_again: Notify,
     pub copy: KeptCopy,
     pub taken: Option<Arc<Taken>>,
+    not_opened: Option<String>,
     pub signals: Signals,
     store: Arc<Store>,
     shown: Mutex<Shown>,
@@ -100,11 +103,16 @@ impl Place {
         store: Arc<Store>,
         signals: Signals,
     ) -> Self {
-        let KeptPart { copy, taken } = kept;
+        let KeptPart {
+            copy,
+            taken,
+            not_opened,
+        } = kept;
         Self {
             computer,
             copy,
             taken,
+            not_opened,
             wake: Notify::new(),
             look_again: Notify::new(),
             store,
@@ -125,9 +133,21 @@ impl Place {
     }
 
     pub fn view(&self) -> ComputerView {
-        let (address, copy) = match &self.taken {
-            Some(taken) => (taken.told().address, taken.view()),
-            None => (
+        let (address, copy) = match (&self.taken, &self.not_opened) {
+            (Some(taken), _) => (taken.told().address, taken.view()),
+            (None, Some(why)) => (
+                self.computer.address.clone(),
+                ComputerCopy::TakenOver {
+                    copied_at_ms: None,
+                    projects: Vec::new(),
+                    working: false,
+                    told: false,
+                    not_told_because: None,
+                    not_opened_because: Some(why.clone()),
+                    there: None,
+                },
+            ),
+            (None, None) => (
                 self.computer.address.clone(),
                 self.copy.view(self.is_live()),
             ),
@@ -138,6 +158,15 @@ impl Place {
             address,
             connection: self.shown().connection.clone(),
             copy,
+        }
+    }
+
+    pub fn refuse_not_opened(&self) -> Result<(), CommandError> {
+        match &self.not_opened {
+            Some(why) => Err(CommandError {
+                message: why.clone(),
+            }),
+            None => Ok(()),
         }
     }
 

@@ -78,6 +78,7 @@ pub enum ComputerCopy {
         working: bool,
         told: bool,
         not_told_because: Option<String>,
+        not_opened_because: Option<String>,
         there: Option<TakenOver>,
     },
 }

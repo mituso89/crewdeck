@@ -1475,6 +1475,65 @@ async fn a_crewdeck_that_still_runs_is_not_taken_over_and_the_row_says_why_it_wa
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn taken_over_work_that_cannot_be_opened_stays_until_a_start_opens_it() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+    assert_eq!(two.project().open_tasks, 1);
+    two.here.stop().await;
+    let taken = two.side.path("here/taken-over").join(two.id.to_string());
+    let list: Value = serde_json::from_slice(&fs::read(taken.join("copy.json")).unwrap()).unwrap();
+    let database = taken.join(format!("{}.db", list["copy"].as_str().unwrap()));
+    let whole = fs::read(&database).unwrap();
+    let damaged = b"this is not a database".repeat(100);
+    fs::write(&database, &damaged).unwrap();
+
+    two.start_here_again().await;
+    let rows = || {
+        let store = Store::open(two.side.path("here/crewdeck.db")).unwrap();
+        let reader = store.reader().unwrap();
+        (reader.computers().unwrap(), reader.kept_copies().unwrap())
+    };
+    let files = || {
+        let mut files = files_in(&taken);
+        files.sort();
+        files
+    };
+    let (shown, saved, kept) = (two.here.list(), rows(), files());
+    let refused = [
+        two.here.remove(two.id).await.err(),
+        two.here.set_copy(two.id, true).await.err(),
+        two.here.set_copy(two.id, false).await.err(),
+        two.here.check_again(two.id).err(),
+    ];
+    for error in refused {
+        let message = error.unwrap().message;
+        assert!(
+            message.contains("start crewdeck again to try once more"),
+            "{message}"
+        );
+    }
+    let ComputerCopy::TakenOver {
+        not_opened_because: Some(why),
+        ..
+    } = &shown[0].copy
+    else {
+        panic!("{shown:?}");
+    };
+    assert!(why.contains("could not be opened"), "{why}");
+    assert_eq!(two.here.list(), shown);
+    assert_eq!((rows(), files()), (saved, kept));
+    assert_eq!(fs::read(&database).unwrap(), damaged);
+    two.here.stop().await;
+
+    fs::write(&database, whole).unwrap();
+    two.start_here_again().await;
+    assert_eq!(two.project().open_tasks, 1);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_stops_answering_after_a_version_difference_can_be_taken_over() {
     let mut two = TwoComputers::with_a_copy().await;
     two.here.stop().await;

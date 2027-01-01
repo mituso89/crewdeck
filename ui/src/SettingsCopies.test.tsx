@@ -219,6 +219,19 @@ describe("work that was taken over", () => {
     expect(text()).not.toContain("The last try failed");
   });
 
+  it("shows only why it could not be opened, without anything to press", async () => {
+    const why = "The work that was taken over could not be opened: the disk is full; start crewdeck again to try once more.";
+    const address = "taken-over:c1";
+    const connection: ComputerConnection = { ...away, problem: { ...away.problem, message: why }, tryingAgain: false };
+    list = [{ id: "c1", name: "mac-mini (taken over)", address, connection, copy: takenOver({ projects: [], notOpenedBecause: why }) }];
+    await act(async () => root.render(<Section />));
+    const row = [...container.querySelectorAll(".settings-row")].find((item) => item.textContent?.includes("mac-mini (taken over)"));
+    expect(row?.textContent).toContain("Not opened");
+    expect(row?.textContent).toContain(why);
+    expect(row?.textContent).not.toContain(address);
+    expect(row?.querySelectorAll("button, input")).toHaveLength(0);
+  });
+
   it("does not say that the old crewdeck is gone when it stopped without a list", async () => {
     await render(takenOver({ working: true, told: true, there: null }));
     expect(text()).toContain("mac-mini knows and has stopped.");

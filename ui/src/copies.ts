@@ -46,11 +46,18 @@ export function takeOverText(name: string, copiedAtMs: number, now: number): str
   return `The tasks, cards and conversation of ${name} open here, as they were at ${seenText(copiedAtMs, now)}, and the work goes on here. When ${name} hears of this, it stops. Keys and sign-ins do not come along.`;
 }
 
-export function takenOverChip({ working }: TakenOverCopy): StatusChipView {
+export function takenOverChip({ working, notOpenedBecause }: TakenOverCopy): StatusChipView {
+  if (notOpenedBecause) {
+    return { label: "Not opened", tone: "hot" };
+  }
   return working ? { label: "Works here now", tone: "accent" } : { label: "Needs a folder", tone: "hot" };
 }
 
-export function takenOverSentence({ copiedAtMs, told, notToldBecause }: TakenOverCopy, address: string, now: number): string {
+export function takenOverSentence(copy: TakenOverCopy, address: string, now: number): string {
+  const { copiedAtMs, told, notToldBecause, notOpenedBecause } = copy;
+  if (notOpenedBecause) {
+    return notOpenedBecause;
+  }
   const from = typeof copiedAtMs === "number" ? `Taken over from the copy of ${seenText(copiedAtMs, now)}.` : "Taken over from its copy.";
   if (!told) {
     const why = notToldBecause ? ` The last try failed: ${notToldBecause}` : "";

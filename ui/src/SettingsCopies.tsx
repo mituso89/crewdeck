@@ -230,9 +230,11 @@ export function TakenOverRow({ computer, copy, actions }: TakenOverRowProps) {
             </button>
           </>
         ) : (
-          <button type="button" className="btn ghost" aria-label={`Remove ${name}`} onClick={() => setRemoving(true)}>
-            Remove
-          </button>
+          !copy.notOpenedBecause && (
+            <button type="button" className="btn ghost" aria-label={`Remove ${name}`} onClick={() => setRemoving(true)}>
+              Remove
+            </button>
+          )
         )
       }
     >
