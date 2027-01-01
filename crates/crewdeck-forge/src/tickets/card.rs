@@ -15,7 +15,7 @@ use super::{NewTicket, StateChange, refused};
 use crate::Result;
 use crate::azure::work_items::{Iteration, WorkItem};
 use crate::card::escape_html;
-use crate::text::{plural, shorten};
+use crate::text::{plural, same_name, shorten};
 
 const SHOWN_ITERATIONS: usize = 4;
 const LABEL_MAX_CHARS: usize = 60;
@@ -240,9 +240,10 @@ impl IterationChoice {
 fn place_of_named(iterations: &[Iteration], named: &str) -> Result<usize> {
     let forms: [fn(&Iteration) -> Option<&str>; 3] =
         [|iteration| Some(&iteration.path), inside, last_part];
-    let found = forms
+    let exactly: fn(&str, &str) -> bool = |one, other| one == other;
+    let found = [exactly, same_name]
         .into_iter()
-        .map(|form| fitting(iterations, form, named))
+        .flat_map(|same| forms.map(|form| fitting(iterations, |text| same(text, named), form)))
         .find(|found| !found.is_empty())
         .unwrap_or_default();
     match found.as_slice() {
@@ -265,15 +266,12 @@ fn place_of_named(iterations: &[Iteration], named: &str) -> Result<usize> {
 
 fn fitting(
     iterations: &[Iteration],
+    is_named: impl Fn(&str) -> bool,
     form: fn(&Iteration) -> Option<&str>,
-    named: &str,
 ) -> Vec<usize> {
-    let fits = |iteration: &Iteration| {
-        form(iteration).is_some_and(|text| text.eq_ignore_ascii_case(named))
-    };
     (0..)
         .zip(iterations)
-        .filter_map(|(index, iteration)| fits(iteration).then_some(index))
+        .filter_map(|(index, iteration)| form(iteration).is_some_and(&is_named).then_some(index))
         .collect()
 }
 
@@ -282,7 +280,7 @@ fn path_to_pass<'a>(iterations: &[Iteration], iteration: &'a Iteration) -> &'a s
         .filter(|shown| {
             iterations
                 .iter()
-                .all(|other| !other.path.eq_ignore_ascii_case(shown))
+                .all(|other| !same_name(&other.path, shown))
         })
         .unwrap_or(&iteration.path)
 }
@@ -598,6 +596,21 @@ mod tests {
             assert_eq!(first_listed(&twice, named), path);
             assert_eq!(first_listed(&twice, &path), path);
         }
+    }
+
+    #[test]
+    fn a_sprint_name_with_an_accent_is_found_in_any_case_and_an_exact_one_wins() {
+        let mut all = vec![
+            iteration("Shop", None),
+            iteration("Shop\\Quý 1\\Đợt 12", None),
+            iteration("Shop\\Later", None),
+        ];
+        for named in ["đợt 12", "quý 1\\đợt 12", "shop\\QUÝ 1\\ĐỢT 12"] {
+            assert_eq!(first_listed(&all, named), "Shop\\Quý 1\\Đợt 12", "{named}");
+        }
+        all.push(iteration("Shop\\đợt 12", None));
+        assert_eq!(first_listed(&all, "đợt 12"), "Shop\\đợt 12");
+        assert_eq!(first_listed(&all, "Đợt 12"), "Shop\\Quý 1\\Đợt 12");
     }
 
     #[test]

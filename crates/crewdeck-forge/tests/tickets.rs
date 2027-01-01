@@ -248,6 +248,33 @@ async fn a_ticket_of_another_project_is_neither_read_nor_linked() {
 }
 
 #[tokio::test]
+async fn a_project_name_with_an_accent_can_be_typed_in_another_case() {
+    let fixture = Fixture::new().await;
+    {
+        let mut board = fixture.server.board();
+        board.project_path = "/%C4%91%C6%A1n%20h%C3%A0ng/_apis/wit/";
+        board.items.get_mut(&OWN).unwrap().fields["System.TeamProject"] = "Đơn hàng".into();
+    }
+    let settings = TicketSettings {
+        project_id: fixture.project,
+        organization: fixture.server.organization.clone(),
+        azure_project: "đơn hàng".to_owned(),
+        send_comments: true,
+    };
+    let writer = fixture.store.writer();
+    writer.set_ticket_settings(settings).await.unwrap();
+
+    let read = fixture.tickets.read(fixture.project, OWN).await.unwrap();
+    assert_eq!(read["ticket"]["number"], OWN);
+    let other = fixture.tickets.read(fixture.project, 4200).await;
+    assert!(other.unwrap_err().to_string().contains("is not in"));
+    let linked = fixture.tickets.link(fixture.task, None, OWN, None).await;
+    linked.unwrap();
+    let write = ended(fixture.comment(None, TEXT).await);
+    assert_eq!(write.result, Some(TicketWriteResult::Sent));
+}
+
+#[tokio::test]
 async fn a_comment_on_the_own_ticket_goes_by_itself_and_once_for_each_message() {
     let fixture = Fixture::linked().await;
     let write = ended(fixture.comment_for(fixture.message, TEXT).await);

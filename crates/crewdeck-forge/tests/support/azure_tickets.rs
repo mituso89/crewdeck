@@ -39,6 +39,7 @@ pub struct Item {
 
 #[derive(Debug)]
 pub struct Board {
+    pub project_path: &'static str,
     pub items: BTreeMap<u64, Item>,
     pub on_write: OnWrite,
     pub accepts_token: bool,
@@ -78,6 +79,7 @@ impl FakeTickets {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let board = Arc::new(Mutex::new(Board {
+            project_path: PROJECT_PATH,
             items: BTreeMap::from([
                 (4312, item("Bug", "Totals are wrong", PROJECT)),
                 (4200, item("Task", "Update the report", PROJECT)),
@@ -317,7 +319,7 @@ async fn answer(
         .map(|(_, rest)| format!("/{rest}"))
         .unwrap();
     let path = path
-        .strip_prefix(PROJECT_PATH)
+        .strip_prefix(board.project_path)
         .unwrap_or_else(|| panic!("unexpected address {uri}"));
     let sent = || serde_json::from_slice::<Value>(&body).unwrap();
     if method != Method::GET && path != "wiql" {

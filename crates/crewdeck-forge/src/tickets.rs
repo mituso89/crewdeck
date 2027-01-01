@@ -22,6 +22,7 @@ use url::Url;
 use crate::azure::project_name;
 use crate::azure::work_items::{NewWorkItem, TextField, WorkItem, WorkItems, work_item_page};
 use crate::connection::{Connections, code_host_address};
+use crate::text::same_name;
 use crate::web::{ANSWER_TIMEOUT, Failure};
 use crate::{Error, READ_ATTEMPTS, READ_DELAY, Result};
 
@@ -625,7 +626,10 @@ fn no_tickets() -> Error {
 
 fn one_of(asked: &str, known: &[String], explain: impl FnOnce(String) -> String) -> Result<String> {
     let asked = asked.trim();
-    let found = known.iter().find(|name| name.eq_ignore_ascii_case(asked));
+    let found = known
+        .iter()
+        .find(|name| *name == asked)
+        .or_else(|| known.iter().find(|name| same_name(name, asked)));
     match found {
         Some(name) => Ok(name.clone()),
         None => Err(refused(format!(
@@ -679,4 +683,18 @@ fn read_back<T: for<'de> Deserialize<'de>>(write: &TicketWrite) -> Result<T> {
             write.id
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_of;
+
+    #[test]
+    fn a_state_is_found_in_any_case_and_an_exact_one_wins() {
+        let known = ["đang làm", "Đang làm"].map(str::to_owned);
+        let found = |asked: &str| one_of(asked, &known, |known| known).unwrap();
+        assert_eq!(found("Đang làm"), "Đang làm");
+        assert_eq!(found("ĐANG LÀM"), "đang làm");
+        one_of("Xong", &known, |known| known).unwrap_err();
+    }
 }

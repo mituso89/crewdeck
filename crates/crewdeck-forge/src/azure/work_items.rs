@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{API_FOLDER, List, VERSION, api};
 use crate::connection::Connection;
+use crate::text::same_name;
 use crate::web::{Failure, WebApi, encoded};
 use crate::{Error, Result};
 
@@ -118,10 +119,7 @@ impl WorkItems {
 
     pub(crate) async fn read(&self, id: u64) -> Result<WorkItem> {
         let item: RawItem = self.get(&format!("workitems/{id}"), &[]).await?;
-        if !item
-            .text("System.TeamProject")
-            .eq_ignore_ascii_case(&self.project)
-        {
+        if !same_name(item.text("System.TeamProject"), &self.project) {
             return Err(Error::TicketElsewhere {
                 ticket: id,
                 project: self.project.clone(),

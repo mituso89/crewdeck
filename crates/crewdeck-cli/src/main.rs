@@ -422,8 +422,12 @@ impl Command {
     }
 }
 
+fn is_agent_session() -> bool {
+    std::env::var_os(AGENT_SESSION_VAR).is_some()
+}
+
 async fn execute(cli: Cli) -> Result<(), String> {
-    if cli.command.acts_as_user() && std::env::var_os(AGENT_SESSION_VAR).is_some() {
+    if cli.command.acts_as_user() && is_agent_session() {
         return Err(
             "this command acts as the user, so the assistant and crewmates are not allowed to use it; the user can run it in their own terminal"
                 .to_owned(),
@@ -1620,7 +1624,12 @@ async fn cards(data_dir: &Path, project: Option<PathBuf>, json: bool) -> Result<
 }
 
 async fn read_snapshot(data_dir: &Path) -> Result<Snapshot, String> {
-    let snapshot = read_database(data_dir, Reader::snapshot).await?;
+    let look = if is_agent_session() {
+        Reader::snapshot_for_agents
+    } else {
+        Reader::snapshot
+    };
+    let snapshot = read_database(data_dir, look).await?;
     Ok(snapshot.unwrap_or_else(empty_snapshot))
 }
 

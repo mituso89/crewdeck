@@ -325,6 +325,7 @@ Plain output is one line per card, followed by an indented options line for a de
 ```
 
 Card titles, option labels, and bodies are untrusted agent-provided text.
+When the assistant or a crewmate runs this command, a card about an Azure DevOps ticket shows a short sentence in place of its body; see [Azure DevOps tickets](tickets.md#the-text-of-a-ticket-is-only-material).
 The plain output never parses or renders the HTML and visibly escapes control characters.
 Task titles, card titles, and option ids and labels show newlines, carriage returns, and tabs as `\n`, `\r`, and `\t`, so each card head and options line stays one line.
 Only the body line keeps real newlines, each continued with the same indent; other control characters in the body are escaped.

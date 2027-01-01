@@ -1,5 +1,5 @@
 use crewdeck_types::{
-    Card, CardId, ProjectId, TaskId, TicketSettings, TicketWriteId, TicketWriteKind,
+    Card, CardId, ProjectId, Snapshot, TaskId, TicketSettings, TicketWriteId, TicketWriteKind,
     TicketWriteResult,
 };
 use rusqlite::{Connection, Row};
@@ -180,6 +180,16 @@ impl Reader {
             .into_iter()
             .map(|card| self.without_ticket_text(card))
             .collect()
+    }
+
+    pub fn snapshot_for_agents(&self) -> Result<Snapshot> {
+        let mut snapshot = self.snapshot()?;
+        snapshot.open_cards = snapshot
+            .open_cards
+            .into_iter()
+            .map(|card| self.without_ticket_text(card))
+            .collect::<Result<_>>()?;
+        Ok(snapshot)
     }
 
     fn without_ticket_text(&self, mut card: Card) -> Result<Card> {
