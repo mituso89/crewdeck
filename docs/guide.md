@@ -213,6 +213,7 @@ A project is a folder on this computer that is a git repository.
 2. Open the Projects section.
    When crewdeck has no project, the `Add a project` button of the first start, or `Add a project to start` at the bottom of the window later, does steps 1 and 2 at once and returns to the main screen after the project is added.
 3. Type the repository path, or choose `Choose folder` and pick it.
+   To clone a repository instead, or to add a project on another computer, see [The computer a project runs on](runs-on.md#add-a-project).
 4. Choose `Add`.
 
 If the folder is inside a repository rather than at its root, crewdeck uses the repository root.
@@ -461,6 +462,9 @@ The switch `Let my other computers in` in the same place is for the other direct
 It lets anyone who can sign in to this computer over SSH as you use this crewdeck from another computer.
 
 [Your other computers](computers.md) explains how to add one, what the switch allows, how crewdeck protects it, and what to do when a computer does not connect.
+
+A project can run on one of them.
+[The computer a project runs on](runs-on.md) explains how to add a project there, what happens to messages while that computer is out of reach, how to change the computer of a project, and how to sign in there.
 
 ## Required checks
 
@@ -1889,6 +1893,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
 - Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so does [showing them in one window](one-window.md#limits).
+- Projects that [run on another computer](runs-on.md) have their own list of [limits](runs-on.md#limits).
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.
 - crewdeck cannot wake a sleeping computer.

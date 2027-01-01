@@ -28,10 +28,12 @@ crewdeck sends it to the computer that the task belongs to, and that computer do
 To send a message, pick the project in the message box.
 A project on another computer shows the name of the computer after its own name, for example `harbor (mac-mini)`.
 The assistant of that computer gets the message.
+You choose the computer of a project when you add it; see [The computer a project runs on](runs-on.md).
 
-If the connection breaks while you send something, crewdeck cannot always know whether it arrived.
+If the connection breaks while you answer or change something, crewdeck cannot always know whether it arrived.
 It then says so, and does not send it a second time by itself.
 Look at the task before you try again.
+A message to the assistant waits instead, and never arrives twice; see [When that computer is out of reach](runs-on.md#when-that-computer-is-out-of-reach).
 
 ## Settings of another computer
 
@@ -40,6 +42,7 @@ Choose the computer there, and the page shows and changes the settings of crewde
 
 - Type the full path of a folder when you add a project there; crewdeck cannot open a folder window for another computer.
 - Commands that you copy from this page, for example to sign in to an agent, must run on that computer.
+  Settings > Computers shows [commands that sign in there from this computer](runs-on.md#sign-ins-on-another-computer).
 - A service key that you type is sent over the SSH connection and kept in the key store of that computer.
   This computer does not keep it.
 - Keyboard, Computers and updates of the app belong to this window, so they are only in the settings of this computer.
@@ -64,7 +67,8 @@ crewdeck keeps showing what the computer last showed, with the time.
 The name gets a dashed line and the time, and the task board says which computer is out of reach.
 
 You can read its cards, tasks and conversation, but you cannot change anything there.
-Answers, notes and requests are off, and a message to one of its projects is not sent; the text stays in the message box.
+Answers and notes are off.
+A message to one of its projects [waits in a list](runs-on.md#when-that-computer-is-out-of-reach) until the computer is connected again.
 A task record that is already open stays open.
 Another one, the changes of a merge card and its settings can be opened when the computer is connected again.
 
