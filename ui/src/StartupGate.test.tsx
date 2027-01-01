@@ -17,6 +17,8 @@ vi.mock("./ipc", async (importOriginal) => {
     retryStartup: vi.fn(),
     snapshot: vi.fn(),
     onStoreChanged: vi.fn(),
+    updateView: vi.fn(),
+    onUpdateChanged: vi.fn(),
   };
 });
 
@@ -96,6 +98,20 @@ describe("StartupGate", () => {
     });
     expect(container.textContent).toContain("lock file cannot be read");
     expect(container.textContent).not.toContain("Still in use");
+    await act(async () => root.unmount());
+  });
+
+  it("says that a newer crewdeck made the data and offers the update", async () => {
+    startupMock.mockResolvedValue({ kind: "newerData", folder: "/data/crewdeck" });
+    const ipc = await ipcModule();
+    vi.mocked(ipc.updateView).mockResolvedValue({ version: "0.7.0", block: null, step: { kind: "idle" } });
+    vi.mocked(ipc.onUpdateChanged).mockResolvedValue(() => {});
+    const { container, root } = await renderGate();
+    expect(container.textContent).toContain("A newer crewdeck made the data in this folder");
+    expect(container.textContent).toContain("/data/crewdeck");
+    expect(container.textContent).toContain("crewdeck 0.7.0 is installed.");
+    expect(container.textContent).toContain("Check for updates");
+    expect(container.textContent).not.toContain("Retry");
     await act(async () => root.unmount());
   });
 

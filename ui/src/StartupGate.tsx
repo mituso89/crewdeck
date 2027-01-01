@@ -4,6 +4,7 @@ import type { StartupView } from "@contract";
 
 import { App } from "./App";
 import { errorText, retryStartup, startup } from "./ipc";
+import { UpdatesRow } from "./SettingsUpdates";
 
 export function StartupGate() {
   const [view, setView] = useState<StartupView | null>(null);
@@ -57,6 +58,21 @@ export function StartupGate() {
             ) : (
               stillBusy && !retrying && <p className="startup-still">Still in use</p>
             )}
+          </div>
+        </section>
+      </main>
+    );
+  }
+
+  if (view?.kind === "newerData") {
+    return (
+      <main className="win">
+        <section className="startup-notice" aria-label="Data folder startup">
+          <div className="startup-content">
+            <h1>A newer crewdeck made the data in this folder</h1>
+            <p className="startup-folder">{view.folder}</p>
+            <p>This crewdeck is too old to open it, and changed nothing. Update it first.</p>
+            <UpdatesRow />
           </div>
         </section>
       </main>

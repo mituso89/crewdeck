@@ -82,6 +82,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   font-size: 12px;
   overflow-wrap: anywhere;
 }
+.startup-content > p:not([class]) { margin: 0 0 20px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.startup-content .settings-row { text-align: left; }
 .startup-still {
   margin: 10px 0 0;
   color: var(--faint);
@@ -1663,6 +1665,18 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   line-height: 1.42;
   overflow-wrap: anywhere;
 }
+
+.update-there {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+.update-there > span { flex: 1 1 240px; }
 
 .hook-title { overflow-wrap: anywhere; }
 .hook-command {

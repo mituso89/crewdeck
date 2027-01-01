@@ -74,6 +74,8 @@ import type {
   TaskRecord,
   TaskStartedAgain,
   UpdateDirection,
+  UpdateComputer,
+  UpdatedComputer,
   UpdateView,
 } from "@contract";
 
@@ -294,6 +296,10 @@ export function computerSuggestions(): Promise<string[]> {
 
 export function addComputer(input: AddComputer): Promise<AddedComputer> {
   return invoke<AddedComputer>("add_computer", { input });
+}
+
+export function updateComputer(input: UpdateComputer): Promise<UpdatedComputer> {
+  return invoke<UpdatedComputer>("update_computer", { input });
 }
 
 export function checkComputer(computerId: string): Promise<ComputerView[]> {
