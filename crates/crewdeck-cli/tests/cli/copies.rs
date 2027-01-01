@@ -144,7 +144,9 @@ impl TwoComputers {
         assert!(said.status.success(), "{said:?}");
 
         let here = computers_with_agents(&side);
-        add(&here, "box").await;
+        if let AddedComputer::NotAdded { problem, .. } = add(&here, "box").await {
+            panic!("the other computer was not added: {problem:?}");
+        }
         let id = here.list()[0].id;
         let two = Self {
             side,
