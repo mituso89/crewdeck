@@ -113,6 +113,7 @@ pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub taken_over: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -328,7 +329,7 @@ where
                         crewdeck_git::Error::NotFound(_) | crewdeck_git::Error::NotOwned { .. }
                     )
                 {
-                    return Err(Error::Worktree { task_id, source });
+                    return Err(self.no_worktree(&git, task_id, source).await);
                 }
                 let created = match saved {
                     Some(saved) => git.create_worktree_from_saved(task_id, saved).await,
@@ -340,7 +341,7 @@ where
                         .open_worktree(task_id)
                         .await
                         .map_err(|source| Error::Worktree { task_id, source })?,
-                    Err(source) => return Err(Error::Worktree { task_id, source }),
+                    Err(source) => return Err(self.no_worktree(&git, task_id, source).await),
                 }
             }
         };
@@ -978,6 +979,23 @@ where
             .inbox
             .steer_crew_session_with_action(session_id, content, assistant_action)
             .await?)
+    }
+
+    async fn no_worktree(&self, git: &Git, task_id: TaskId, source: crewdeck_git::Error) -> Error {
+        let commits_not_here = self.inner.config.taken_over
+            && match &source {
+                crewdeck_git::Error::NotFound(_) => {
+                    matches!(git.has_recorded_base(task_id).await, Ok(false))
+                }
+                crewdeck_git::Error::SavedWorkMissing { .. }
+                | crewdeck_git::Error::SavedWorkChanged { .. } => true,
+                _ => false,
+            };
+        if commits_not_here {
+            Error::CommitsNotHere(task_id)
+        } else {
+            Error::Worktree { task_id, source }
+        }
     }
 
     async fn before_the_cloud(&self, task_id: TaskId) -> Result<()> {

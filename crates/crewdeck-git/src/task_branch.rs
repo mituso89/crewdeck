@@ -60,6 +60,11 @@ impl Git {
             || self.branch_exists(&Self::branch_name(task_id)).await?)
     }
 
+    pub async fn has_recorded_base(&self, task_id: TaskId) -> Result<bool> {
+        let branch = Self::local_branch_name(task_id);
+        Ok(self.configured_base_if_present(&branch).await?.is_some())
+    }
+
     pub async fn local_base(&self, base: &str) -> Result<String> {
         let Some(task_id) = task_of(base) else {
             return Ok(base.to_owned());

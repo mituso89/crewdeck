@@ -16,7 +16,7 @@ use crate::{Error, Reader, Result, Store, Writer, open_read_only};
 const WHOLE_DATABASE: i32 = -1;
 const COPY_BUSY_WAIT: Duration = Duration::from_millis(20);
 const MISSED_TEXT_MAX_CHARS: usize = 200;
-const SESSION_STAYED_THERE: &str = "crewdeck goes on with this work on another computer, and the session of this crewmate stayed on the old one. Its committed work is here; edits that were not committed are not. Start a new crewmate with spawn_crewmate; recover_crewmate cannot bring this one back";
+const SESSION_STAYED_THERE: &str = "crewdeck goes on with this work on another computer, and the session of this crewmate stayed on the old one. Edits that were not committed stayed there too, and recover_crewmate cannot bring this crewmate back. If the commits of its task came along, start a new crewmate with spawn_crewmate. If they did not, the task cannot start again here: settle it as cancelled with settle_task and create a new one with the same brief";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldCopy {

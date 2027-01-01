@@ -145,6 +145,10 @@ impl TakenFolder {
         Self(data_dir.join(TAKEN_FOLDER).join(computer_id.to_string()))
     }
 
+    pub fn is_at(data_dir: &Path) -> bool {
+        data_dir.join(TOLD_FILE).exists()
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }

@@ -381,7 +381,7 @@ async fn a_task_can_start_from_its_saved_commits_on_the_other_computer() {
 }
 
 #[tokio::test]
-async fn saved_commits_never_replace_other_ones_that_are_kept_in_the_folder() {
+async fn saved_commits_are_joined_with_other_ones_that_are_kept_in_the_folder() {
     let saved = Saved::with_files(&["saved.txt"]).await;
     saved.bundle().await.unwrap();
     let here = &saved.both.here;
@@ -389,12 +389,19 @@ async fn saved_commits_never_replace_other_ones_that_are_kept_in_the_folder() {
     git(here.repo(), &["update-ref", &saved.kept_ref(), &own]);
     let before = refs_and_settings(here.repo());
     let (head, bundle) = (&saved.start.start, saved.both.bundle());
-    let restored = here.restore_saved(saved.next, saved.from, "main", head, Some(&bundle));
-    assert!(matches!(
-        restored.await,
-        Err(Error::KeptWorkExists { task_id, .. }) if task_id == saved.from
-    ));
+    let restore = || here.restore_saved(saved.next, saved.from, "main", head, Some(&bundle));
+    let restored = restore().await.unwrap();
+    here.undo_restore(&restored).await.unwrap();
     assert_eq!(refs_and_settings(here.repo()), before);
+
+    restore().await.unwrap();
+    for commit in [&own, head] {
+        let kept = saved.kept_ref();
+        git(here.repo(), &["merge-base", "--is-ancestor", commit, &kept]);
+    }
+    let worktree = here.create_worktree_from_saved(saved.next, &saved.start);
+    let path = worktree.await.unwrap().path;
+    assert_eq!(&git(&path, &["rev-parse", "HEAD"]), head);
 }
 
 #[tokio::test]

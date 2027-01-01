@@ -1565,6 +1565,7 @@ pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolErro
 pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError {
     match error {
         crewdeck_crew::Error::Worktree { .. }
+        | crewdeck_crew::Error::CommitsNotHere(_)
         | crewdeck_crew::Error::TaskHasOpenSession { .. }
         | crewdeck_crew::Error::TaskFinished { .. }
         | crewdeck_crew::Error::UnknownTask(_)

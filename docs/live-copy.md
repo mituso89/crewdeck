@@ -36,6 +36,7 @@ Turning it off, or removing the computer, deletes the copy here.
 
 - Keys, access tokens and the sign-ins of agents.
 - Edits that are not committed, and files that Git ignores.
+  The exception is a task that waits to start from saved work: edits that crewdeck saved in a commit of its own, when it discarded or moved that task, come along with its saved commits.
 - The commits of a task that hold a file such as `.env`, also when a later commit removed it.
   The row names the task.
 - The newest commits of a task that Git cannot read at that moment, for example because its repository is damaged or not there.
@@ -91,11 +92,12 @@ So check first whether the other computer still runs:
 If the folder does not have the commits that a task starts from, or its target branch, crewdeck fetches from origin once.
 When that does not help, it names the task and sets nothing.
 It also removes the task folders and branches it had already made for that try; only what it fetched from origin stays, under `refs/crewdeck/origin`.
-When the folder already keeps other saved commits for the same task, crewdeck names the task and never replaces them.
+When the folder already keeps other saved commits for the same task, for example because the task was moved from there, crewdeck joins both, so none of them is lost.
 Choose the right folder, or get the missing commits there and choose it again.
 
 `Use this folder without them` goes on without the commits of the named tasks.
-The assistant then asks you before it starts such a task from the beginning.
+Such a task cannot start again here, and the assistant is told so.
+It asks you, and then cancels the task and creates a new one with the same brief.
 
 ### Versions
 

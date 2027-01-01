@@ -9,7 +9,7 @@ export type PlainCopy = Exclude<ComputerView["copy"], TakenOverCopy>;
 export const liveCopyCopy: RowCopy = {
   title: "Keep a live copy here",
   sentence:
-    "Its tasks, cards, conversation, attached files and the commits of unfinished tasks. Keys, sign-ins, .env files and edits that are not committed stay there.",
+    "Its tasks, cards, conversation, attached files and the commits of unfinished tasks. Keys, sign-ins, .env files and edits that are not committed stay there, except edits that crewdeck saved in a commit of its own when it discarded or moved a task.",
 };
 
 export const holdersCopy: RowCopy = {

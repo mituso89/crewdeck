@@ -338,7 +338,7 @@ impl Taken {
         let writer = self.core.store.writer();
         if !problems.is_empty() {
             let text = format!(
-                "crewdeck went on with the work of {} on another computer, but not all of it could be brought here:\n{}\nTell the user which tasks lost their commits, and ask before you start one of them from the beginning.",
+                "crewdeck went on with the work of {} on another computer, but not all of it could be brought here:\n{}\nTell the user which tasks lost their commits. Such a task cannot start again here: ask the user, then settle it as cancelled with settle_task and create a new task with the same brief.",
                 work.project.name,
                 problems.join("\n")
             );

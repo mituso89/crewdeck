@@ -338,6 +338,54 @@ impl TwoComputers {
         git.keep_arrived(id, "main", &fork, &head, &head)
             .await
             .unwrap();
+        let saved = SavedStart {
+            from_task_id: id,
+            base: "main".to_owned(),
+            head: head.clone(),
+            start: head,
+        };
+        Self::open_as_moved(&store, &old, saved).await
+    }
+
+    async fn move_there_from(&mut self, folder: &Path) -> (TaskId, [String; 2], String) {
+        let (store, there, old) = self.while_it_is_off().await;
+        let origin = self.side.path("origin.git").display().to_string();
+        let clone = folder.display().to_string();
+        run_git(self.side.dir.path(), &["clone", "-q", &origin, &clone]);
+        let own = Git::new(folder, self.side.path("own-tasks"));
+        let id = TaskId::new();
+        let worktree = own.create_worktree(id, "main").await.unwrap().path;
+        fs::write(worktree.join("hello.txt"), "hello\n").unwrap();
+        run_git(&worktree, &["add", "hello.txt"]);
+        commit_all(&worktree, &["-m", "Add hello.txt"]);
+        fs::write(worktree.join("hello.txt"), EDIT).unwrap();
+
+        let work = own.moving_work(id).await.unwrap();
+        let sent = "refs/heads/sent";
+        run_git(folder, &["update-ref", sent, &work.start]);
+        let harbor = self.side.path("harbor");
+        run_git(&harbor, &["fetch", "-q", &clone, sent]);
+        run_git(folder, &["update-ref", "-d", sent]);
+        there
+            .keep_arrived(id, &work.base, &work.fork, &work.head, &work.start)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let report = own.discard_task(id, &work.head, DiscardUncommitted::Yes);
+        let kept = report.await.unwrap().kept;
+        assert_ne!(kept.head, work.start);
+        let commits = [kept.head, work.start.clone()];
+        let saved = SavedStart {
+            from_task_id: id,
+            base: work.base,
+            head: work.head,
+            start: work.start,
+        };
+        let task = Self::open_as_moved(&store, &old, saved).await;
+        (task, commits, kept.reference)
+    }
+
+    async fn open_as_moved(store: &Store, old: &Task, saved: SavedStart) -> TaskId {
         let writer = store.writer();
         writer
             .transition_task(old.id, TaskState::Cancelled, None)
@@ -348,12 +396,7 @@ impl TwoComputers {
             title: "Moved".to_owned(),
             brief: String::new(),
             moved: MovedHere {
-                saved: SavedStart {
-                    from_task_id: id,
-                    base: "main".to_owned(),
-                    head: head.clone(),
-                    start: head,
-                },
+                saved,
                 key: "HA-7".to_owned(),
                 report: None,
                 answers: Vec::new(),
@@ -366,6 +409,13 @@ impl TwoComputers {
     }
 
     async fn goes_on_with_saved_commits(&mut self, task: TaskId) {
+        self.copy_and_cut_the_power().await;
+        self.take_over_and_clone().await;
+        self.starts_on(task, "Add more.txt\nAdd hello.txt").await;
+        self.here.stop().await;
+    }
+
+    async fn copy_and_cut_the_power(&mut self) {
         self.start_there_again();
         self.start_here_again().await;
         assert_eq!(self.what_is_left_out().await, Vec::<String>::new());
@@ -375,7 +425,9 @@ impl TwoComputers {
         let turns = json!([go_on_with_task(1), quiet, quiet]);
         let script = self.side.path("here/assistant-script.json");
         write_script(&script, "assistant", &["swe-2-1-medium", "sonnet"], &turns);
-        self.take_over_and_clone().await;
+    }
+
+    async fn starts_on(&self, task: TaskId, commits: &str) {
         one_window::seen(&self.here, |view| !view.tasks.is_empty()).await;
         let go_on = CoreCommand::SubmitText(SubmitText {
             project_id: self.project().id,
@@ -387,12 +439,19 @@ impl TwoComputers {
         crate::support::wait_for(
             || {
                 worktree.join("more.txt").exists()
-                    && git_output(&worktree, &["log", "--format=%s", "-2"])
-                        == "Add more.txt\nAdd hello.txt"
+                    && git_output(&worktree, &["log", "--format=%s", "-2"]) == commits
             },
             "the new crewmate to start on the saved commits",
         );
-        self.here.stop().await;
+    }
+
+    async fn choose(&self, folder: &Path, leave_out: bool) -> TakenOverProject {
+        let project = self.project().id;
+        self.here
+            .set_project_folder(self.id, project, folder, leave_out)
+            .await
+            .unwrap();
+        self.project()
     }
 
     async fn start_here_again(&mut self) {
@@ -721,6 +780,77 @@ async fn a_task_that_was_moved_there_starts_on_its_saved_commits_after_the_take_
     let mut two = TwoComputers::with_a_copy().await;
     let task = two.open_a_moved_task().await;
     two.goes_on_with_saved_commits(task).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_with_edits_starts_again_in_the_folder_it_was_moved_from() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let folder = two.side.path("moved-from");
+    let (task, commits, kept) = two.move_there_from(&folder).await;
+    two.copy_and_cut_the_power().await;
+    two.here.take_over(two.id).await.unwrap();
+    let project = two.choose(&folder, false).await;
+    assert_eq!(project.problems, Vec::<String>::new());
+    let saved = git_output(&folder, &["log", "-1", "--format=%s", &commits[1]]);
+    two.starts_on(task, &format!("Add more.txt\n{saved}")).await;
+    let worktree = two.taken_worktrees().join(task.to_string());
+    let hello = fs::read_to_string(worktree.join("hello.txt")).unwrap();
+    assert_eq!(hello, EDIT);
+    for commit in &commits {
+        run_git(&folder, &["merge-base", "--is-ancestor", commit, &kept]);
+    }
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_left_without_its_commits_cannot_start_again_and_can_be_cancelled() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.here.stop().await;
+    let worktrees = two.side.data_dir().join("worktrees");
+    let worktree = worktrees.join(two.task_with_base("main"));
+    run_git(&worktree, &["add", "--force", ".env"]);
+    commit_all(&worktree, &["-m", "With a key"]);
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await.len(), 1);
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    let mut spawn_and_cancel = go_on_with_task(0);
+    let steps = spawn_and_cancel["steps"].as_array_mut().unwrap();
+    steps.push(json!({"type":"mcpCall","tool":"settle_task","arguments":{
+        "taskId":"{{state.tasks.0.task.id}}","outcome":"cancelled","reason":"its commits are gone"
+    }}));
+    let quiet = immediate_turn();
+    let turns = json!([spawn_and_cancel, quiet, quiet]);
+    let script = two.side.path("here/assistant-script.json");
+    write_script(&script, "assistant", &["swe-2-1-medium", "sonnet"], &turns);
+
+    two.here.take_over(two.id).await.unwrap();
+    run_git(
+        two.side.dir.path(),
+        &["clone", "-q", "origin.git", "folder"],
+    );
+    let folder = two.side.path("folder");
+    let refused = two.choose(&folder, false).await;
+    assert_eq!((refused.folder, refused.problems.len()), (None, 1));
+    let accepted = two.choose(&folder, true).await;
+    assert!(accepted.folder.is_some() && accepted.problems.is_empty());
+
+    one_window::seen(&two.here, |view| {
+        let mut tasks = view.tasks.iter();
+        tasks.any(|task| task.state == TaskState::Cancelled)
+    })
+    .await;
+    let log = read_log_lines(&two.side.path("here/assistant.jsonl"));
+    let answer = log
+        .iter()
+        .find(|line| line["type"] == "mcpResult" && line["tool"] == "spawn_crewmate")
+        .unwrap();
+    assert_eq!(answer["result"]["isError"], true);
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("cannot start again here"), "{text}");
+    let prompts = received_prompts(&log).join("\n");
+    assert!(prompts.contains("cannot start again here"), "{prompts}");
+    two.here.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -314,7 +314,7 @@ impl Git {
         self.take_base_from_origin(base).await?;
         self.validate_base(base).await?;
         if let Some(from_task_id) = saved_from {
-            self.keep_copied(from_task_id, head).await?;
+            self.keep_head(from_task_id, head).await?;
             self.forget_copied(task_id).await?;
             return Ok(None);
         }
@@ -326,25 +326,6 @@ impl Git {
         self.create_worktree_at(task_id, base, start, Some(head.to_owned()))
             .await
             .map(Some)
-    }
-
-    async fn keep_copied(&self, from_task_id: TaskId, head: &str) -> Result<()> {
-        let reference = Self::kept_ref(from_task_id);
-        match self.commit_of(&reference).await? {
-            Some(there) if self.contains_commit(&there, head).await? => Ok(()),
-            Some(_) => Err(Error::KeptWorkExists {
-                task_id: from_task_id,
-                reference,
-            }),
-            None => {
-                self.run(
-                    &self.repo,
-                    argv!["update-ref", reference, head.to_owned(), ""],
-                )
-                .await?;
-                Ok(())
-            }
-        }
     }
 
     pub async fn undo_restore(&self, restored: &RestoredWork) -> Result<()> {

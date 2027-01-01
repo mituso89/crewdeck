@@ -23,6 +23,10 @@ pub enum Error {
         #[source]
         source: crewdeck_git::Error,
     },
+    #[error(
+        "the commits of task {0} did not come along to this computer, so it cannot start again here; ask the user, then settle it as cancelled with settle_task and create a new task with the same brief"
+    )]
+    CommitsNotHere(TaskId),
     #[error("session {session_id}: agent error")]
     Agent {
         session_id: AgentSessionId,
