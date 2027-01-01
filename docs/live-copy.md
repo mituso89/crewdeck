@@ -66,6 +66,17 @@ The assistant is told so, and starts new ones on the commits that are here.
 
 Sign in to the agents and add the keys on this computer that the work needs; see [Signing in the assistant's agent](guide.md#signing-in-the-assistants-agent) and [Service keys](guide.md#service-keys).
 
+### Before you take over while only the network is down
+
+This computer cannot tell a broken computer from a broken network: both show `Not connected`.
+So check first whether the other computer still runs:
+
+1. If the network will be back soon, wait.
+   The other computer goes on with its work, and nothing is lost.
+2. If you cannot wait, quit crewdeck on the other computer, or switch that computer off, and then press `Take over`.
+3. If you cannot get to it, take over only when you accept that both may push or open a pull request for the same task.
+   Look at the open pull requests before you merge one of them.
+
 ### When commits do not fit
 
 If the folder does not have the commits that a task starts from, crewdeck fetches from origin once.
@@ -118,9 +129,10 @@ You also need it when you switched the copy off, or removed the computer, while 
 
 - This was tested on Linux only, with two crewdecks on one computer, an SSH server that only that computer could reach, and scripted agents.
   It was not tried between two real computers, or on macOS or Windows.
-- When only the network breaks, the other crewdeck keeps running and keeps pushing and merging.
-  If you take over then, both can push until they reach each other.
-  Stop the other crewdeck first when you can.
+- When only the network breaks, the other computer keeps running, and its crewdeck keeps pushing and merging.
+  If you take over during such a cut, both computers work on the same tasks, and both can push, until they reach each other again.
+  Then the old one hears the higher number and stops.
+  See [Before you take over while only the network is down](#before-you-take-over-while-only-the-network-is-down).
 - A command that you allow for a crewmate yourself is not held back; see [Permission cards](guide.md#permission-cards).
 - You cannot take over a computer that is connected.
 - A task whose crewmate runs in Devin's cloud comes along, but not the session in the cloud.
