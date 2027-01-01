@@ -3,6 +3,7 @@ use crewdeck_types::{DeviceId, MoveTarget};
 
 use super::*;
 
+const POINTER: &str = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
 const LAB: &str = "https://git.example.test/team/demo.git";
 
 fn mac_mini() -> MoveTarget {
@@ -192,7 +193,8 @@ async fn work_that_changed_after_the_look_is_not_packed_and_the_task_stays_open(
         .recheck_direct_move(task.id, &found, &seen.version)
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
 
     assert!(changed.files.contains(&"late.txt".to_owned()));
     assert!(!fixture.is_moving(task.id));
@@ -218,6 +220,99 @@ async fn work_with_a_secret_is_never_packed() {
             "{message}"
         );
     }
+    assert!(!fixture.is_moving(task.id));
+}
+
+impl Fixture {
+    async fn lfs_refusals(&self, task: TaskId) -> [String; 2] {
+        let looked = self.forge.look_at_direct_move(task).await;
+        let locked = self.forge.lock_for_direct_move(task, mac_mini()).await;
+        assert!(!self.is_moving(task));
+        [
+            looked.unwrap_err().to_string(),
+            locked.unwrap_err().to_string(),
+        ]
+    }
+}
+
+fn commit_all(folder: &Path, message: &str) {
+    git(folder, &argv!["add", "."]);
+    git(folder, &argv!["commit", "-q", "-m", message]);
+}
+
+#[tokio::test]
+async fn git_lfs_files_that_are_not_on_origin_stop_a_direct_move_only() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    write_file(&worktree.path, "art/old logo.bin", POINTER);
+    commit_all(&worktree.path, "add a logo");
+    fs::remove_file(worktree.path.join("art/old logo.bin")).unwrap();
+    commit_all(&worktree.path, "remove the logo");
+    write_file(
+        &worktree.path,
+        "draft.bin",
+        &POINTER.replace("4d7a", "0000"),
+    );
+
+    for message in fixture.lfs_refusals(task.id).await {
+        for part in [
+            "art/old logo.bin, draft.bin",
+            "through GitHub",
+            "push the branch",
+        ] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
+    fixture.ready(task.id).await;
+}
+
+#[tokio::test]
+async fn git_lfs_files_that_origin_has_do_not_stop_a_direct_move() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "base.bin", POINTER);
+    commit_all(&fixture.repo, "a file that origin has");
+    git(&fixture.repo, &argv!["push", "-q", "origin", "main"]);
+    let (task, worktree, _) = fixture.moving_task().await;
+    write_file(
+        &worktree.path,
+        "notes.md",
+        &format!("It looks so:\n{POINTER}"),
+    );
+    fixture.looked(task.id).await;
+
+    write_file(&worktree.path, "base.bin", &POINTER.replace("4d7a", "0000"));
+    for message in fixture.lfs_refusals(task.id).await {
+        assert!(message.contains("behind: base.bin."), "{message}");
+    }
+
+    commit_all(&worktree.path, "change the file");
+    fixture.lfs_refusals(task.id).await;
+    git(&worktree.path, &argv!["push", "-q", "origin", "HEAD"]);
+    fixture.pack(task.id).await;
+}
+
+#[tokio::test]
+async fn a_git_lfs_file_that_appears_after_the_lock_opens_the_task_again() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    let (seen, _) = fixture.looked(task.id).await;
+    let step = fixture
+        .forge
+        .lock_for_direct_move(task.id, mac_mini())
+        .await
+        .unwrap();
+    let MoveStep::Locked { found } = step else {
+        panic!("not locked: {step:?}");
+    };
+    write_file(&worktree.path, "late.bin", POINTER);
+
+    let refused = fixture
+        .forge
+        .recheck_direct_move(task.id, &found, &seen.version)
+        .await;
+
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("late.bin"), "{message}");
     assert!(!fixture.is_moving(task.id));
 }
 

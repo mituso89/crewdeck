@@ -26,7 +26,7 @@ For a computer that is off, move the task [through GitHub](guide.md#moving-a-tas
 Until step 4 nothing is sent or changed, and the crewmate goes on.
 Then crewdeck stops the crewmate, checks that the work is still what you read, sends it, and closes the task where it was.
 If the work changed after you looked at it, nothing is sent, and crewdeck shows what it would send now.
-The crewmate is stopped by then, so read it and press `Move to <computer>` again, or press `Not now` and ask the assistant to go on.
+The crewmate is stopped by then, so read it, check the project there, and press `Move to <computer>` again, or press `Not now` and ask the assistant to go on.
 
 On the other computer the task gets a new number, and a new crewmate goes on with it at once.
 It uses the agent that the project uses there, and it reads the brief, the last report, your answers and the attached files.
@@ -61,7 +61,7 @@ While crewdeck cannot know whether the other computer opened the task, it stays 
   Open the record and press `Move to a computer` again when both computers are connected.
   crewdeck asks the other computer and then offers `Finish the move`, or shows a new preview when nothing was opened.
 - **The other computer never comes back.** Press `Move to a computer`, then `Keep it here`; for a task of another computer the button names that computer.
-  The task opens again where it was.
+  The task opens again where it was, with its crewmate stopped.
   Do this only when you are sure that the other computer did not open the task; otherwise both computers work on it.
 
 An unfinished move is finished from the same window that started it.
@@ -70,6 +70,9 @@ An unfinished move is finished from the same window that started it.
 
 - Only the desktop app can move a task this way; `crewdeck-cli move` always uses GitHub.
 - The package can be at most 500 MB.
+- It holds Git commits only, not the content of Git LFS files.
+  When a commit or an edit of the task holds a Git LFS file that is not on `origin` yet, crewdeck names the file and sends nothing.
+  Move the task through GitHub instead, which uploads such files, or commit the edits, push the branch of the task to `origin`, and move it again.
 - A repository without an `origin` remote cannot send a task.
 - A task that cannot move through GitHub because of its own state, for example because it has a pull request or runs in Devin's cloud, cannot move this way either.
 - This was tested on Linux only, with crewdecks on one computer that were connected through a local SSH server, and with scripted agents.

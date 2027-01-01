@@ -21,7 +21,7 @@ export function unfinishedMove({ events }: TaskRecord): MoveDestination | null {
   if (!to) {
     return { kind: "github" };
   }
-  return { kind: "computer", id: to.computerId ?? null, name: to.computerId ? to.name : THIS_COMPUTER };
+  return { kind: "computer", id: to.computerId ?? null, name: to.name };
 }
 
 export interface MoveChoice {
@@ -41,6 +41,9 @@ export function fittingPlaces(places: MovePlace[]): MovePlace[] {
   return places.filter((place) => !place.problem);
 }
 
-export function destinationName(destination: MoveDestination): string {
-  return destination.kind === "github" ? "GitHub" : destination.name;
+export function destinationName(destination: MoveDestination, looked: LookedMove | null): string {
+  if (destination.kind === "github") {
+    return "GitHub";
+  }
+  return destination.id === null && looked?.kind === "ready" ? THIS_COMPUTER : destination.name;
 }

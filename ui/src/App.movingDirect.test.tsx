@@ -114,7 +114,7 @@ const answer = answering((name: string, input: Record<string, unknown>) => {
   calls.push({ name, sent: input });
   switch (name) {
     case "snapshot":
-      return here;
+      return { ...here };
     case "taskRecord":
       return recordOf(input.taskId as string);
     case "request_on_computer": {
@@ -248,6 +248,29 @@ describe("moving a task straight to a computer", () => {
     await press("Keep it on mac-mini");
 
     expect(sentTo("keep_moving_task")).toEqual([{ route: { taskId: "t-mini", from: "c-mini", to: null } }]);
+    expect(container.querySelector(".receipt")?.textContent).toContain("is open again on mac-mini");
+  });
+
+  it("names the recorded computer when a move that another window started cannot be finished here", async () => {
+    events = [started({ window: "w-laptop", computerId: null, name: "laptop" })];
+    look = () => Promise.reject(new Error("Finish the move there."));
+    for (const title of ["t-here", "t-mini"]) {
+      await openMoveOf(title);
+
+      expect(panel()).toContain("look on laptop if you can");
+      expect(panel()).not.toContain("look on this computer");
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("calls the target this computer once crewdeck found that an unfinished move comes here", async () => {
+    events = [started({ window: "w", computerId: null, name: "laptop" })];
+    await openMoveOf("t-mini");
+
+    expect(panel()).toContain("sends the following to this computer and closes the task on mac-mini.");
+    expect(panel()).toContain("It goes on here by itself");
+    expect(button("Move to this computer")).toBeDefined();
   });
 
   it("keeps the GitHub way as one of the choices, and as the only one without other computers", async () => {
@@ -299,7 +322,7 @@ describe("moving a task straight to a computer", () => {
   });
 
   it("shows changed work again and keeps the chosen project", async () => {
-    move = () => Promise.resolve({ kind: "changed", preview: { ...preview, version: "tree-2", files: ["src/late.rs"] } });
+    move = () => Promise.resolve({ kind: "changed", preview: { ...preview, version: "tree-2", files: ["src/late.rs"] }, places: [other, place] });
     await openMoveOf("t-here");
     await press("mac-mini");
     await press("Move to mac-mini");
@@ -308,6 +331,30 @@ describe("moving a task straight to a computer", () => {
     expect(panel()).toContain("src/late.rs");
     await press("Move to mac-mini");
     expect(sentTo("move_to_computer")[1]).toMatchObject({ input: { version: "tree-2", projectId: "p-mini" } });
+  });
+
+  it("does not offer changed work to a project that lacks its new start", async () => {
+    move = () => Promise.resolve({ kind: "changed", preview: { ...preview, version: "tree-2" }, places: [] });
+    await openMoveOf("t-here");
+    await press("mac-mini");
+    await press("Move to mac-mini");
+
+    expect(panel()).toContain("The work changed after you looked at it.");
+    expect(panel()).toContain("No project there has the commits that this work starts from.");
+    expect(panel()).not.toContain("press Move to mac-mini again.");
+    expect(button("Move to mac-mini")).toBeUndefined();
+    expect(button("Look again")).toBeDefined();
+  });
+
+  it("takes another project when the chosen one no longer fits changed work", async () => {
+    const places = [{ ...place, problem: "pull `main` here first, then try again" }, other];
+    move = () => Promise.resolve({ kind: "changed", preview: { ...preview, version: "tree-2" }, places });
+    await openMoveOf("t-here");
+    await press("mac-mini");
+    await press("Move to mac-mini");
+    await press("Move to mac-mini");
+
+    expect(sentTo("move_to_computer")[1]).toMatchObject({ input: { version: "tree-2", projectId: "p-copy" } });
   });
 
   it("goes on with an unfinished move instead of asking where to", async () => {
@@ -330,11 +377,15 @@ describe("moving a task straight to a computer", () => {
 
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("mac-mini is out of reach");
     expect(panel()).toContain("both computers would work on it");
-    look = () => Promise.resolve(ready);
     await press("Keep it here");
 
     expect(sentTo("keep_moving_task")).toEqual([{ route: { taskId: "t-here", from: null, to: null } }]);
-    expect(button("Move to mac-mini")).toBeDefined();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector(".receipt")?.textContent).toContain("HA-4 is open again on this computer");
+    expect(sentTo("look_at_move")).toHaveLength(1);
+    await press("Move to a computer");
+    expect(button("mac-mini")).toBeDefined();
+    expect(button("Through GitHub")).toBeDefined();
   });
 
   it("offers to keep the task only while a move to a computer is unfinished", async () => {

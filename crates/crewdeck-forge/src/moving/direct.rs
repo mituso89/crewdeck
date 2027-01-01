@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crewdeck_git::Git;
+use crewdeck_git::{Git, MovingWork};
 use crewdeck_store::NewMovedTask;
 use crewdeck_types::{
     MovePlace, MovePreview, MoveStart, MoveTarget, MovedHere, Project, ProjectId, Task,
@@ -8,7 +8,7 @@ use crewdeck_types::{
 };
 use tokio::task::JoinSet;
 
-use super::{Destination, MoveStep, Way, arrived_files, read_arrived};
+use super::{Destination, MoveStep, Way, arrived_files, first_names, read_arrived};
 use crate::card::escape_html;
 use crate::host::HostWords;
 use crate::text::without_private_text;
@@ -26,6 +26,17 @@ pub enum DirectLook {
         fork: String,
     },
     OnItsWay(MoveStart),
+}
+
+pub(super) async fn refuse_lfs_files(key: &str, git: &Git, work: &MovingWork) -> Result<()> {
+    let found = git.lfs_files_not_on_origin(&work.start).await?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(Error::MoveRefused(format!(
+        "{key} cannot move straight to a computer: only Git commits travel this way, and these Git LFS files are in commits or unfinished edits that are not on origin, so their content could stay behind: {}. Nothing was sent. If the project is on github.com, move the task through GitHub, which uploads them; or commit the edits, push the branch of the task to origin, and move the task again",
+        first_names(found)
+    )))
 }
 
 impl Way {
@@ -81,8 +92,9 @@ impl Forge {
         task_id: TaskId,
         found: &str,
         version: &str,
-    ) -> Result<Option<Box<MovePreview>>> {
-        self.changed_since(task_id, found, Some(version)).await
+    ) -> Result<Option<(Box<MovePreview>, String)>> {
+        let changed = self.changed_since(task_id, found, Some(version)).await?;
+        Ok(changed.map(|built| (Box::new(built.preview), built.fork)))
     }
 
     pub async fn pack_direct_move(&self, task_id: TaskId, file: &Path) -> Result<String> {

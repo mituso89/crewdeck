@@ -231,7 +231,7 @@ impl TaskMover {
             .await;
         match changed {
             Ok(None) => {}
-            Ok(Some(preview)) => return Ok(DirectMoveAnswer::Changed { preview }),
+            Ok(Some((preview, fork))) => return Ok(DirectMoveAnswer::Changed { preview, fork }),
             Err(error) => return Err(self.with_advice(task_id, &error).await?),
         }
         let packed = self.pack_file(task_id).await;

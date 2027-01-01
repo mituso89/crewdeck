@@ -84,6 +84,7 @@ pub enum DirectMoveAnswer {
     },
     Changed {
         preview: Box<MovePreview>,
+        fork: String,
     },
     Packed {
         commit: String,
@@ -146,6 +147,12 @@ pub enum ComputerMoveView {
     rename_all_fields = "camelCase"
 )]
 pub enum ComputerMoveResult {
-    Moved { computer: String, key: String },
-    Changed { preview: Box<MovePreview> },
+    Moved {
+        computer: String,
+        key: String,
+    },
+    Changed {
+        preview: Box<MovePreview>,
+        places: Vec<MovePlace>,
+    },
 }

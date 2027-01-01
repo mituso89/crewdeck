@@ -15,6 +15,7 @@ use crate::Core;
 use crate::moving::{PARCEL_MAX_BYTES, PART_BYTES};
 
 const KEPT_BY_THE_USER: &str = "you kept it here";
+const STAYS_STOPPED: &str = "The task stays where it was, and its crewmate is stopped. Move it again, or ask the assistant to go on with it.";
 
 enum End<'a> {
     Here(&'a Core),
@@ -129,6 +130,26 @@ impl End<'_> {
         }
     }
 
+    async fn forget_what_arrived(&self, id: TaskId, commit: &str) {
+        let step = DirectMoveStep::Settle {
+            id,
+            commit: commit.to_owned(),
+        };
+        match self {
+            Self::Here(_) => {
+                let _ = self.ask(step).await;
+            }
+            Self::There(place, device_id) => {
+                let (place, device_id) = (Arc::clone(place), *device_id);
+                tokio::spawn(async move {
+                    let _ = place
+                        .request(device_id, CoreCommand::DirectMove(step))
+                        .await;
+                });
+            }
+        }
+    }
+
     async fn keep(&self, task_id: TaskId, reason: impl Into<String>) -> Result<(), CommandError> {
         let step = DirectMoveStep::Keep {
             task_id,
@@ -204,7 +225,12 @@ impl Sent<'_> {
     async fn after(&self, failed: Failed) -> Result<String, CommandError> {
         let name = self.target.shown_name();
         let error = match failed {
-            Failed::BeforeOpening(error) => error,
+            Failed::BeforeOpening(error) => {
+                self.target
+                    .forget_what_arrived(self.task_id, self.commit)
+                    .await;
+                error
+            }
             Failed::WhileOpening(error) => {
                 match self.target.settle(self.task_id, self.commit).await {
                     Ok(Some(key)) => return Ok(key),
@@ -220,9 +246,7 @@ impl Sent<'_> {
         };
         let reason = format!("{name} did not take the task");
         let advice = match self.source.keep(self.task_id, reason).await {
-            Ok(()) => {
-                "The task stays where it was, and its crewmate is stopped. Move it again, or ask the assistant to go on with it."
-            }
+            Ok(()) => STAYS_STOPPED,
             Err(_) => {
                 "The task did not move, and it stays locked until you press Move to a computer again."
             }
@@ -247,11 +271,11 @@ impl Computers {
         route: MoveRoute,
     ) -> Result<ComputerMoveView, CommandError> {
         let source = self.end(core, route.from)?;
-        let target = self.end(core, route.to)?;
         let _moving = self.moving.lock().await;
         match self.work_of(core, &source, route.task_id).await? {
             Work::Opened { computer, key, .. } => Ok(ComputerMoveView::Opened { computer, key }),
             Work::Ready { preview, fork } => {
+                let target = self.end(core, route.to)?;
                 refuse_the_same(&source, &target)?;
                 let places = target.places(&preview.base, &fork).await?;
                 Ok(ComputerMoveView::Ready { preview, places })
@@ -271,9 +295,8 @@ impl Computers {
         } = input;
         let task_id = route.task_id;
         let source = self.end(core, route.from)?;
-        let target = self.end(core, route.to)?;
         let _moving = self.moving.lock().await;
-        let preview = match self.work_of(core, &source, task_id).await? {
+        let (preview, fork) = match self.work_of(core, &source, task_id).await? {
             Work::Opened {
                 start,
                 computer,
@@ -283,11 +306,13 @@ impl Computers {
                 source.look_again();
                 return Ok(ComputerMoveResult::Moved { computer, key });
             }
-            Work::Ready { preview, .. } => preview,
+            Work::Ready { preview, fork } => (preview, fork),
         };
+        let target = self.end(core, route.to)?;
         refuse_the_same(&source, &target)?;
         let (Some(version), Some(project_id)) = (version, project_id) else {
-            return Ok(ComputerMoveResult::Changed { preview });
+            let places = target.places(&preview.base, &fork).await?;
+            return Ok(ComputerMoveResult::Changed { preview, places });
         };
         let to = MoveTarget {
             window: self.device_id,
@@ -301,8 +326,15 @@ impl Computers {
         };
         let (commit, size) = match source.ask(step).await? {
             DirectMoveAnswer::Packed { commit, size } => (commit, size),
-            DirectMoveAnswer::Changed { preview } => {
-                return Ok(ComputerMoveResult::Changed { preview });
+            DirectMoveAnswer::Changed { preview, fork } => {
+                let places = target.places(&preview.base, &fork).await;
+                let places = places.map_err(|error| {
+                    refused(format!(
+                        "The work changed after you looked at it, so nothing was sent. {} {STAYS_STOPPED}",
+                        sentence(&error.message)
+                    ))
+                })?;
+                return Ok(ComputerMoveResult::Changed { preview, places });
             }
             _ => return Err(source.odd_answer()),
         };
@@ -412,7 +444,10 @@ impl Computers {
 
 fn refuse_the_same(source: &End<'_>, target: &End<'_>) -> Result<(), CommandError> {
     if source.computer_id() == target.computer_id() {
-        return Err(refused("the task is already on this computer"));
+        return Err(refused(format!(
+            "the task is already on {}",
+            source.shown_name()
+        )));
     }
     Ok(())
 }

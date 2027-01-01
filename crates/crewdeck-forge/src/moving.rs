@@ -208,8 +208,10 @@ impl Forge {
         version: Option<&str>,
     ) -> Result<MoveResult> {
         if let MoveStep::Locked { found } = step {
-            if let Some(preview) = self.changed_since(task_id, &found, version).await? {
-                return Ok(MoveResult::Changed { preview });
+            if let Some(built) = self.changed_since(task_id, &found, version).await? {
+                return Ok(MoveResult::Changed {
+                    preview: Box::new(built.preview),
+                });
             }
             self.push_move(task_id).await?;
         }
@@ -237,7 +239,7 @@ impl Forge {
         task_id: TaskId,
         found: &str,
         version: Option<&str>,
-    ) -> Result<Option<Box<MovePreview>>> {
+    ) -> Result<Option<Built>> {
         let looked = self.look_again(task_id, found, version).await;
         let reason = match &looked {
             Ok(None) => return looked,
@@ -309,14 +311,14 @@ impl Forge {
         task_id: TaskId,
         found: &str,
         version: Option<&str>,
-    ) -> Result<Option<Box<MovePreview>>> {
+    ) -> Result<Option<Built>> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let to = unsettled_move(&state.events).and_then(|start| start.to.as_ref());
         let way = Way::of(&git, to).await?;
         let built = self.build_move(&state, &git, way).await?;
         if version != Some(built.preview.version.as_str()) {
-            return Ok(Some(Box::new(built.preview)));
+            return Ok(Some(built));
         }
         if found != built.preview.version {
             self.store.writer().start_move(task_id, built.start).await?;
@@ -376,6 +378,9 @@ impl Forge {
                 error => Error::from_origin_on(error, words),
             })?;
         refuse_secrets(&key, git, &work).await?;
+        if github.is_none() {
+            direct::refuse_lfs_files(&key, git, &work).await?;
+        }
         let carried = self.carried(state, &sessions, &messages).await?;
         let details = Details {
             format: FORMAT,

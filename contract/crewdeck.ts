@@ -205,7 +205,7 @@ export type ComputerId = string;
 
 export type ComputerMoveResult =
   | { kind: "moved"; computer: string; key: string }
-  | { kind: "changed"; preview: MovePreview };
+  | { kind: "changed"; preview: MovePreview; places: MovePlace[] };
 
 export type ComputerMoveView =
   | { kind: "ready"; preview: MovePreview; places: MovePlace[] }
@@ -402,7 +402,7 @@ export type DiffLineKind = "hunk" | "context" | "added" | "removed" | "noNewline
 export type DirectMoveAnswer =
   | { kind: "ready"; preview: MovePreview; fork: string }
   | { kind: "onItsWay"; start: MoveStart }
-  | { kind: "changed"; preview: MovePreview }
+  | { kind: "changed"; preview: MovePreview; fork: string }
   | { kind: "packed"; commit: string; size: number }
   | { kind: "part"; data: string }
   | { kind: "noted" }

@@ -573,7 +573,7 @@ fn fingerprint(commit: &str) -> String {
         .collect()
 }
 
-fn not_on_origin(tip: &str) -> Vec<OsString> {
+pub(crate) fn not_on_origin(tip: &str) -> Vec<OsString> {
     argv![
         tip.to_owned(),
         "--not",

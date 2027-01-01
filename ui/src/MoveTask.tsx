@@ -1,13 +1,21 @@
 import { useCallback, useContext, useState } from "react";
 
-import type { MovePreview, OtherComputer, TaskRecord } from "@contract";
+import type { OtherComputer, TaskRecord } from "@contract";
 
 import { useCore } from "./core";
 import { keepMovingTask, lookAtMove, moveToComputer } from "./ipc";
 import { MovePanel } from "./MovePanel";
-import { type LookedMove, type MoveChoice, moveChoices, type MoveDestination, unfinishedMove } from "./moving";
+import {
+  type LookedMove,
+  type MoveChoice,
+  moveChoices,
+  type MoveDestination,
+  type ReadyMove,
+  THIS_COMPUTER,
+  unfinishedMove,
+} from "./moving";
 import { OthersContext, seenText } from "./others";
-import { movedReceipt, movedToReceipt } from "./receipt";
+import { keptReceipt, movedReceipt, movedToReceipt } from "./receipt";
 
 interface ChoiceRowProps {
   title: string;
@@ -99,22 +107,32 @@ export function MoveTask({ record, taskKey, computer, now, onMoved, onTried, onL
     return view.kind === "ready" ? view : { kind: "arrived", where: view.computer, key: view.key };
   }, [chosen, core, from, taskId]);
 
-  const move = async (version: string | null, projectId: string | null): Promise<MovePreview | null> => {
+  const move = async (version: string | null, projectId: string | null): Promise<ReadyMove | null> => {
     try {
       if (chosen?.kind !== "computer") {
         const result = await core.moveTask({ taskId, version });
         if (result.kind === "changed") {
-          return result.preview;
+          return { kind: "ready", preview: result.preview, places: null };
         }
         onMoved(movedReceipt(taskKey));
         return null;
       }
       const result = await moveToComputer({ route: { taskId, from, to: chosen.id }, version, projectId });
       if (result.kind === "changed") {
-        return result.preview;
+        return { kind: "ready", preview: result.preview, places: result.places };
       }
       onMoved(movedToReceipt(taskKey, result.computer, result.key));
       return null;
+    } finally {
+      onTried();
+    }
+  };
+
+  const keep = async () => {
+    try {
+      await keepMovingTask({ taskId, from, to: null });
+      onMoved(keptReceipt(taskKey, computer?.name ?? THIS_COMPUTER));
+      onCancel();
     } finally {
       onTried();
     }
@@ -130,11 +148,7 @@ export function MoveTask({ record, taskKey, computer, now, onMoved, onTried, onL
       crewStopped={record.sessions.every((session) => session.state === "closed")}
       load={load}
       onMove={move}
-      onKeep={
-        unfinished?.kind === "computer"
-          ? () => keepMovingTask({ taskId, from, to: null }).finally(onTried)
-          : null
-      }
+      keeping={unfinished?.kind === "computer" ? { target: unfinished.name, keep } : null}
       onLateResult={onLateResult}
       onCancel={onCancel}
     />

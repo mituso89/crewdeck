@@ -984,11 +984,18 @@
             },
             "preview": {
               "$ref": "#/$defs/MovePreview"
+            },
+            "places": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MovePlace"
+              }
             }
           },
           "required": [
             "kind",
-            "preview"
+            "preview",
+            "places"
           ]
         }
       ]
@@ -3225,11 +3232,15 @@
             },
             "preview": {
               "$ref": "#/$defs/MovePreview"
+            },
+            "fork": {
+              "type": "string"
             }
           },
           "required": [
             "kind",
-            "preview"
+            "preview",
+            "fork"
           ]
         },
         {

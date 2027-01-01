@@ -123,6 +123,14 @@ impl FarSide {
         fs::write(self.path("bin/crewdeck-cli"), text).unwrap();
     }
 
+    fn ends_before_the_second(&self, answer: &str) {
+        let text = format!(
+            "#!/bin/sh\n'{}' \"$@\" | {{ sed -u '/\"kind\":\"{answer}\"/{{x;s/^/x/;/^xx$/Q;x}}'; kill $$; }}\n",
+            env!("CARGO_BIN_EXE_crewdeck-cli")
+        );
+        fs::write(self.path("bin/crewdeck-cli"), text).unwrap();
+    }
+
     fn answers_again(&self) {
         let text = format!(
             "#!/bin/sh\nexec '{}' \"$@\"\n",
@@ -489,16 +497,149 @@ async fn a_move_to_a_computer_that_is_gone_can_be_ended_here() {
     message(lab.press(route).await);
     lab.computers.remove(lab.far_id).await.unwrap();
 
-    let gone = lab.route(Some(lab.near_id), None);
-    let said = message(lab.look(gone).await);
-    assert!(said.contains("no longer in Settings > Computers"), "{said}");
+    for said in [
+        message(lab.look(route).await),
+        message(lab.finish(route).await),
+    ] {
+        assert!(said.contains("no longer in Settings > Computers"), "{said}");
+    }
     assert!(lab.is_locked());
 
     lab.computers
-        .keep_moving_task(&lab.here, gone)
+        .keep_moving_task(&lab.here, route)
         .await
         .unwrap();
 
     assert!(!lab.is_locked());
     assert_eq!(lab.near.record(lab.task).task.state, TaskState::Running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_that_another_window_started_is_explained_and_not_finished_here() {
+    let lab = Lab::with_answers_lost(None, Some("opened")).await;
+    let route = lab.route(Some(lab.near_id), Some(lab.far_id));
+    message(lab.press(route).await);
+    let data = lab.near.path("other-window");
+    fs::create_dir_all(&data).unwrap();
+    let store = Arc::new(Store::open(data.join("crewdeck.db")).unwrap());
+    let others = Computers::new(
+        store,
+        SshSetup {
+            program: "ssh".into(),
+            user_config: Some(lab.near.path("ssh/config")),
+            system_config: None,
+            folder: data.join("computers"),
+        },
+        DeviceId::new(),
+    );
+    add(&others, "box").await;
+    let box_id = others.list()[0].id;
+    tokio::time::timeout(WAIT, async {
+        let mut changes = others.subscribe_views();
+        while !others.others().iter().any(|other| other.reachable) {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let there = lab.route(Some(box_id), Some(lab.far_id));
+    let said = message(others.look_at_move(&lab.here, there).await);
+
+    assert!(
+        said.contains("moved to mac-mini from the crewdeck window of another computer"),
+        "{said}"
+    );
+    assert!(lab.is_locked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_arrived_partly_is_removed_when_the_source_is_lost() {
+    let lab = Lab::open().await;
+    fs::write(
+        lab.near.work_of(lab.task).join("large.bin"),
+        noise(5 * 1024 * 1024 / 2),
+    )
+    .unwrap();
+    lab.near.ends_before_the_second("part");
+    lab.computers.stop().await;
+    lab.computers.start().await.unwrap();
+    lab.both_in_reach().await;
+    let route = lab.route(Some(lab.near_id), Some(lab.far_id));
+
+    message(lab.press(route).await);
+
+    assert_eq!(lab.far.tasks(), []);
+    wait_for(
+        || !lab.far.data_dir().join("moving").exists(),
+        "the partly arrived package to go",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_changed_comes_back_with_the_places_that_fit_it_now() {
+    let lab = Lab::open().await;
+    let route = lab.route(Some(lab.near_id), Some(lab.far_id));
+    let ComputerMoveView::Ready { preview, places } = lab.look(route).await.unwrap() else {
+        panic!("already there");
+    };
+    assert_eq!(places[0].problem, None);
+    let harbor = lab.near.path("harbor");
+    fs::write(harbor.join("newer.txt"), "newer\n").unwrap();
+    run_git(&harbor, &["add", "."]);
+    run_git(&harbor, &["commit", "-q", "-m", "newer"]);
+    run_git(&harbor, &["push", "-q", "origin", "main"]);
+    run_git(
+        &lab.near.work_of(lab.task),
+        &["merge", "-q", "--no-edit", "main"],
+    );
+
+    let input = MoveToComputer {
+        route,
+        version: Some(preview.version),
+        project_id: Some(places[0].project_id),
+    };
+    let changed = lab
+        .computers
+        .move_to_computer(&lab.here, input)
+        .await
+        .unwrap();
+
+    let ComputerMoveResult::Changed { places, .. } = changed else {
+        panic!("{changed:?}");
+    };
+    let problem = places[0].problem.as_deref().unwrap();
+    assert!(problem.contains("pull `main` here first"), "{problem}");
+    assert!(!lab.is_locked());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn git_lfs_files_that_would_stay_behind_leave_the_task_open() {
+    let lab = Lab::open().await;
+    let route = lab.route(Some(lab.near_id), Some(lab.far_id));
+    let ComputerMoveView::Ready { preview, places } = lab.look(route).await.unwrap() else {
+        panic!("already there");
+    };
+    let pointer = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n",
+        "a".repeat(64)
+    );
+    fs::write(lab.near.work_of(lab.task).join("model.bin"), pointer).unwrap();
+
+    let input = MoveToComputer {
+        route,
+        version: Some(preview.version),
+        project_id: Some(places[0].project_id),
+    };
+    for said in [
+        message(lab.look(route).await),
+        message(lab.computers.move_to_computer(&lab.here, input).await),
+    ] {
+        assert!(said.contains("model.bin"), "{said}");
+    }
+
+    assert!(!lab.is_locked());
+    assert_eq!(lab.near.record(lab.task).task.state, TaskState::Running);
+    assert!(lab.near.work_of(lab.task).join("model.bin").exists());
+    assert_eq!(lab.far.tasks(), []);
 }

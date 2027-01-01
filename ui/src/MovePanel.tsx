@@ -215,8 +215,8 @@ interface MovePanelProps {
   here: string | null;
   crewStopped: boolean;
   load: () => Promise<LookedMove>;
-  onMove: (version: string | null, projectId: string | null) => Promise<MovePreview | null>;
-  onKeep: (() => Promise<void>) | null;
+  onMove: (version: string | null, projectId: string | null) => Promise<ReadyMove | null>;
+  keeping: { target: string; keep: () => Promise<void> } | null;
   onLateResult: (text: string) => void;
   onCancel: () => void;
 }
@@ -231,7 +231,7 @@ export function MovePanel({
   crewStopped,
   load,
   onMove,
-  onKeep,
+  keeping,
   onLateResult,
   onCancel,
 }: MovePanelProps) {
@@ -274,14 +274,16 @@ export function MovePanel({
     }
     setMoving(true);
     setError(null);
-    const ready: ReadyMove | null = view.kind === "ready" ? view : null;
-    onMove(ready?.preview.version ?? null, projectId)
-      .then((preview) => {
-        if (!preview) {
+    onMove(view.kind === "ready" ? view.preview.version : null, projectId)
+      .then((next) => {
+        if (!next) {
           return;
         }
         if (isMounted()) {
-          setView({ kind: "ready", preview, places: ready?.places ?? null });
+          setView(next);
+          setProjectId((chosen) =>
+            fittingPlaces(next.places ?? []).some((place) => place.projectId === chosen) ? chosen : firstFitting(next.places),
+          );
           setChanged(true);
         } else {
           onLateResult(`${WORK_CHANGED} Press Move to a computer to look again.`);
@@ -299,18 +301,18 @@ export function MovePanel({
   };
 
   const keep = () => {
-    if (!onKeep || moving) {
+    if (!keeping || moving) {
       return;
     }
     setMoving(true);
-    onKeep()
-      .then(lookAgain)
+    keeping
+      .keep()
       .catch((cause: unknown) => setError(errorText(cause)))
       .finally(() => setMoving(false));
   };
 
   const stopped = changed || crewStopped;
-  const name = destinationName(destination);
+  const name = destinationName(destination, view);
   const place = here ?? THIS_COMPUTER;
   const side = name === THIS_COMPUTER ? "here" : "there";
   const keepLabel = here === null ? "Keep it here" : `Keep it on ${here}`;
@@ -328,9 +330,9 @@ export function MovePanel({
             {error}
           </div>
         )}
-        {error && onKeep && (
+        {error && keeping && (
           <p className="move-lead">
-            Before you press {keepLabel}, look on {name} if you can. If the task is open there too, both computers
+            Before you press {keepLabel}, look on {keeping.target} if you can. If the task is open there too, both computers
             would work on it.
           </p>
         )}
@@ -350,7 +352,7 @@ export function MovePanel({
           <>
             {changed && (
               <p className="move-changed" role="alert">
-                {WORK_CHANGED} Read what would be sent now, then press Move to {name} again.
+                {WORK_CHANGED}{fits && ` Read what would be sent now, then press Move to ${name} again.`}
               </p>
             )}
             <p className="move-lead">
@@ -377,7 +379,7 @@ export function MovePanel({
           Not now
         </button>
         <span style={{ flex: 1 }} />
-        {error && onKeep && (
+        {error && keeping && (
           <button type="button" className="btn secondary" disabled={moving} onClick={keep}>
             {keepLabel}
           </button>

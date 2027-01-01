@@ -2,10 +2,24 @@ use std::path::Path;
 
 use crewdeck_types::TaskId;
 
+use crate::moved::not_on_origin;
 use crate::process::argv;
 use crate::{Error, Git, Result, stdout_line, without_credentials};
 
 const CARRIED_PREFIX: &str = "refs/crewdeck/carried/";
+const LFS_POINTER_LIMIT: usize = 1024;
+const LFS_VERSIONS: [&str; 3] = [
+    "https://git-lfs.github.com/spec/v1",
+    "https://hawser.github.com/spec/v1",
+    "http://git-media.io/v/2",
+];
+const FILES_READ_TOGETHER: usize = 4096;
+
+struct SmallFile {
+    id: String,
+    size: usize,
+    name: String,
+}
 
 fn carried_ref(task_id: TaskId) -> String {
     format!("{CARRIED_PREFIX}{task_id}")
@@ -20,7 +34,85 @@ fn require_commit_id(text: &str) -> Result<()> {
     })
 }
 
+fn small_file(line: &[u8]) -> Option<SmallFile> {
+    let line = String::from_utf8_lossy(line);
+    let mut facts = line.splitn(4, ' ');
+    let id = facts.next()?.to_owned();
+    if facts.next()? != "blob" {
+        return None;
+    }
+    let size = facts.next()?.parse::<usize>().ok()?;
+    let name = facts.next().unwrap_or_default().to_owned();
+    (size <= LFS_POINTER_LIMIT).then_some(SmallFile { id, size, name })
+}
+
+fn is_lfs_pointer(content: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(content) else {
+        return false;
+    };
+    let mut lines = text.trim().lines();
+    let names_a_version = lines
+        .next()
+        .and_then(|line| line.strip_prefix("version "))
+        .is_some_and(|version| LFS_VERSIONS.contains(&version));
+    names_a_version
+        && lines
+            .filter_map(|line| line.strip_prefix("oid sha256:"))
+            .any(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 impl Git {
+    pub async fn lfs_files_not_on_origin(&self, start: &str) -> Result<Vec<String>> {
+        let folder = tempfile::Builder::new()
+            .prefix("crewdeck-lfs-look-")
+            .tempdir_in(&self.worktrees)?;
+        let wanted = folder.path().join("wanted");
+        let mut args = argv!["rev-list", "--objects"];
+        args.extend(not_on_origin(start));
+        self.execute_to_file(&self.repo, args, std::fs::File::create(&wanted)?)
+            .await?
+            .require_success()?;
+        let check = argv![
+            "cat-file",
+            "--batch-check=%(objectname) %(objecttype) %(objectsize) %(rest)",
+        ];
+        let listed = self.run_with_input(&self.repo, check, &wanted, &[]).await?;
+        let small = listed
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .filter_map(small_file)
+            .collect::<Vec<_>>();
+        let mut found = Vec::new();
+        for files in small.chunks(FILES_READ_TOGETHER) {
+            let ids = files
+                .iter()
+                .map(|file| format!("{}\n", file.id))
+                .collect::<String>();
+            std::fs::write(&wanted, ids)?;
+            let read = self
+                .run_with_input(&self.repo, argv!["cat-file", "--batch"], &wanted, &[])
+                .await?;
+            let mut rest = read.stdout.as_slice();
+            for file in files {
+                let content = rest
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .and_then(|end| rest.get(end + 1..))
+                    .and_then(|after| after.split_at_checked(file.size))
+                    .ok_or_else(|| {
+                        Error::MalformedOutput(format!("cat-file --batch for {}", file.id))
+                    })?;
+                if is_lfs_pointer(content.0) {
+                    found.push(file.name.clone());
+                }
+                rest = content.1.get(1..).unwrap_or_default();
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        Ok(found)
+    }
+
     pub async fn origin_shown(&self) -> Result<String> {
         let output = self
             .execute(&self.repo, argv!["config", "--get", "remote.origin.url"])
