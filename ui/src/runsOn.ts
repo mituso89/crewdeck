@@ -67,7 +67,7 @@ export function waitingTitle(waiting: WaitingMessage[], computers: OtherComputer
 }
 
 export function waitsText(name: string): string {
-  return `${name} is out of reach. Your message waits here and is sent when it is connected again.`;
+  return `Your message waits here. It is sent as soon as ${name} can take it.`;
 }
 
 export function waitingNote({ problem, mayHaveArrived }: WaitingMessage, name: string): string | null {
@@ -75,6 +75,6 @@ export function waitingNote({ problem, mayHaveArrived }: WaitingMessage, name: s
     return `Not delivered: ${problem}`;
   }
   return mayHaveArrived
-    ? `The connection broke while this was sent, so it may have arrived already. It is not delivered twice, but Cancel cannot take it back from ${name}.`
+    ? `No answer came when this was sent, so it may have arrived already. It is not delivered twice, but Cancel cannot take it back from ${name}.`
     : null;
 }

@@ -75,7 +75,7 @@ interface SettingsPageProps {
   initialSection: SettingsSection;
   onClose: () => void;
   onProjectAdded?: () => void;
-  onProjectPlaced?: (notice: string, project: Project) => void;
+  onProjectPlaced?: (notice: string, project: Project, movedId?: string) => void;
 }
 
 export function SettingsPage({ initialSection, ...page }: SettingsPageProps) {
@@ -194,9 +194,9 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
 
   const [runsOnNotice, setRunsOnNotice] = useState<string | null>(null);
   const computerChanged = useCallback(
-    (notice: string, project: Project) => {
+    (notice: string, project: Project, movedId?: string) => {
       setRunsOnNotice(notice);
-      onProjectPlaced?.(notice, project);
+      onProjectPlaced?.(notice, project, movedId);
       void reload();
     },
     [reload, onProjectPlaced],

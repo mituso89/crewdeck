@@ -31,6 +31,7 @@ interface PlaceFormProps {
   start: string | null;
   submit: string;
   submitting: string;
+  sendsChosenFolder?: boolean;
   onSubmit: PlaceProjectAt;
   onCancel?: () => void;
 }
@@ -42,6 +43,7 @@ export function PlaceForm({
   start,
   submit,
   submitting,
+  sendsChosenFolder = false,
   onSubmit,
   onCancel,
 }: PlaceFormProps) {
@@ -70,7 +72,9 @@ export function PlaceForm({
       .then((chosen) => {
         if (chosen) {
           setPath(chosen);
-          send({ kind: "folder", path: chosen });
+          if (sendsChosenFolder) {
+            send({ kind: "folder", path: chosen });
+          }
         }
       })
       .catch((cause: unknown) => setError(errorText(cause)));
@@ -183,6 +187,7 @@ export function AddProjectRow({ computer, onAdd }: { computer: OtherComputer | n
         start={computer?.id ?? null}
         submit="Add"
         submitting="Adding..."
+        sendsChosenFolder
         onSubmit={onAdd}
       />
     </SettingsRow>
@@ -191,7 +196,7 @@ export function AddProjectRow({ computer, onAdd }: { computer: OtherComputer | n
 
 export interface RunsOnProps {
   computer: OtherComputer | null;
-  onChanged: (notice: string, project: Project) => void;
+  onChanged: (notice: string, project: Project, movedId: string) => void;
 }
 
 function ChangeComputerForm({
@@ -302,7 +307,7 @@ export function ProjectRunsOn({ project, computer, onChanged }: RunsOnProps & { 
           computers={computers}
           onDone={(notice, moved) => {
             setChanging(false);
-            onChanged(notice, moved);
+            onChanged(notice, moved, project.id);
           }}
           onCancel={() => setChanging(false)}
         />

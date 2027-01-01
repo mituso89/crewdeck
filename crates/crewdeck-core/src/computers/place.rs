@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crewdeck_store::Store;
 use crewdeck_types::{
@@ -288,6 +289,7 @@ impl Place {
         device_id: DeviceId,
         id: RequestId,
         command: CoreCommand,
+        answer_wait: Option<Duration>,
     ) -> Result<CoreReply, AskProblem> {
         let address = &self.computer.address;
         let said = |message: String| CommandError { message };
@@ -303,7 +305,11 @@ impl Place {
             device_id,
             command,
         });
-        let asked = link.ask(LinkAsk::Request { request }).await;
+        let ask = LinkAsk::Request { request };
+        let asked = match answer_wait {
+            Some(wait) => link.ask_within(ask, wait).await,
+            None => link.ask(ask).await,
+        };
         if changes_something {
             self.look_again.notify_one();
         }
@@ -338,7 +344,7 @@ impl Place {
     ) -> Result<CoreAnswer, CommandError> {
         let name = &self.computer.name;
         let changes_something = Look::after(&command).is_some();
-        match self.ask(device_id, RequestId::new(), command).await {
+        match self.ask(device_id, RequestId::new(), command, None).await {
             Ok(CoreReply::Done { answer } | CoreReply::AlreadyDone { now: answer }) => Ok(answer),
             Ok(CoreReply::Unfinished { .. }) => Err(CommandError {
                 message: format!(

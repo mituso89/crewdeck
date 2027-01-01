@@ -142,7 +142,7 @@ describe("project in the message box", () => {
       message: { projectId: "beta", text: "Fix it" },
     });
     expect(submitText).not.toHaveBeenCalled();
-    const waits = "mac-mini is out of reach. Your message waits here and is sent when it is connected again.";
+    const waits = "Your message waits here. It is sent as soon as mac-mini can take it.";
     expect(container.querySelector(".receipt")?.textContent).toBe(waits);
     expect(spoken()).toBe(waits);
     expect(field().value).toBe("");

@@ -109,7 +109,7 @@ describe("messages that wait", () => {
     await act(async () => toggle()?.click());
     expect(toggle()?.textContent).toBe("1 message waits for mac-mini, 1 not delivered");
     expect(rows()[0]).toContain("Not delivered: project not found");
-    expect(rows()[1]).toContain("it may have arrived already");
+    expect(rows()[1]).toContain("No answer came when this was sent, so it may have arrived already.");
   });
 
   it("sends through the one way in for another computer", async () => {

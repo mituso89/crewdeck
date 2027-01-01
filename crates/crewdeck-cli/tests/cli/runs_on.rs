@@ -225,6 +225,92 @@ async fn a_message_that_cannot_arrive_says_why_and_lets_the_next_one_through() {
     computers.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_that_wait_leave_the_list_when_their_computer_is_removed() {
+    let side = FarSide::start();
+    let core = side.start_crewdeck_that_lets_computers_in();
+    let (all, id) = joined(&side).await;
+    let computers = &all.computers;
+    drop(core);
+    out_of_reach(computers, id).await;
+    let waits = computers.send_message(message(id, ProjectId::new(), "late"));
+    assert_eq!(waits.await.unwrap(), MessageSent::Waits);
+
+    let mut told = computers.subscribe_messages();
+    assert_eq!(computers.waiting_messages().await.unwrap().len(), 1);
+    computers.remove(id).await.unwrap();
+    assert!(told.has_changed().unwrap());
+    told.borrow_and_update();
+    assert!(computers.waiting_messages().await.unwrap().is_empty());
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_is_cloned_over_ssh_and_a_failed_clone_leaves_nothing() {
+    let side = FarSide::start();
+    fs::write(
+        side.path("home/.gitconfig"),
+        "[url \"ssh://box/\"]\n\tinsteadOf = https://ssh.invalid/\n[url \"file:///\"]\n\tinsteadOf = https://file.invalid/\n",
+    )
+    .unwrap();
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let (all, id) = joined(&side).await;
+    let repo = side.path("harbor");
+    init_repo(&repo);
+    let there = side.path("there");
+    fs::create_dir_all(there.join("empty")).unwrap();
+    let clone = |address: String, folder: &str| {
+        all.add_project(AddProjectOn {
+            computer_id: Some(id),
+            source: ProjectSource::Clone {
+                address,
+                folder: Some(there.join(folder).display().to_string()),
+            },
+        })
+    };
+    let repo = repo.display();
+    for (address, folder) in [
+        (format!("box:{repo}"), "new/deep"),
+        (format!("ssh://box{repo}"), "empty"),
+        (format!("https://ssh.invalid{repo}"), "rewritten"),
+    ] {
+        let project = clone(address, folder).await.unwrap();
+        let folder = there.join(folder);
+        assert_eq!(
+            Path::new(&project.repo_path).canonicalize().unwrap(),
+            folder.canonicalize().unwrap()
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("README.md")).unwrap(),
+            "demo\n"
+        );
+    }
+    assert_eq!(names_in(&there), ["empty", "new", "rewritten"]);
+    assert_eq!(names_in(&there.join("new")), ["deep"]);
+
+    for (address, reason) in [
+        (format!("box:{repo}-missing"), "could not be cloned"),
+        (
+            format!("https://file.invalid{repo}"),
+            "transport 'file' not allowed",
+        ),
+        (repo.to_string(), "write the whole address"),
+    ] {
+        let error = clone(address, "failed").await.unwrap_err();
+        assert!(error.message.contains(reason), "{error:?}");
+        assert_eq!(names_in(&there), ["empty", "new", "rewritten"]);
+    }
+    all.computers.stop().await;
+}
+
 async fn projects_there(computers: &Computers, id: ComputerId) -> Vec<Project> {
     match computers.request(id, CoreCommand::Settings).await {
         Ok(CoreAnswer::Settings(settings)) => settings.projects,
@@ -271,7 +357,7 @@ async fn a_project_changes_its_computer_with_its_settings_and_comes_back() {
         from: None,
         to: Some(id),
         source: ProjectSource::Clone {
-            address: here.display().to_string(),
+            address: format!("box:{}", here.display()),
             folder: Some(side.path("cloned").display().to_string()),
         },
     };

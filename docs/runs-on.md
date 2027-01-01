@@ -18,6 +18,7 @@ Open Settings > Projects and find `Add a project`.
    - `Clone a repository` makes a new folder from an address, such as `git@github.com:acme/app.git` or `https://github.com/acme/app.git`.
      Without a folder, crewdeck makes one with the name of the repository in your home folder there.
      You can type another new folder, as a full path or starting with `~/`.
+     Only https and ssh addresses can be cloned, not a path on a disk.
 3. Press `Add`.
 
 git on the chosen computer does the clone with its own sign-in.
@@ -39,10 +40,11 @@ Press that line to see the messages.
 - `Cancel` takes a message out of the list before it is sent.
 - Messages to one computer arrive in the order you wrote them, each one once.
 - They keep waiting when you close crewdeck, and are sent while it is open.
-- When the connection breaks in the middle, the list says that the message may have arrived already.
+- When no answer comes, because the connection breaks in the middle or crewdeck there does not answer within a minute, the list says that the message may have arrived already.
   crewdeck sends it again with the same number, so the other computer does not take it twice.
 - A message that the other computer refuses stays in the list with the reason, for example when its project was removed there.
   The messages after it still go on.
+- When you remove a computer from Settings > Computers, the messages that wait for it are deleted.
 
 Only messages to the assistant wait.
 An answer to a card, a note to a crewmate and a change in Settings never wait: crewdeck says that the computer is out of reach, and nothing is sent.
@@ -55,6 +57,7 @@ What you saw when you answered may no longer be true later.
 2. In Settings > Projects, press `Change computer` under the project.
    For a project on another computer, choose that computer under `Settings of` first.
 3. Choose the new computer, and a folder or a clone there, as for a new project.
+   Here `Choose folder` only fills in the path.
 4. Press `Change computer`.
 
 crewdeck adds the project on the new computer with its settings, and then removes it from the old one.
@@ -98,7 +101,7 @@ A key never waits: when the computer is out of reach, nothing is sent or kept.
 - This was tested on Linux only, with two crewdecks on one computer, an SSH server that only this computer can reach, and scripted agents.
   It was not tried between two real computers, on macOS, on Windows, or with real sign-ins.
 - Nobody signed in on a real Mac with the commands that crewdeck shows.
-- A clone was tested with a repository on the same disk, not from GitHub or another code host.
+- A clone was tested over SSH from a repository on the same computer, not from GitHub or another code host, and not over https.
 - After you close and open crewdeck, the list no longer says which waiting messages may have arrived already.
   They still do not arrive twice.
 - `crewdeck-cli` cannot add a project on another computer or change the computer of a project.

@@ -223,6 +223,19 @@ pub fn start_core_with_crew_models(
     crew_turns: &Value,
     crew_models: &[&str],
 ) -> CoreRun {
+    let command = scripted_core_command(dir, data_dir, assistant_turns, crew_turns, crew_models);
+    let core = start_command(dir, command);
+    wait_for_ready(&core);
+    core
+}
+
+pub fn scripted_core_command(
+    dir: &Path,
+    data_dir: &Path,
+    assistant_turns: &Value,
+    crew_turns: &Value,
+    crew_models: &[&str],
+) -> Command {
     let assistant_script = dir.join("assistant-script.json");
     let crew_script = dir.join("crew-script.json");
     write_script(
@@ -232,13 +245,7 @@ pub fn start_core_with_crew_models(
         assistant_turns,
     );
     write_script(&crew_script, "crew-session", crew_models, crew_turns);
-    let core = launch_core(dir, data_dir);
-    wait_for_ready(&core);
-    core
-}
-
-pub fn launch_core(dir: &Path, data_dir: &Path) -> CoreRun {
-    start_command(dir, core_command(dir, data_dir))
+    core_command(dir, data_dir)
 }
 
 pub fn core_command(dir: &Path, data_dir: &Path) -> Command {

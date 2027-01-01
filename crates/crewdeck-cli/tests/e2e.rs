@@ -1055,7 +1055,7 @@ async fn ctrl_c_while_the_assistant_is_starting_stops_the_core() {
     hang_at_startup(&dir.join("assistant-script.json"));
     let starts = processes::agent_pids(&log).len();
     let prompts = crewmate.prompts();
-    let mut core = support::launch_core(dir, &crewmate.data());
+    let mut core = support::start_command(dir, support::core_command(dir, &crewmate.data()));
     wait_for(
         || processes::agent_pids(&log).len() > starts && crewmate.prompts() > prompts,
         "the assistant to start and the crewmate to be asked again",

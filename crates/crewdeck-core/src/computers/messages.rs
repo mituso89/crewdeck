@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +20,8 @@ const TRY_AGAIN_EVERY: Duration = Duration::from_secs(60);
 pub(super) struct Messages {
     store: Arc<Store>,
     device_id: DeviceId,
-    may_have_arrived: Mutex<HashSet<RequestId>>,
+    answer_wait: Duration,
+    may_have_arrived: Mutex<HashMap<RequestId, ComputerId>>,
     added: watch::Sender<u64>,
     changed: watch::Sender<u64>,
 }
@@ -32,10 +33,11 @@ fn unfinished(name: &str) -> String {
 }
 
 impl Messages {
-    pub fn new(store: Arc<Store>, device_id: DeviceId) -> Self {
+    pub fn new(store: Arc<Store>, device_id: DeviceId, answer_wait: Duration) -> Self {
         Self {
             store,
             device_id,
+            answer_wait,
             may_have_arrived: Mutex::default(),
             added: watch::Sender::new(0),
             changed: watch::Sender::new(0),
@@ -50,16 +52,33 @@ impl Messages {
         self.changed.send_modify(|times| *times += 1);
     }
 
-    fn mark_may_have_arrived(&self, id: RequestId) {
-        locked(&self.may_have_arrived).insert(id);
+    fn mark_may_have_arrived(&self, computer: ComputerId, id: RequestId) {
+        locked(&self.may_have_arrived).insert(id, computer);
         self.tell();
+    }
+
+    pub fn forget(&self, computer: ComputerId) {
+        locked(&self.may_have_arrived).retain(|_, sent_to| *sent_to != computer);
+        self.tell();
+    }
+
+    async fn ask(
+        &self,
+        place: &Place,
+        id: RequestId,
+        message: SubmitText,
+    ) -> Result<CoreReply, AskProblem> {
+        let command = CoreCommand::SubmitText(message);
+        place
+            .ask(self.device_id, id, command, Some(self.answer_wait))
+            .await
     }
 
     pub async fn list(&self) -> Result<Vec<WaitingMessage>, CommandError> {
         let mut waiting = read(&self.store, Reader::waiting_messages).await?;
         let may_have_arrived = locked(&self.may_have_arrived);
         for message in &mut waiting {
-            message.may_have_arrived = may_have_arrived.contains(&message.id);
+            message.may_have_arrived = may_have_arrived.contains_key(&message.id);
         }
         Ok(waiting)
     }
@@ -84,8 +103,7 @@ impl Messages {
         let _turn = place.sending.lock().await;
         let id = RequestId::new();
         if place.is_live() && self.next(place.computer.id).await?.is_none() {
-            let command = CoreCommand::SubmitText(message.clone());
-            match place.ask(self.device_id, id, command).await {
+            match self.ask(place, id, message.clone()).await {
                 Ok(CoreReply::Done { .. } | CoreReply::AlreadyDone { .. }) => {
                     return Ok(MessageSent::Arrived);
                 }
@@ -96,7 +114,9 @@ impl Messages {
                 }
                 Err(AskProblem::Refused(error)) => return Err(error),
                 Err(AskProblem::OutOfReach(_)) => {}
-                Err(AskProblem::NoAnswer(_)) => self.mark_may_have_arrived(id),
+                Err(AskProblem::NoAnswer(_)) => {
+                    self.mark_may_have_arrived(place.computer.id, id);
+                }
             }
         }
         self.keep(place.computer.id, id, message).await?;
@@ -194,7 +214,7 @@ impl Messages {
             };
             let id = message.id;
             let files = read(&self.store, move |reader| reader.waiting_message_files(id)).await?;
-            let command = CoreCommand::SubmitText(SubmitText {
+            let message = SubmitText {
                 project_id: message.project_id,
                 text: message.text,
                 attachments: files
@@ -204,8 +224,8 @@ impl Messages {
                         base64: BASE64.encode(file.content),
                     })
                     .collect(),
-            });
-            match place.ask(self.device_id, id, command).await {
+            };
+            match self.ask(place, id, message).await {
                 Ok(CoreReply::Done { .. } | CoreReply::AlreadyDone { .. }) => {
                     self.remove(id).await?;
                 }
@@ -215,11 +235,115 @@ impl Messages {
                 Err(AskProblem::Refused(error)) => self.stop(id, error.message).await?,
                 Err(AskProblem::OutOfReach(_)) => return Ok(()),
                 Err(AskProblem::NoAnswer(_)) => {
-                    self.mark_may_have_arrived(id);
+                    self.mark_may_have_arrived(place.computer.id, id);
                     return Ok(());
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use crewdeck_types::{ComputerConnection, LastView, PlaceProject, ProjectSource};
+    use serde_json::Value;
+
+    use super::super::link::Link;
+    use super::super::place::Signals;
+    use super::super::ssh::SshSetup;
+    use super::super::wire::LinkVersion;
+    use super::*;
+    use crate::{conversation, snapshot};
+
+    const SHORT: Duration = Duration::from_millis(200);
+    const LONG: Duration = Duration::from_secs(20);
+
+    fn text(text: &str) -> SubmitText {
+        SubmitText {
+            project_id: ProjectId::new(),
+            text: text.to_owned(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_message_stops_waiting_for_a_side_that_stays_connected_but_never_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (program, asked) = (dir.path().join("ssh"), dir.path().join("asked"));
+        let hello = serde_json::to_string(&LinkVersion::of_this_crewdeck()).unwrap();
+        let silent = format!(
+            "#!/bin/sh\necho '{hello}'\nexec 3>&1 cat > '{}'\n",
+            asked.display()
+        );
+        fs::write(&program, silent).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let setup = SshSetup {
+            program,
+            user_config: None,
+            system_config: None,
+            folder: dir.path().join("computers"),
+        };
+        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let writer = store.writer();
+        let added = writer.add_computer("box".into(), "box".into());
+        let place = Place::new(
+            added.await.unwrap(),
+            ComputerConnection::Connecting,
+            None,
+            Arc::clone(&store),
+            Signals::new(),
+        );
+        let link = Arc::new(Link::open(&setup, "box").await.unwrap());
+        let view = LastView {
+            snapshot: snapshot(&store).await.unwrap(),
+            conversation: conversation(&store).await.unwrap(),
+        };
+        place.looked(&link, view);
+        let device_id = DeviceId::new();
+        let messages = Messages::new(Arc::clone(&store), device_id, SHORT);
+
+        for message in ["first", "second"] {
+            let sent = tokio::time::timeout(LONG, messages.send(&place, text(message)));
+            assert_eq!(sent.await.unwrap().unwrap(), MessageSent::Waits);
+        }
+        let delivered = tokio::time::timeout(LONG, messages.deliver(&place));
+        delivered.await.unwrap().unwrap();
+        assert!(place.is_live());
+        let waiting = messages.list().await.unwrap();
+        let shown = waiting
+            .iter()
+            .map(|message| (message.text.as_str(), message.may_have_arrived));
+        assert_eq!(
+            shown.collect::<Vec<_>>(),
+            [("first", true), ("second", false)]
+        );
+
+        let clone = CoreCommand::PlaceProject(PlaceProject {
+            source: ProjectSource::Clone {
+                address: "git@code.invalid:acme/demo.git".to_owned(),
+                folder: None,
+            },
+            copy: None,
+        });
+        let cloned = tokio::time::timeout(SHORT * 5, place.request(device_id, clone));
+        assert!(cloned.await.is_err(), "the clone did not get its own time");
+
+        let asked = fs::read_to_string(&asked).unwrap();
+        let ids = asked
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["ask"]["request"].take())
+            .filter(|request| request["command"]["kind"] == "submitText")
+            .map(|request| request["id"].as_str().unwrap().to_owned());
+        let first = waiting[0].id.to_string();
+        assert_eq!(ids.collect::<Vec<_>>(), [first.clone(), first]);
+
+        messages.forget(ComputerId::new());
+        assert!(messages.list().await.unwrap()[0].may_have_arrived);
+        messages.forget(place.computer.id);
+        assert!(!messages.list().await.unwrap()[0].may_have_arrived);
     }
 }

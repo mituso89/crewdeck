@@ -728,15 +728,16 @@ export function App() {
   const sendingFiles = useRef(false);
 
   const startDraft = () => {
-    if (input.length === 0 && attached.length === 0 && targetProject) {
-      chooseProject(targetProject.id);
+    if (input.length === 0 && attached.length === 0) {
+      messageProject.keepShown();
     }
   };
 
-  const projectPlaced = (notice: string, project: Project) => {
-    if (input.length === 0 && attached.length === 0) {
+  const projectPlaced = (notice: string, project: Project, movedId?: string) => {
+    if ((input.length === 0 && attached.length === 0) || targetProject?.id === movedId) {
       chooseProject(project.id);
     }
+    messageProject.announce(notice);
     setReceipt({ text: notice, error: false, atMs: Date.now() });
   };
 

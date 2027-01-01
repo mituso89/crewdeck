@@ -4,20 +4,21 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Card, CoreCommand, MessageTo, OtherComputer, Project, Snapshot, TaskSummary, WaitingMessage } from "@contract";
+import type { Card, CoreCommand, MessageTo, OtherComputer, Project, SettingsView, Snapshot, TaskSummary, WaitingMessage } from "@contract";
 
 import { App } from "./App";
 
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn(),
-  handlers: new Map<string, (event: { payload: unknown }) => void>(),
+  handlers: new Map<string, Set<(event: { payload: unknown }) => void>>(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: (name: string, handler: (event: { payload: unknown }) => void) => {
-    tauri.handlers.set(name, handler);
-    return Promise.resolve(() => tauri.handlers.delete(name));
+    const handlers = tauri.handlers.get(name) ?? new Set();
+    tauri.handlers.set(name, handlers.add(handler));
+    return Promise.resolve(() => handlers.delete(handler));
   },
 }));
 
@@ -54,15 +55,31 @@ const far: Snapshot = {
 let root: Root;
 let container: HTMLElement;
 let others: OtherComputer[];
+let here: Snapshot;
 let pictures: () => unknown;
 let sent: { computerId: string | null; command: CoreCommand }[];
 let messages: MessageTo[];
 let waiting: WaitingMessage[];
 
+const settingsView: SettingsView = {
+  anthropicKey: null,
+  projects: [],
+  rememberedCommands: [],
+  projectChecks: [],
+  secondTargets: [],
+  sharedCards: [],
+  crewModels: [],
+  notifyCards: true,
+  stayAwake: true,
+  notificationProblem: null,
+  letComputersIn: false,
+  insideWsl: false,
+};
+
 function answer(command: CoreCommand): unknown {
   switch (command.kind) {
     case "snapshot":
-      return { kind: "snapshot", value: local };
+      return { kind: "snapshot", value: here };
     case "submitText":
       return { kind: "message", value: {} };
     case "answerCard":
@@ -71,6 +88,10 @@ function answer(command: CoreCommand): unknown {
       return pictures();
     case "conversation":
       return { kind: "conversation", value: { messages: [], cards: [] } };
+    case "settings":
+      return { kind: "settings", value: { ...settingsView, projects: here.projects } };
+    case "leavingProject":
+      return { kind: "leavingProject", value: { openTasks: 0, hooks: 0, schedules: 0 } };
     default:
       throw new Error(`not expected: ${command.kind}`);
   }
@@ -84,9 +105,13 @@ async function flush() {
   }
 }
 
+function emit(name: string, payload: unknown) {
+  tauri.handlers.get(name)?.forEach((handler) => handler({ payload }));
+}
+
 async function show(next: OtherComputer[]) {
   others = next;
-  await act(async () => tauri.handlers.get("other-computers-changed")?.({ payload: null }));
+  await act(async () => emit("other-computers-changed", null));
   await flush();
 }
 
@@ -109,6 +134,7 @@ beforeEach(async () => {
   messages = [];
   waiting = [];
   others = [mini()];
+  here = local;
   pictures = () => ({ kind: "pictureSupport", value: { type: "accepted" } });
   tauri.invoke.mockImplementation(async (name: string, args: { command: CoreCommand; computerId?: string; input: MessageTo }) => {
     switch (name) {
@@ -125,6 +151,8 @@ beforeEach(async () => {
       case "send_to_computer":
         messages.push(args.input);
         return others[0].reachable ? "arrived" : "waits";
+      case "change_computer":
+        return { kind: "changed", project: project("moved", "harbor") };
       default:
         return null;
     }
@@ -142,14 +170,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function write(text: string) {
-  const field = container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+const field = () => container.querySelector<HTMLTextAreaElement>(".input textarea")!;
+
+async function type(into: HTMLInputElement | HTMLTextAreaElement, text: string) {
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(into), "value")?.set?.call(into, text);
+    into.dispatchEvent(new Event("input", { bubbles: true }));
   });
+}
+
+async function write(text: string) {
+  await type(field(), text);
+  await pressEnter();
+}
+
+async function pressEnter() {
   await act(async () => {
-    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    field().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
   await flush();
 }
@@ -171,6 +208,87 @@ async function pickTheFarProject() {
   );
   await act(async () => option!.click());
 }
+
+async function click(name: string) {
+  const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (entry) => entry.getAttribute("aria-label") === name || entry.textContent === name,
+  );
+  await act(async () => found!.click());
+  await flush();
+}
+
+async function showHere(next: Snapshot) {
+  here = next;
+  await act(async () => emit("store-changed", { lastSeq: 2 }));
+  await flush();
+}
+
+async function moveHarborToMacMini() {
+  await click("Settings");
+  await click("Projects");
+  await click("Change the computer of harbor");
+  await type(container.querySelector<HTMLInputElement>('form[aria-label="Change the computer of harbor"] .project-path')!, "/srv/harbor");
+  await click("Change computer");
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  await flush();
+}
+
+const goesTo = () => container.querySelector("#message-project")?.textContent;
+const receipt = () => container.querySelector(".receipt")?.textContent;
+const spoken = () => container.querySelector('.input [role="status"]')?.textContent;
+const withoutHarbor: Snapshot = { ...empty, projects: [project("alpha", "alpha")] };
+const withHarbor: Snapshot = { ...empty, projects: [project("here", "harbor"), project("alpha", "alpha")] };
+const moved = mini({ snapshot: { ...empty, projects: [project("moved", "harbor")] } });
+
+describe("a project that moved to another computer", () => {
+  beforeEach(async () => {
+    await show([mini({ snapshot: empty })]);
+    await showHere(withHarbor);
+  });
+
+  it.each([
+    ["", ""],
+    [" and text typed meanwhile", "Fix it"],
+  ])("stays chosen while it is in no list yet%s", async (_case, text) => {
+    await moveHarborToMacMini();
+    await showHere(withoutHarbor);
+    expect(goesTo()).toBe("Goes to project alpha");
+    if (text) {
+      await type(field(), text);
+    }
+    const notice = "harbor now runs on mac-mini.";
+    expect([receipt(), spoken()]).toEqual([notice, notice]);
+    await show([moved]);
+    expect(goesTo()).toBe("Goes to project harbor (mac-mini)");
+    expect([receipt(), spoken()]).toEqual([notice, notice]);
+    await write("Fix it");
+    expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "moved", text: "Fix it" } }]);
+  });
+
+  it("takes a message along that was being written for it", async () => {
+    await type(field(), "For harbor");
+    await moveHarborToMacMini();
+    await showHere(withoutHarbor);
+    expect(goesTo()).toBe("Goes to project alpha");
+    expect(receipt()).toBe("harbor now runs on mac-mini.");
+    await show([moved]);
+    expect(goesTo()).toBe("Goes to project harbor (mac-mini)");
+    expect(field().value).toBe("For harbor");
+  });
+
+  it("leaves a message for another project where it is", async () => {
+    await click("Project for this message");
+    const alpha = [...container.querySelectorAll<HTMLElement>('.input [role="option"]')].find(
+      (entry) => entry.textContent === "alpha",
+    );
+    await act(async () => alpha!.click());
+    await type(field(), "For alpha");
+    await moveHarborToMacMini();
+    await showHere(withoutHarbor);
+    await show([moved]);
+    expect(goesTo()).toBe("Goes to project alpha");
+  });
+});
 
 describe("cards and messages of another computer", () => {
   it("shows its card with its name and answers it there", async () => {
@@ -197,7 +315,7 @@ describe("cards and messages of another computer", () => {
     await write("Fix it");
     expect(messages).toEqual([{ computerId: "mini-id", message: { projectId: "there", text: "Fix it" } }]);
     expect(container.querySelector<HTMLTextAreaElement>(".input textarea")!.value).toBe("");
-    expect(container.textContent).toContain("Your message waits here and is sent when it is connected again.");
+    expect(container.textContent).toContain("Your message waits here. It is sent as soon as mac-mini can take it.");
     expect(sentThere("answerCard")).toHaveLength(0);
   });
 

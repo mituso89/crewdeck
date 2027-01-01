@@ -98,6 +98,8 @@ beforeEach(() => {
         return { kind: "leavingProject", value: leaving };
       case "change_computer":
         return changed;
+      case "choose_project_folder":
+        return "/repos/chosen";
       case "computer_sign_ins":
         return signIns;
       default:
@@ -148,6 +150,13 @@ describe("adding a project", () => {
     expect(labelled<HTMLInputElement>("Repository address").value).toBe("");
   });
 
+  it("adds a folder of this computer as soon as it is picked", async () => {
+    const onAdd = vi.fn().mockResolvedValue(undefined);
+    await render(<AddProjectRow computer={null} onAdd={onAdd} />, []);
+    await click("Choose folder");
+    expect(onAdd).toHaveBeenCalledExactlyOnceWith(null, { kind: "folder", path: "/repos/chosen" });
+  });
+
   it("keeps what was typed when it fails", async () => {
     const onAdd = vi.fn().mockRejectedValue(new Error("not a git repository"));
     await render(<AddProjectRow computer={mini} onAdd={onAdd} />, [mini]);
@@ -175,7 +184,7 @@ describe("changing the computer of a project", () => {
     expect(calls("change_computer")).toEqual([
       { input: { projectId: "project-1", from: null, to: "mini", source: { kind: "folder", path: "/srv/harbor" } } },
     ]);
-    expect(onChanged).toHaveBeenCalledExactlyOnceWith("harbor now runs on mac-mini.", changed.project);
+    expect(onChanged).toHaveBeenCalledExactlyOnceWith("harbor now runs on mac-mini.", changed.project, "project-1");
   });
 
   it("brings a project back and says when it is on both computers", async () => {
@@ -194,7 +203,20 @@ describe("changing the computer of a project", () => {
     expect(onChanged).toHaveBeenCalledExactlyOnceWith(
       "harbor was added on this computer, but it could not be removed from mac-mini: The connection was lost. Remove it there, so that it does not run in two places.",
       project,
+      "project-1",
     );
+  });
+
+  it("only fills in a picked folder and changes nothing until the button is pressed", async () => {
+    await render(<ProjectRunsOn project={project} computer={mini} onChanged={() => undefined} />, [mini], mini);
+    await click(change);
+    await click("Choose folder");
+    expect(labelled<HTMLInputElement>("Project path").value).toBe("/repos/chosen");
+    expect(calls("change_computer")).toEqual([]);
+    await click("Change computer");
+    expect(calls("change_computer")).toEqual([
+      { input: { projectId: "project-1", from: "mini", to: null, source: { kind: "folder", path: "/repos/chosen" } } },
+    ]);
   });
 
   it("waits for open tasks", async () => {

@@ -62,13 +62,14 @@ export function useMessageProject(
   useEffect(() => {
     const before = previous.current;
     previous.current = project && label ? { id: project.id, name: label.full } : null;
-    if (before && project && label && !projects.some((candidate) => candidate.id === before.id)) {
+    const hasOtherChoice = chosenId !== null && chosenId !== before?.id;
+    if (before && !hasOtherChoice && project && label && !projects.some((candidate) => candidate.id === before.id)) {
       const notice = removedNotice(before.name, label.full);
       setChosenId(project.id);
       onRemoved(notice);
       announce(notice);
     }
-  }, [projects, project, label, onRemoved, announce]);
+  }, [projects, project, label, chosenId, onRemoved, announce]);
 
   const sent = useCallback(
     (projectId: string, said: string) => {
@@ -79,5 +80,11 @@ export function useMessageProject(
     [announce],
   );
 
-  return { projects, project, label, announcement, choose: setChosenId, sent };
+  const keepShown = () => {
+    if (project && (chosenId === null || projects.some((candidate) => candidate.id === chosenId))) {
+      setChosenId(project.id);
+    }
+  };
+
+  return { projects, project, label, announcement, announce, choose: setChosenId, keepShown, sent };
 }

@@ -13,6 +13,7 @@ mod updating;
 mod wire;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crewdeck_store::Store;
 use crewdeck_types::{
@@ -39,6 +40,8 @@ pub use wire::{
     CliInstall, CliPackage, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
     LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion,
 };
+
+const MESSAGE_ANSWER_WAIT: Duration = Duration::from_secs(60);
 
 pub struct Computers {
     setup: SshSetup,
@@ -71,7 +74,11 @@ impl Computers {
             setup,
             device_id,
             saved: SavedComputers::new(Arc::clone(&store)),
-            messages: Arc::new(Messages::new(Arc::clone(&store), device_id)),
+            messages: Arc::new(Messages::new(
+                Arc::clone(&store),
+                device_id,
+                MESSAGE_ANSWER_WAIT,
+            )),
             store,
             changing: tokio::sync::Mutex::default(),
             kept: Mutex::default(),
@@ -279,6 +286,7 @@ impl Computers {
         let _changing = self.changing.lock().await;
         self.saved.remove(id).await?;
         self.kept().retain(|kept| kept.place.computer.id != id);
+        self.messages.forget(id);
         self.tell();
         Ok(self.list())
     }
