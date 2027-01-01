@@ -171,7 +171,7 @@ impl AppState {
             follow_assistant,
             update,
         };
-        let core = Arc::new(Core::new(CoreParts {
+        let core = Core::new(CoreParts {
             store: Arc::new(crewdeck_core::open_store(path)?),
             device_id,
             data_dir: path
@@ -185,13 +185,13 @@ impl AppState {
             check_profiles,
             inside_wsl,
             host: Arc::new(host),
-        }));
+        });
         Ok(Self {
             computers: Arc::new(Computers::new(
-                Arc::clone(&core),
+                &core,
                 SshSetup::of_this_computer(&core.data_dir),
             )),
-            core,
+            core: Arc::new(core),
             notices,
         })
     }

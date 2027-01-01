@@ -223,7 +223,7 @@ impl Fixture {
             system_config: None,
             folder: self.dir.path().join("computers"),
         };
-        let computers = Arc::new(Computers::new(core, setup));
+        let computers = Arc::new(Computers::new(&core, setup));
         let service: Arc<dyn NoticeService> = Arc::<RecordingService>::clone(&self.service);
         let watch = OtherCardWatch::new(
             Arc::clone(&computers),

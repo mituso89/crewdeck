@@ -266,7 +266,7 @@ impl FarSide {
             system_config: None,
             folder: here.join("computers"),
         };
-        Computers::new(core, setup)
+        Computers::new(&core, setup)
     }
 
     fn core_here(&self, profiles: AgentProfiles) -> Arc<Core> {

@@ -73,7 +73,7 @@ impl OtherSide {
         };
         let core = open_core(dir.path(), Arc::new(QuietHost));
         Self {
-            computers: Computers::new(core, setup),
+            computers: Computers::new(&core, setup),
             dir,
         }
     }

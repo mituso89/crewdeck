@@ -45,12 +45,12 @@ pub use wire::{
 };
 
 use crate::Core;
-use crate::copies::{CopyFolder, Taken, TakenFolder, prepare_take_over};
+use crate::copies::{CopyFolder, Taken, TakenFolder, TakenParts, prepare_take_over};
 
 const SWITCH_OFF_WAIT: Duration = Duration::from_secs(5);
 
 pub struct Computers {
-    core: Arc<Core>,
+    parts: TakenParts,
     setup: SshSetup,
     device_id: DeviceId,
     store: Arc<Store>,
@@ -102,12 +102,12 @@ fn taken_of(place: &Place) -> Result<Arc<Taken>, CommandError> {
 
 impl Computers {
     #[must_use]
-    pub fn new(core: Arc<Core>, setup: SshSetup) -> Self {
+    pub fn new(core: &Core, setup: SshSetup) -> Self {
         let store = Arc::clone(&core.store);
         Self {
             setup,
             device_id: core.device_id,
-            core,
+            parts: TakenParts::of(core),
             saved: SavedComputers::new(Arc::clone(&store)),
             store,
             changing: tokio::sync::Mutex::default(),
@@ -363,7 +363,7 @@ impl Computers {
         if let Some(mut kept) = self.take_out(id) {
             kept.end().await;
         }
-        let taken = TakenFolder::of(&self.core.data_dir, id);
+        let taken = TakenFolder::of(&self.parts.data_dir, id);
         let address = place.computer.address.clone();
         let prepared = async {
             let number = prepare_take_over(&place.copy.folder, &taken, address).await?;
@@ -441,8 +441,8 @@ impl Computers {
         seen: Option<Seen>,
         copied_at_ms: Option<i64>,
     ) -> Kept {
-        let folder = TakenFolder::of(&self.core.data_dir, computer.id);
-        match Taken::open(&self.core, folder, copied_at_ms).await {
+        let folder = TakenFolder::of(&self.parts.data_dir, computer.id);
+        match Taken::open(self.parts.clone(), folder, copied_at_ms).await {
             Ok(taken) => {
                 self.take_overs.add(&taken);
                 let place = self.new_place(
@@ -522,7 +522,7 @@ impl Computers {
         copied: Option<Option<i64>>,
         taken: Option<Arc<Taken>>,
     ) -> Arc<Place> {
-        let folder = CopyFolder::of(&self.core.data_dir, computer.id);
+        let folder = CopyFolder::of(&self.parts.data_dir, computer.id);
         let kept = KeptPart {
             copy: KeptCopy::new(folder, copied),
             taken,

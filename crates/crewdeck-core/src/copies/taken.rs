@@ -2,13 +2,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crewdeck_acp::AgentProfile;
 use crewdeck_git::Git;
 use crewdeck_hooks::HookDriver;
 use crewdeck_inbox::TimerDriver;
 use crewdeck_store::{SCHEMA_VERSION, Store, UnfinishedWork, schema_version_of};
 use crewdeck_types::{
-    CommandError, ComputerCopy, InboxRecipient, Keys, NotificationProblem, ProjectId, SessionRole,
-    TakenOverProject, Task, TaskId, WorkerLocation,
+    AgentKind, CommandError, ComputerCopy, DeviceId, InboxRecipient, Keys, NotificationProblem,
+    ProjectId, SessionRole, TakenOverProject, Task, TaskId, WorkerLocation,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -16,8 +17,8 @@ use tokio::task::JoinHandle;
 use super::folder::{CopyFolder, CopyList, KeptCommits, KeptWork, TakenFolder, Told};
 use crate::requests::{CoreParts, Host};
 use crate::{
-    AssistantSeat, Core, command_error, read, settle_assistant_agent, start_assistant_unless_quit,
-    start_timers, worktrees_dir,
+    AgentProfiles, AssistantSeat, Core, SecretStore, command_error, read, settle_assistant_agent,
+    start_assistant_unless_quit, start_timers, worktrees_dir,
 };
 
 fn failed(error: impl std::fmt::Display) -> CommandError {
@@ -107,6 +108,33 @@ struct Tried {
     problems: Vec<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct TakenParts {
+    pub data_dir: PathBuf,
+    pub device_id: DeviceId,
+    check_root: PathBuf,
+    secrets: Arc<dyn SecretStore>,
+    service_secrets: Arc<dyn SecretStore>,
+    profiles: AgentProfiles,
+    check_profiles: HashMap<AgentKind, AgentProfile>,
+    inside_wsl: bool,
+}
+
+impl TakenParts {
+    pub fn of(core: &Core) -> Self {
+        Self {
+            data_dir: core.data_dir.clone(),
+            device_id: core.device_id,
+            check_root: core.check_root.clone(),
+            secrets: Arc::clone(&core.secrets),
+            service_secrets: core.service_keys.secrets(),
+            profiles: core.profiles.clone(),
+            check_profiles: core.check_profiles.clone(),
+            inside_wsl: core.inside_wsl,
+        }
+    }
+}
+
 pub(crate) struct Taken {
     pub core: Arc<Core>,
     pub closing: watch::Sender<bool>,
@@ -126,7 +154,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Taken {
     pub async fn open(
-        main: &Core,
+        parts: TakenParts,
         folder: TakenFolder,
         copied_at_ms: Option<i64>,
     ) -> Result<Arc<Self>, CommandError> {
@@ -138,13 +166,13 @@ impl Taken {
         let core = Core::new(CoreParts {
             store: Arc::new(store),
             data_dir: folder.path().to_path_buf(),
-            device_id: main.device_id,
-            check_root: main.check_root.clone(),
-            secrets: Arc::clone(&main.secrets),
-            service_secrets: main.service_keys.secrets(),
-            profiles: main.profiles.clone(),
-            check_profiles: main.check_profiles.clone(),
-            inside_wsl: main.inside_wsl,
+            device_id: parts.device_id,
+            check_root: parts.check_root,
+            secrets: parts.secrets,
+            service_secrets: parts.service_secrets,
+            profiles: parts.profiles,
+            check_profiles: parts.check_profiles,
+            inside_wsl: parts.inside_wsl,
             host: Arc::new(TakenHost(ask_to_follow)),
         });
         let taken = Arc::new(Self {

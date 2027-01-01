@@ -228,7 +228,7 @@ fn computers_with_agents(side: &FarSide) -> Computers {
         system_config: None,
         folder: here.join("computers"),
     };
-    Computers::new(side.core_here(profiles), setup)
+    Computers::new(&side.core_here(profiles), setup)
 }
 
 fn files_in(folder: &Path) -> Vec<PathBuf> {
