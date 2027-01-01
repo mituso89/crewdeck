@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use std::io::{Seek, SeekFrom};
+use std::time::UNIX_EPOCH;
 
 use crewdeck_acp::{AgentProfile, Launch};
 use crewdeck_git::{DiscardUncommitted, Git};
@@ -448,7 +449,11 @@ impl TwoComputers {
             .keep_arrived(id, &work.base, &work.fork, &work.head, &work.start)
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let saved_at = git_output(folder, &["show", "-s", "--format=%ct", &work.start]);
+        let saved_at = Duration::from_secs(saved_at.trim().parse().unwrap());
+        while UNIX_EPOCH.elapsed().unwrap().as_secs() <= saved_at.as_secs() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         let report = own.discard_task(id, &work.head, DiscardUncommitted::Yes);
         let kept = report.await.unwrap().kept;
         assert_ne!(kept.head, work.start);
