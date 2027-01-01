@@ -47,6 +47,8 @@ function computer(id: string, address: string, connection: ComputerConnection): 
 
 async function backend(command: string, args: { input: { address: string }; computerId: string }) {
   switch (command) {
+    case "remote_access_problem":
+      return null;
     case "computer_suggestions":
       return ["mac-mini", "dell"].filter((name) => list.every(({ address }) => address !== name));
     case "add_computer":

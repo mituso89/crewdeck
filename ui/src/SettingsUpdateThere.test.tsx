@@ -68,6 +68,8 @@ async function change(computers: ComputerView[]) {
 beforeEach(() => {
   invokeMock.mockImplementation(async (name: string) => {
     switch (name) {
+      case "remote_access_problem":
+        return null;
       case "computer_suggestions":
         return ["mac-mini"];
       case "add_computer":

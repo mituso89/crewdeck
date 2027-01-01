@@ -16,9 +16,11 @@ import {
   removeComputerText,
 } from "./computers";
 import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
+import { RemoteAccessOff } from "./SettingsRemoteAccess";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
+import { useRemoteAccess } from "./useRemoteAccess";
 
 interface LetComputersInProps {
   view: Pick<SettingsView, "letComputersIn">;
@@ -192,16 +194,17 @@ export function AddComputerRow({ actions }: { actions: ComputerActions }) {
 
 export function ComputersSection({ actions, ...letIn }: LetComputersInProps & { actions: ComputerActions }) {
   const { list, error } = actions;
+  const problem = useRemoteAccess();
   return (
     <>
-      <LetComputersInRow {...letIn} />
+      {problem ? <RemoteAccessOff problem={problem} /> : <LetComputersInRow {...letIn} />}
       <p className="settings-intro">{computersIntro}</p>
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No other computers added yet</div>}
       {list?.map((computer) => (
         <ComputerRow key={computer.id} computer={computer} actions={actions} />
       ))}
-      <AddComputerRow actions={actions} />
+      {!problem && <AddComputerRow actions={actions} />}
     </>
   );
 }
