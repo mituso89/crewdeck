@@ -14,6 +14,7 @@ mod moved;
 mod origin;
 mod process;
 mod repo_text;
+mod second_renames;
 mod second_target;
 mod settings;
 mod task_branch;

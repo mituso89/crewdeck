@@ -47,7 +47,8 @@ A task that already has its first pull request gets the second one the next time
      The assistant gives your note to the crewmate.
      When the fix is committed, it goes through the same steps, and crewdeck opens a new pull request into the tester's branch with only what is not there yet.
      When crewdeck does not find the earlier work in the tester's branch any more, the new pull request brings the whole change of the task again.
-     That happens when the branch was reset or the merge was reverted, and it can also happen when someone renamed a file there that the task added; see [Limits](#limits).
+     That happens when the branch was reset or the merge was reverted.
+     A file that someone only renamed there still counts as found; see [Limits](#limits) for the rare exceptions.
      When the report was wrong, or you pressed the button by mistake, tell the assistant that no code change is needed.
      The task then shows `With the tester` again with a new card, which says that the tester reported a problem and no code changed since then.
      The newest answer counts, so `Tester confirmed` on that card goes on with the first pull request.
@@ -152,8 +153,9 @@ The assistant gets the output and has the crewmate fix the cause.
 - [Several pull requests together](pull-request-batches.md) covers the first pull requests only; each second one has its own card.
 - A pull request template longer than 50,000 bytes, or 3,500 on Azure DevOps, is left out.
   A repository with several templates to choose from uses only its default one.
-- When someone renames a file in the tester's branch that the task added, crewdeck can take the work for gone.
-  The next time the work is offered, it opens a new pull request that adds the file again under its old name.
+- When someone renames a file in the tester's branch that the task added, crewdeck follows the new name.
+  It cannot do that when one commit or merge changed more than half of the file together with its name, or when the old file was removed in another commit than the one that added the new one.
+  Then it takes the work for gone, and the next time the work is offered, it opens a new pull request that adds the file again under its old name.
   You see the duplicate in that pull request, and nothing is merged before you press `Merge`.
 - crewdeck does not delete the branches on the code host.
 - A task that already has a pull request cannot be moved to another computer.
