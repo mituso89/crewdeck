@@ -185,12 +185,6 @@ impl Place {
                 match copied {
                     None => continue,
                     Some(Ok(list)) => {
-                        self.show_copy(|shown| {
-                            shown.copied_at_ms = Some(at_ms);
-                            shown.is_behind = false;
-                            shown.problem = None;
-                            shown.left_out = list.all_left_out();
-                        });
                         let writer = store.writer();
                         let saved = writer.record_copy_kept(self.computer.id, at_ms).await;
                         if let Err(error) = saved {
@@ -199,6 +193,12 @@ impl Place {
                                 self.computer.name
                             );
                         }
+                        self.show_copy(|shown| {
+                            shown.copied_at_ms = Some(at_ms);
+                            shown.is_behind = false;
+                            shown.problem = None;
+                            shown.left_out = list.all_left_out();
+                        });
                     }
                     Some(Err(error)) => {
                         self.show_copy(|shown| shown.problem = Some(error.message));
