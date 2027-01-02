@@ -502,8 +502,8 @@ impl Git {
         Ok(is_inside || self.has_commit(head).await?)
     }
 
-    pub async fn fetch_for_copied_work(&self) {
-        let _ = self.fetch_remote_heads().await;
+    pub async fn fetch_for_copied_work(&self) -> Result<()> {
+        self.fetch_remote_heads().await.map(drop)
     }
 
     async fn take_bundle(&self, task_id: TaskId, bundle: &Path) -> Result<()> {

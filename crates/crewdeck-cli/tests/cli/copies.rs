@@ -21,6 +21,7 @@ use crate::support::{
 
 const SECRET: &str = "a-value-that-stays-there";
 const EDIT: &str = "an edit that was not committed";
+const MAY_MISS: &str = "The copy may miss commits of this task; look at it on the old computer before you delete anything";
 
 fn start_a_crewmate() -> Value {
     json!({
@@ -311,6 +312,33 @@ impl TwoComputers {
             .any(|line| line.contains("HA-1") && line.contains(unchecked));
         assert!(named, "{listed}");
         self.here.stop().await;
+    }
+
+    async fn with_a_resting_task_that_arrived() -> Self {
+        let mut two = Self::with_a_copy().await;
+        let (store, _, task) = two.while_it_is_off().await;
+        store.close().await;
+        let worktrees = two.side.data_dir().join("worktrees");
+        let worktree = worktrees.join(task.id.to_string());
+        run_git(&worktree, &["checkout", "-q", "--", "hello.txt"]);
+        fs::remove_file(worktree.join(".env")).unwrap();
+        two.start_there_again();
+        two.start_here_again().await;
+        assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+        two.cut_the_power();
+        two.when_out_of_reach().await;
+        two
+    }
+
+    async fn named_for_the_resting_task(&mut self) -> Vec<String> {
+        self.here.take_over(self.id).await.unwrap();
+        self.start_there_again();
+        let missed = self.when_told().await.unwrap().missed;
+        missed
+            .into_iter()
+            .filter(|missed| missed.task_key.as_deref() == Some("HA-1"))
+            .map(|missed| missed.text)
+            .collect()
     }
 
     fn copy_folder(&self) -> PathBuf {
@@ -1364,41 +1392,29 @@ async fn a_resting_task_arrives_whole_after_its_target_branch_was_rewritten_on_o
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_task_whose_target_branch_was_rewritten_after_the_copy_is_named_by_the_old_computer() {
-    let mut two = TwoComputers::with_a_copy().await;
-    let (store, git, task) = two.while_it_is_off().await;
-    store.close().await;
-    let worktree = two.side.data_dir().join("worktrees");
-    let worktree = worktree.join(task.id.to_string());
-    run_git(&worktree, &["checkout", "-q", "--", "hello.txt"]);
-    fs::remove_file(worktree.join(".env")).unwrap();
-    two.start_there_again();
-    two.start_here_again().await;
-    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
-    two.cut_the_power();
-    two.when_out_of_reach().await;
-
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
     let other = two.side.path("other");
     init_repo(&other);
     commit_all(&other, &["--amend", "-m", "Another beginning"]);
     let origin = two.side.path("origin.git").display().to_string();
     let rewrite = ["push", "-q", "--force", &origin, "main", "main:dev"];
     run_git(&other, &rewrite);
-    git.fetch_for_copied_work().await;
-    two.here.take_over(two.id).await.unwrap();
-    two.start_there_again();
-    let missed = two.when_told().await.unwrap().missed;
-    let named: Vec<_> = missed
-        .iter()
-        .filter(|missed| missed.task_key.as_deref() == Some("HA-1"))
-        .map(|missed| missed.text.as_str())
-        .collect();
-    assert_eq!(
-        named,
-        [
-            "The copy may miss commits of this task; look at it on the old computer before you delete anything"
-        ],
-        "{missed:?}"
-    );
+    assert_eq!(two.named_for_the_resting_task().await, [MAY_MISS]);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_is_named_when_the_old_computer_cannot_fetch_from_origin() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    fs::rename(two.side.path("origin.git"), two.side.path("gone.git")).unwrap();
+    assert_eq!(two.named_for_the_resting_task().await, [MAY_MISS]);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_that_arrived_is_not_named_while_origin_is_the_same() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    assert_eq!(two.named_for_the_resting_task().await, Vec::<String>::new());
     two.here.stop().await;
 }
 

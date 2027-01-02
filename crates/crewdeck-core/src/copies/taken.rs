@@ -417,7 +417,7 @@ impl Taken {
             let mut misfit = self.misfit(git, kept, comes_along).await?;
             if misfit.is_some() && !fetched {
                 fetched = true;
-                git.fetch_for_copied_work().await;
+                let _ = git.fetch_for_copied_work().await;
                 misfit = self.misfit(git, kept, comes_along).await?;
             }
             match misfit {

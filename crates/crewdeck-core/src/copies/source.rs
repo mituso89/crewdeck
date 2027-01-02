@@ -1,5 +1,5 @@
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use crewdeck_git::{CopiedCommits, Git};
-use crewdeck_store::{ExitGuard, HeldCopy, Leaving, StaysHere, Store};
+use crewdeck_store::{ExitGuard, HeldCopy, Leaving, StaysHere, Store, UnfinishedWork};
 use crewdeck_types::{
     CommandError, CopiesView, CopyHolder, DeviceId, InboxRecipient, Missed, MissedKind, ProjectId,
     TakenOver, TaskId,
 };
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use super::aside::{report_file, set_aside_with_moved_task};
 use super::folder::TAKEN_FOLDER;
@@ -28,6 +29,7 @@ use crate::{command_error, read, worktrees_dir};
 const SNAPSHOT_FOLDER: &str = "copy-out";
 const COPY_WAIT: Duration = Duration::from_secs(20);
 const FETCH_EVERY: Duration = Duration::from_mins(10);
+const ORIGIN_WAIT: Duration = Duration::from_secs(15);
 const WORK_END_WAIT: Duration = Duration::from_secs(60);
 const REACHED_WITHIN: Duration = Duration::from_secs(60);
 const MISSED_MOST: usize = 200;
@@ -765,6 +767,33 @@ impl CopySource {
             .is_ok()
     }
 
+    async fn not_fetched(
+        &self,
+        unfinished: &[UnfinishedWork],
+        works: &[WorkThere],
+    ) -> HashSet<ProjectId> {
+        let mut asked = JoinSet::new();
+        for work in unfinished {
+            let is_copied = |task_id| works.iter().any(|there| there.task_id == task_id);
+            if !work.tasks.iter().any(|task| is_copied(task.id)) {
+                continue;
+            }
+            let project_id = work.project.id;
+            let git = self.git(&work.project.repo_path);
+            asked.spawn(async move {
+                let fetching = async {
+                    match git.origin_to_clone().await? {
+                        Some(_) => git.fetch_for_copied_work().await,
+                        None => Ok(()),
+                    }
+                };
+                let fetched = tokio::time::timeout(ORIGIN_WAIT, fetching).await;
+                (!matches!(fetched, Ok(Ok(())))).then_some(project_id)
+            });
+        }
+        asked.join_all().await.into_iter().flatten().collect()
+    }
+
     async fn missed(
         &self,
         copied_at_ms: Option<i64>,
@@ -775,11 +804,13 @@ impl CopySource {
             Ok((reader.unfinished_work()?, reader.names_of_taken_over()?))
         })
         .await?;
+        let not_fetched = self.not_fetched(&unfinished, works).await;
         let mut in_git = Vec::new();
         let at_ms = self.store.clock().now_ms();
         for work in unfinished {
             let git = self.git(&work.project.repo_path);
             let marks = git.work_marks(&work.saved).await.unwrap_or_default();
+            let is_old = not_fetched.contains(&work.project.id);
             for task in work.tasks {
                 let now = marks.iter().find(|mark| mark.task_id == task.id);
                 if now.is_none() && !work.with_commits.contains(&task.id) {
@@ -788,7 +819,7 @@ impl CopySource {
                 let there = works.iter().find(|there| there.task_id == task.id);
                 let (arrived, may_miss) = now.zip(there).map_or((false, false), |(now, there)| {
                     let arrived = now.names_the_same_commits(&there.mark);
-                    (arrived, arrived && now.mark != there.mark)
+                    (arrived, arrived && (is_old || now.mark != there.mark))
                 });
                 let seen = async {
                     let worktree = git.open_worktree(task.id).await?;
