@@ -416,7 +416,7 @@ async fn a_message_without_files_reads_as_before() {
         .unwrap();
     assert!(!body.contains("attachments"), "{body}");
     assert_eq!(MessageContent::from("plain").attachments, Vec::new());
-    assert_eq!(SCHEMA_VERSION, 41);
+    assert_eq!(SCHEMA_VERSION, 46);
 }
 
 #[tokio::test]

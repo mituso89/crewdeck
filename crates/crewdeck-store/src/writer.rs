@@ -295,7 +295,7 @@ impl Writer {
                 return Err(Error::ProjectHasOpenTasks(project_id));
             }
             tx.execute(
-                "UPDATE projects SET removed_at_ms = ?1, share_cards = 0 WHERE id = ?2",
+                "UPDATE projects SET removed_at_ms = ?1, share_cards = 0, merge_by_itself = 0 WHERE id = ?2",
                 params![now, project_id.to_string()],
             )?;
             tx.execute(
