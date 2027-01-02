@@ -7,12 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Exchange, Project, Snapshot, Task, TaskRecord } from "@contract";
 
 import { App } from "./App";
-import { onStoreChanged, snapshot, submitText, taskRecord } from "./ipc";
+import { onStoreChanged, otherComputers, sendToComputer, snapshot, submitText, taskRecord, waitingMessages } from "./ipc";
 import { LAST_PROJECT_KEY } from "./useMessageProject";
 
 vi.mock("./ipc", async (importOriginal) => {
   const original = await importOriginal<typeof import("./ipc")>();
-  return { ...original, snapshot: vi.fn(), onStoreChanged: vi.fn(), submitText: vi.fn(), taskRecord: vi.fn() };
+  return { ...original, snapshot: vi.fn(), onStoreChanged: vi.fn(), submitText: vi.fn(), taskRecord: vi.fn(), otherComputers: vi.fn(), sendToComputer: vi.fn(), waitingMessages: vi.fn() };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -93,6 +93,8 @@ beforeEach(() => {
     storeChanged = () => handler({ lastSeq: 2 });
     return Promise.resolve(() => {});
   });
+  vi.mocked(otherComputers).mockResolvedValue([]);
+  vi.mocked(waitingMessages).mockResolvedValue([]);
   vi.mocked(submitText).mockResolvedValue({} as Awaited<ReturnType<typeof submitText>>);
 });
 
@@ -125,6 +127,43 @@ describe("project in the message box", () => {
     expect(submitText).toHaveBeenCalledExactlyOnceWith({ projectId: "beta", text: "Fix it" });
     expect(spoken()).toBe("Sent to beta");
     expect(named()).toBe("beta");
+  });
+
+  it("sends a text once when Enter is pressed again before it was taken", async () => {
+    let taken: () => void = () => {};
+    vi.mocked(submitText).mockReturnValue(
+      new Promise((resolve) => {
+        taken = () => resolve({} as Awaited<ReturnType<typeof submitText>>);
+      }),
+    );
+    await start(snap([alpha]));
+    await write("Fix it");
+    await press(field(), "Enter");
+    await press(field(), "Enter");
+    await write("Fix it, then test it");
+    await act(async () => taken());
+    await flush();
+    expect(submitText).toHaveBeenCalledExactlyOnceWith({ projectId: "alpha", text: "Fix it" });
+    expect(field().value).toBe("Fix it, then test it");
+  });
+
+  it("says that a message waits when the computer of its project is out of reach", async () => {
+    const mini = { id: "mini", name: "mac-mini", reachable: false, seenAtMs: 1, snapshot: snap([beta]) };
+    vi.mocked(otherComputers).mockResolvedValue([mini]);
+    vi.mocked(sendToComputer).mockResolvedValue("waits");
+    await start(snap([alpha]));
+    await pick("beta (mac-mini)");
+    await write("Fix it");
+    await press(field(), "Enter");
+    expect(sendToComputer).toHaveBeenCalledExactlyOnceWith({
+      computerId: "mini",
+      message: { projectId: "beta", text: "Fix it" },
+    });
+    expect(submitText).not.toHaveBeenCalled();
+    const waits = "Your message waits here. It is sent as soon as mac-mini can take it.";
+    expect(container.querySelector(".receipt")?.textContent).toBe(waits);
+    expect(spoken()).toBe(waits);
+    expect(field().value).toBe("");
   });
 
   it("keeps the last project sent to over a restart, but not one only looked at", async () => {
@@ -278,9 +317,11 @@ describe("project in the message box", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".board .row-open")?.click());
     await flush();
     const retry = [...container.querySelectorAll<HTMLButtonElement>(".record-acts button")].find((button) => !button.disabled);
+    vi.mocked(submitText).mockReturnValue(new Promise(() => {}));
+    await act(async () => retry?.click());
     await act(async () => retry?.click());
     await flush();
-    expect(submitText).toHaveBeenCalledWith(expect.objectContaining({ projectId: "alpha" }));
+    expect(submitText).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ projectId: "alpha" }));
     expect(named()).toBe("beta");
     expect(window.localStorage.getItem(LAST_PROJECT_KEY)).toBeNull();
   });

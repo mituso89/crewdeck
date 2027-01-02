@@ -32,10 +32,20 @@ pub enum Error {
         "crewdeck is closing, so it stopped fetching the files that this partial clone does not have yet; no work was removed; try again after the next start"
     )]
     MissingFilesStopped,
+    #[error("{address} could not be cloned: {reason}")]
+    NotCloned { address: String, reason: String },
+    #[error("the folder {} is already used; write the path of a new folder", .0.display())]
+    CloneFolderUsed(PathBuf),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid input: {0}")]
     Invalid(String),
+    #[error(
+        "this folder does not have the commits that the work of this task starts from; get the newest commits there first, for example with `git fetch`, or choose the folder that has them"
+    )]
+    CopiedWorkDoesNotFit,
+    #[error("the folder {} already exists and is not empty", .0.display())]
+    CloneFolderInUse(PathBuf),
     #[error("base branch `{0}` was not found")]
     BaseNotFound(String),
     #[error("a worktree, branch, or marker for task {0} already exists")]

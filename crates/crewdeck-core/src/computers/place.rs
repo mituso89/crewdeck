@@ -1,18 +1,28 @@
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use crewdeck_store::Store;
 use crewdeck_types::{
-    CommandError, Computer, ComputerConnection, ComputerView, CoreAnswer, CoreCommand, CoreReply,
-    CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer, OtherConversation, RequestId,
+    CommandError, Computer, ComputerConnection, ComputerCopy, ComputerView, CoreAnswer,
+    CoreCommand, CoreReply, CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer,
+    OtherConversation, RequestId,
 };
 use tokio::sync::{Notify, watch};
 
+use super::copying::KeptCopy;
 use super::link::Link;
-use super::locked;
 use super::noticed::{NewCards, is_noticed, needing_notice, noticed_after, waiting_card};
-use super::problem::LinkProblem;
+use super::problem::{LinkProblem, ProblemKind};
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
+use super::{Taken, locked};
 use crate::requests::Look;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AskProblem {
+    OutOfReach(CommandError),
+    NoAnswer(CommandError),
+    Refused(CommandError),
+}
 
 const SAVE_EVERY_MS: i64 = 30_000;
 
@@ -67,17 +77,28 @@ impl Seen {
 
 struct Shown {
     connection: ComputerConnection,
+    still_runs: Option<String>,
     live: Option<Arc<Link>>,
     seen: Option<Seen>,
     saved: Option<Seen>,
+}
+
+pub(super) struct KeptPart {
+    pub copy: KeptCopy,
+    pub taken: Option<Arc<Taken>>,
+    pub not_opened: Option<String>,
 }
 
 pub(super) struct Place {
     pub computer: Computer,
     pub wake: Notify,
     pub look_again: Notify,
+    pub copy: KeptCopy,
+    pub taken: Option<Arc<Taken>>,
+    not_opened: Option<String>,
+    pub signals: Signals,
+    pub sending: tokio::sync::Mutex<()>,
     store: Arc<Store>,
-    signals: Signals,
     shown: Mutex<Shown>,
     saving: tokio::sync::Mutex<()>,
 }
@@ -87,17 +108,28 @@ impl Place {
         computer: Computer,
         connection: ComputerConnection,
         seen: Option<Seen>,
+        kept: KeptPart,
         store: Arc<Store>,
         signals: Signals,
     ) -> Self {
+        let KeptPart {
+            copy,
+            taken,
+            not_opened,
+        } = kept;
         Self {
             computer,
+            copy,
+            taken,
+            not_opened,
             wake: Notify::new(),
             look_again: Notify::new(),
+            sending: tokio::sync::Mutex::default(),
             store,
             signals,
             shown: Mutex::new(Shown {
                 connection,
+                still_runs: None,
                 live: None,
                 saved: seen.clone(),
                 seen,
@@ -111,11 +143,44 @@ impl Place {
     }
 
     pub fn view(&self) -> ComputerView {
+        let (address, copy) = match (&self.taken, &self.not_opened) {
+            (Some(taken), _) => (taken.told().address, taken.view()),
+            (None, Some(why)) => (
+                self.computer.address.clone(),
+                ComputerCopy::TakenOver {
+                    copied_at_ms: None,
+                    projects: Vec::new(),
+                    working: false,
+                    told: false,
+                    not_told_because: None,
+                    not_opened_because: Some(why.clone()),
+                    there: None,
+                },
+            ),
+            (None, None) => (
+                self.computer.address.clone(),
+                self.copy.view(self.is_live()),
+            ),
+        };
         ComputerView {
             id: self.computer.id,
             name: self.computer.name.clone(),
-            address: self.computer.address.clone(),
+            address,
             connection: self.shown().connection.clone(),
+            copy,
+        }
+    }
+
+    pub fn works_here(&self) -> bool {
+        self.taken.is_some() || self.not_opened.is_some()
+    }
+
+    pub fn refuse_not_opened(&self) -> Result<(), CommandError> {
+        match &self.not_opened {
+            Some(why) => Err(CommandError {
+                message: why.clone(),
+            }),
+            None => Ok(()),
         }
     }
 
@@ -141,6 +206,13 @@ impl Place {
 
     pub fn show(&self, connection: ComputerConnection) {
         let mut shown = self.shown();
+        match &connection {
+            ComputerConnection::Connecting => {}
+            ComputerConnection::Connected { .. } => shown.still_runs = None,
+            ComputerConnection::NotConnected { problem, .. } => {
+                shown.still_runs = problem.still_runs.then(|| problem.message.clone());
+            }
+        }
         if shown.connection != connection {
             shown.connection = connection;
             drop(shown);
@@ -150,6 +222,7 @@ impl Place {
 
     pub fn lost(&self, connection: ComputerConnection) {
         let was_live = self.shown().live.take().is_some();
+        self.copy_falls_behind();
         self.show(connection);
         if was_live {
             Signals::tell(&self.signals.views);
@@ -162,7 +235,7 @@ impl Place {
         }
     }
 
-    pub fn looked(&self, link: &Arc<Link>, view: LastView) {
+    pub async fn looked(&self, link: &Arc<Link>, view: LastView) {
         let at_ms = self.store.clock().now_ms();
         {
             let mut shown = self.shown();
@@ -179,11 +252,34 @@ impl Place {
             });
             shown.live = Some(Arc::clone(link));
         }
+        self.copy.due.notify_one();
+        if let Some(taken) = &self.taken {
+            self.refresh(taken).await;
+        }
         Signals::tell(&self.signals.views);
+    }
+
+    pub fn live_link(&self) -> Option<Arc<Link>> {
+        self.shown().live.clone()
+    }
+
+    pub async fn refresh(&self, taken: &Taken) {
+        match taken.refresh().await {
+            Ok(true) => Signals::tell(&self.signals.connections),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "crewdeck: the taken over work of {} could not be read: {}",
+                self.computer.name, error.message
+            ),
+        }
     }
 
     pub fn is_live(&self) -> bool {
         self.shown().live.is_some()
+    }
+
+    pub fn still_runs(&self) -> Option<String> {
+        self.shown().still_runs.clone()
     }
 
     pub async fn save_when_due(&self) {
@@ -274,51 +370,82 @@ impl Place {
         })
     }
 
+    pub async fn ask(
+        &self,
+        device_id: DeviceId,
+        id: RequestId,
+        command: CoreCommand,
+        answer_wait: Option<Duration>,
+    ) -> Result<CoreReply, AskProblem> {
+        let address = &self.computer.address;
+        let said = |message: String| CommandError { message };
+        let link = self.shown().live.clone().ok_or_else(|| {
+            AskProblem::OutOfReach(said(format!(
+                "{} is out of reach, so this cannot be done there now. Nothing was sent.",
+                self.computer.name
+            )))
+        })?;
+        let changes_something = Look::after(&command).is_some();
+        let request = Box::new(CoreRequest {
+            id,
+            device_id,
+            command,
+        });
+        let ask = LinkAsk::Request { request };
+        let asked = match answer_wait {
+            Some(wait) => link.ask_within(ask, wait).await,
+            None => link.ask(ask).await,
+        };
+        if changes_something {
+            self.look_again.notify_one();
+        }
+        match asked {
+            Ok(LinkResult::Reply { reply }) => Ok(*reply),
+            Ok(LinkResult::NotDone { error }) => Err(AskProblem::Refused(error)),
+            Ok(LinkResult::Refused { reason, message }) => {
+                let error = said(LinkProblem::of_refusal(address, reason, &message).message);
+                Err(match reason {
+                    LinkRefusal::Failed => AskProblem::NoAnswer(error),
+                    LinkRefusal::NotRunning
+                    | LinkRefusal::CannotAnswerOthers
+                    | LinkRefusal::TurnedOff
+                    | LinkRefusal::OffByPolicy => AskProblem::OutOfReach(error),
+                })
+            }
+            Ok(
+                LinkResult::About { .. }
+                | LinkResult::Changed { .. }
+                | LinkResult::Update { .. }
+                | LinkResult::Copy { .. },
+            ) => Err(AskProblem::NoAnswer(said(
+                LinkProblem::broken(address).message,
+            ))),
+            Err(problem) if problem.kind == ProblemKind::Refused => {
+                Err(AskProblem::Refused(said(problem.message)))
+            }
+            Err(problem) => Err(AskProblem::NoAnswer(said(problem.message))),
+        }
+    }
+
     pub async fn request(
         &self,
         device_id: DeviceId,
         command: CoreCommand,
     ) -> Result<CoreAnswer, CommandError> {
         let name = &self.computer.name;
-        let address = &self.computer.address;
-        let refused = |message: String| CommandError { message };
-        let link = self.shown().live.clone().ok_or_else(|| {
-            refused(format!(
-                "{name} is out of reach, so this cannot be done there now. Nothing was sent."
-            ))
-        })?;
         let changes_something = Look::after(&command).is_some();
-        let request = Box::new(CoreRequest {
-            id: RequestId::new(),
-            device_id,
-            command,
-        });
-        let asked = link.ask(LinkAsk::Request { request }).await;
-        if changes_something {
-            self.look_again.notify_one();
-        }
-        match asked {
-            Ok(LinkResult::Reply { reply }) => match *reply {
-                CoreReply::Done { answer } | CoreReply::AlreadyDone { now: answer } => Ok(answer),
-                CoreReply::Unfinished { .. } => Err(refused(format!(
+        match self.ask(device_id, RequestId::new(), command, None).await {
+            Ok(CoreReply::Done { answer } | CoreReply::AlreadyDone { now: answer }) => Ok(answer),
+            Ok(CoreReply::Unfinished { .. }) => Err(CommandError {
+                message: format!(
                     "crewdeck on {name} stopped in the middle of this. Look at what is there before you try again."
-                ))),
-            },
-            Ok(LinkResult::NotDone { error }) => Err(error),
-            Ok(LinkResult::Refused { reason, message }) => {
-                let problem = LinkProblem::of_refusal(address, reason, &message);
-                if changes_something && reason == LinkRefusal::Failed {
-                    return Err(refused(not_known(&problem.message)));
-                }
-                Err(refused(problem.message))
-            }
-            Ok(
-                LinkResult::About { .. } | LinkResult::Changed { .. } | LinkResult::Update { .. },
-            ) => Err(refused(LinkProblem::broken(address).message)),
-            Err(problem) if changes_something && problem.may_have_arrived() => {
-                Err(refused(not_known(&problem.message)))
-            }
-            Err(problem) => Err(refused(problem.message)),
+                ),
+            }),
+            Err(AskProblem::OutOfReach(error) | AskProblem::Refused(error)) => Err(error),
+            Err(AskProblem::NoAnswer(error)) if changes_something => Err(CommandError {
+                message: not_known(&error.message),
+            }),
+            Err(AskProblem::NoAnswer(error)) => Err(error),
         }
     }
 }

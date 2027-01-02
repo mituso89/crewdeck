@@ -1,12 +1,15 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, ComputerConnection, CoreAnswer, CoreCommand, CoreReply, CoreRequest, DeviceId,
     LastView, RequestId,
 };
 
+use super::Taken;
 use super::about::CHANGE_WAIT;
+use super::copying::TakeOvers;
 use super::link::Link;
 use super::network::public_host;
 use super::place::Place;
@@ -31,7 +34,9 @@ pub(super) struct FirstLook {
 pub(super) struct Keeper {
     pub setup: SshSetup,
     pub device_id: DeviceId,
+    pub store: Arc<Store>,
     pub place: Arc<Place>,
+    pub take_overs: TakeOvers,
 }
 
 enum Stopped {
@@ -75,13 +80,23 @@ fn unexpected(address: &str, result: LinkResult) -> Stopped {
         LinkResult::About { .. }
         | LinkResult::Changed { .. }
         | LinkResult::Reply { .. }
-        | LinkResult::Update { .. } => Stopped::Ended(LinkProblem::broken(address)),
+        | LinkResult::Update { .. }
+        | LinkResult::Copy { .. } => Stopped::Ended(LinkProblem::broken(address)),
     }
 }
 
 impl Keeper {
     fn address(&self) -> &str {
         &self.place.computer.address
+    }
+
+    pub async fn keep_taken(self, taken: Arc<Taken>) {
+        loop {
+            let link = Arc::new(Link::here(&self.place.computer.name, Arc::clone(&taken)));
+            let problem = self.use_link(link, None, None).await;
+            self.not_connected(&problem, None).await;
+            tokio::time::sleep(FIRST_RETRY).await;
+        }
     }
 
     pub async fn keep_connected(self, mut first: Option<FirstLook>) {
@@ -98,8 +113,12 @@ impl Keeper {
             let problem = match opened {
                 Ok(link) => {
                     retry = FIRST_RETRY;
-                    self.use_link(Arc::new(link), told, public_host.as_deref())
-                        .await
+                    let link = Arc::new(link);
+                    let store = Arc::clone(&self.store);
+                    tokio::select! {
+                        problem = self.use_link(Arc::clone(&link), told, public_host.as_deref()) => problem,
+                        () = self.place.keep_copy(&link, self.device_id, &store, &self.take_overs) => LinkProblem::lost(self.address()),
+                    }
                 }
                 Err(problem) => problem,
             };
@@ -175,7 +194,7 @@ impl Keeper {
         if mark.as_ref() != Some(&now) || !self.place.is_live() {
             let started = Instant::now();
             let view = self.last_view(link).await?;
-            self.place.looked(link, view);
+            self.place.looked(link, view).await;
             *mark = Some(now);
             self.place.save_when_due().await;
             let gap = LEAST_GAP.max(started.elapsed() * GAP_FOR_EACH_LOOK);

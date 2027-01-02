@@ -23,11 +23,16 @@ export function letComputersInNoteFor(isOn: boolean, offReason: string | null): 
 export const remoteAccessOffCopy: RowCopy = {
   title: "Remote access is off",
   sentence:
-    "crewdeck on this computer connects to no other computer, lets none in, and moves no task to or from one.",
+    "crewdeck on this computer connects to no other computer and lets none in. It moves no task to or from one, updates no live copy and takes over no work.",
 };
 
-export const removeComputerText =
-  "This closes the connection, takes the computer out of this list and deletes what it last showed here. Nothing changes on that computer.";
+export function removeComputerText({ connection, copy }: ComputerView): string {
+  const text =
+    "This closes the connection, takes the computer out of this list and deletes what it last showed here, the messages that still wait for it and its live copy. The tasks, projects and settings there stay as they are.";
+  return copy.kind === "off" || connection.kind === "connected"
+    ? text
+    : `${text} It cannot be told now that this copy is gone. So after its next start nothing leaves it until you press Forget this copy there, under Settings > Computers, or run crewdeck-cli copies forget there.`;
+}
 
 export const computersIntro =
   "Your other computers that run crewdeck. crewdeck reaches them with this computer's own ssh program, so the names, keys and hops of your SSH settings work as they do in a terminal. It never asks for a password, and it never accepts a host key for you.";
@@ -117,7 +122,7 @@ export function matchingNames(names: string[], typed: string): string[] {
 }
 
 export function computerRowSpecs(computers: ComputerView[], offReason: string | null): SettingRowSpec[] {
-  const keywords = ["computer", "ssh", "remote", "connect", "tailscale", "disk space"];
+  const keywords = ["computer", "ssh", "remote", "connect", "tailscale", "disk space", "copy", "take over", "backup"];
   const notice: SettingRowSpec = {
     id: "remote-access-off",
     section: "computers",

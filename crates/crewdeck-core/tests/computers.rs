@@ -14,15 +14,30 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_core::{Computers, RemoteAccess, SshSetup};
-use crewdeck_store::Store;
+use crewdeck_core::{Computers, Host, RemoteAccess, SshSetup};
 use crewdeck_types::{
     AddComputer, AddedComputer, AnswerCard, CardId, ComputerConnection, ComputerProblem,
-    ComputerView, CoreCommand, DeviceId, OtherComputer, UpdateComputer, UpdatedComputer,
+    ComputerView, CoreCommand, MessageTo, NotificationProblem, OtherComputer, ProjectId,
+    SubmitText, UpdateComputer, UpdatedComputer,
 };
 use tempfile::TempDir;
 
-const HELLO: &str = r#"echo '{"crewdeckLink":3,"version":"0.7.0"}'"#;
+#[path = "support/core.rs"]
+mod support;
+
+use support::open_core;
+
+struct QuietHost;
+
+impl Host for QuietHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+}
+
+const HELLO: &str = r#"echo '{"crewdeckLink":5,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {
@@ -58,9 +73,9 @@ impl OtherSide {
             folder: dir.path().join("computers"),
             remote_access: RemoteAccess::only_from(dir.path().join("policy.json")),
         };
-        let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+        let core = open_core(dir.path(), Arc::new(QuietHost));
         Self {
-            computers: Computers::new(store, setup, DeviceId::new()),
+            computers: Computers::new(&core, setup),
             dir,
         }
     }
@@ -173,6 +188,7 @@ while read -r line; do
   echo "$line" >> "$HOME/asked"
   id=${{line#*:}}; id=${{id%%,*}}
   case "$line" in
+    *'"kind":"copy"'*) result='{{"kind":"copy","answer":{{"kind":"noted"}}}}' ;;
     *'"kind":"about"'*) result='{ABOUT}' ;;
     *'"after":null'*) result='{{"kind":"changed","mark":"one"}}' ;;
     *'"kind":"changed"'*) continue ;;
@@ -297,12 +313,49 @@ async fn an_open_connection_ends_with_the_policy_and_comes_back_without_it() {
     };
     assert!(!trying_again);
     assert!(
-        problem.message.contains("counts as turned off"),
+        problem.still_runs && problem.message.contains("counts as turned off"),
         "{problem:?}"
     );
     side.when(|other| !other.reachable).await;
     side.set_policy(None);
     side.when(|other| other.reachable).await;
+    side.computers.stop().await;
+}
+
+#[tokio::test]
+async fn a_policy_stops_messages_requests_copies_and_a_take_over_with_its_reason() {
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 0"));
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    let id = side.computers.list()[0].id;
+    side.set_policy(Some(r#"{ "remoteAccess": false }"#));
+    let message = MessageTo {
+        computer_id: id,
+        message: SubmitText {
+            project_id: ProjectId::new(),
+            text: "go on".to_owned(),
+            attachments: Vec::new(),
+        },
+    };
+    let refused = [
+        side.computers
+            .request(id, CoreCommand::Snapshot)
+            .await
+            .err(),
+        side.computers.send_message(message).await.err(),
+        side.computers.set_copy(id, true).await.err(),
+        side.computers.take_over(id).await.err(),
+    ];
+    for error in refused {
+        let message = error.unwrap().message;
+        assert!(
+            message.starts_with("remote access is turned off on this computer by "),
+            "{message}"
+        );
+    }
+    let waiting = side.computers.waiting_messages().await.unwrap();
+    assert!(waiting.is_empty(), "{waiting:?}");
+    side.computers.set_copy(id, false).await.unwrap();
     side.computers.stop().await;
 }
 
@@ -390,7 +443,11 @@ async fn a_request_from_the_other_side_is_never_carried_out_and_ends_the_connect
     assert!(trying_again);
     assert_eq!(public_host.as_deref(), Some("203.0.113.7"));
     let replies = fs::read_to_string(side.dir.path().join("home/replies")).unwrap_or_default();
-    assert_eq!(replies, "");
+    let answers_it = |line: &str| {
+        let sent: serde_json::Value = serde_json::from_str(line).unwrap();
+        sent["id"] == 7
+    };
+    assert!(!replies.lines().any(answers_it), "{replies}");
 }
 
 #[tokio::test]

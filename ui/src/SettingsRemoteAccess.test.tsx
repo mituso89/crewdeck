@@ -25,10 +25,11 @@ const mini: ComputerView = {
   address: "mac-mini",
   connection: {
     kind: "notConnected",
-    problem: { message: "crewdeck does not connect to mac-mini.", command: null, update: null, versionsDiffer: false },
+    problem: { message: "crewdeck does not connect to mac-mini.", command: null, update: null, versionsDiffer: false, stillRuns: false },
     tryingAgain: false,
     publicHost: null,
   },
+  copy: { kind: "off" },
 };
 
 let problem: string | null;
@@ -92,6 +93,8 @@ beforeEach(() => {
         case "setAppSwitch":
           view = { ...view, [input.switch]: input.on };
           return view;
+        case "copies":
+          return { holders: [] };
         case "cardSharing":
           return null;
         default:

@@ -248,6 +248,28 @@ describe("worker helpers", () => {
     expect(workerLine(record({ task: task("done"), sessions: [session("a")] }))).toBe("Finished");
   });
 
+  it("says why a held back task waits, also when its worker was stopped or never started", () => {
+    const reason = "its crewmate works in the cloud, and laptop was not heard";
+    const held = event(2, { type: "stateChanged", from: "running", to: "waiting", reason });
+    const stopped = session("a", { state: "dead" });
+    const line = `Waiting: ${reason}`;
+    expect(workerLine(record({ task: task("waiting"), events: [held] }))).toBe(line);
+    expect(workerLine(record({ task: task("waiting"), events: [held], sessions: [stopped] }))).toBe(line);
+    const died = event(3, { type: "sessionStateChanged", sessionId: "a", from: "active", to: "dead" });
+    expect(workerLine(record({ task: task("waiting"), events: [held, died], sessions: [stopped] }))).toBe(
+      "The worker stopped; it can be recovered",
+    );
+  });
+
+  it("keeps its words for a task that waits for a merge decision", () => {
+    const reason = "the work is ready for a merge decision";
+    const ready = event(2, { type: "stateChanged", from: "running", to: "waiting", reason });
+    const line = (sessions: AgentSession[]) =>
+      workerLine(record({ task: task("waiting"), events: [ready], sessions }));
+    expect(line([session("a")])).toBe("Waiting on you");
+    expect(line([session("a", { state: "closed" })])).toBe("The worker has left");
+  });
+
   it("finds the latest status report", () => {
     expect(latestReport(record({}))).toBeNull();
     const report = latestReport(

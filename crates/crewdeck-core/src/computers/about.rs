@@ -39,13 +39,30 @@ pub(crate) async fn answer_link(
     if let Some(refused) = turned_off(core).await {
         return refused;
     }
+    let waits = matches!(ask, LinkAsk::Changed { .. });
+    let result = answer_ask(ask, core, closing).await;
+    if waits {
+        turned_off(core).await.unwrap_or(result)
+    } else {
+        result
+    }
+}
+
+pub(super) async fn answer_ask(
+    ask: LinkAsk,
+    core: &Arc<Core>,
+    closing: watch::Receiver<bool>,
+) -> LinkResult {
     match ask {
-        LinkAsk::Changed { after } => {
-            let mark = next_mark(core, after, closing).await;
-            turned_off(core)
-                .await
-                .unwrap_or(LinkResult::Changed { mark })
-        }
+        LinkAsk::Changed { after } => LinkResult::Changed {
+            mark: next_mark(core, after, closing).await,
+        },
+        LinkAsk::Copy { from, ask } => match core.copies.answer(from, *ask).await {
+            Ok(answer) => LinkResult::Copy {
+                answer: Box::new(answer),
+            },
+            Err(error) => LinkResult::NotDone { error },
+        },
         LinkAsk::Request { request } => match core.carry_out(*request).await {
             Ok(reply) => LinkResult::Reply {
                 reply: Box::new(reply),
@@ -68,10 +85,18 @@ async fn next_mark(
     mut closing: watch::Receiver<bool>,
 ) -> String {
     let mut changes = core.store.subscribe_changes();
-    let mut mark = core.mark(*changes.borrow_and_update());
+    let mut wanted = core.copies.wanted();
+    let mut mark = core.mark(*changes.borrow_and_update(), *wanted.borrow_and_update());
     let changed = async {
-        while after.as_ref() == Some(&mark) && changes.changed().await.is_ok() {
-            mark = core.mark(*changes.borrow_and_update());
+        while after.as_ref() == Some(&mark) {
+            let told = tokio::select! {
+                told = changes.changed() => told,
+                told = wanted.changed() => told,
+            };
+            if told.is_err() {
+                return;
+            }
+            mark = core.mark(*changes.borrow_and_update(), *wanted.borrow_and_update());
         }
     };
     tokio::select! {

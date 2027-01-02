@@ -1,7 +1,10 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+mod copies;
 mod one_window;
+mod runs_on;
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -11,18 +14,33 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_core::{Computers, RemoteAccess, SshSetup};
+use crewdeck_core::{
+    AgentProfiles, Computers, Core, CoreParts, Host, MemorySecretStore, RemoteAccess, SshSetup,
+};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, AddComputer, AddedComputer, AgentKind, ComputerConnection, ComputerProblem,
-    DeviceId, UpdateComputer, UpdateThere, UpdatedComputer,
+    DeviceId, NotificationProblem, UpdateComputer, UpdateThere, UpdatedComputer,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::support::{CoreRun, cli_command, immediate_turn, run_cli, start_core, wait_for_ready};
+use crate::support::{
+    CoreRun, cli_command, immediate_turn, run_cli, scripted_core_command, start_command,
+    wait_for_ready,
+};
 
 const WAIT: Duration = Duration::from_secs(30);
+
+struct QuietHost;
+
+impl Host for QuietHost {
+    fn notification_problem(&self) -> Option<NotificationProblem> {
+        None
+    }
+
+    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
+}
 
 struct FarSide {
     dir: TempDir,
@@ -177,12 +195,26 @@ impl FarSide {
     fn start_crewdeck_with(&self, assistant_turns: &Value) -> CoreRun {
         fs::create_dir_all(self.path("core")).unwrap();
         let crew_turns = json!([immediate_turn()]);
-        start_core(
+        let mut command = scripted_core_command(
             &self.path("core"),
             &self.data_dir(),
             assistant_turns,
             &crew_turns,
-        )
+            &["swe-2-1-medium"],
+        );
+        command
+            .env("HOME", self.path("home"))
+            .env("XDG_CONFIG_HOME", self.path("home/.config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_SSH")
+            .env(
+                "GIT_SSH_COMMAND",
+                format!("ssh -F '{}'", self.path("ssh/config").display()),
+            );
+        let core = start_command(&self.path("core"), command);
+        wait_for_ready(&core);
+        core
     }
 
     fn reasons_of_refusals(&self) -> Vec<String> {
@@ -247,7 +279,7 @@ impl FarSide {
     fn computers(&self) -> Computers {
         let here = self.path("here");
         fs::create_dir_all(&here).unwrap();
-        let store = Arc::new(Store::open(here.join("crewdeck.db")).unwrap());
+        let core = self.core_here(AgentProfiles::default());
         let setup = SshSetup {
             program: "ssh".into(),
             user_config: Some(self.path("ssh/config")),
@@ -255,7 +287,24 @@ impl FarSide {
             folder: here.join("computers"),
             remote_access: RemoteAccess::only_from(here.join("policy.json")),
         };
-        Computers::new(store, setup, DeviceId::new())
+        Computers::new(&core, setup)
+    }
+
+    fn core_here(&self, profiles: AgentProfiles) -> Arc<Core> {
+        let here = self.path("here");
+        Arc::new(Core::new(CoreParts {
+            store: Arc::new(Store::open(here.join("crewdeck.db")).unwrap()),
+            data_dir: here.clone(),
+            device_id: DeviceId::new(),
+            remote_access: RemoteAccess::only_from(here.join("policy.json")),
+            check_root: here,
+            secrets: Arc::new(MemorySecretStore::default()),
+            service_secrets: Arc::new(MemorySecretStore::default()),
+            profiles,
+            check_profiles: HashMap::new(),
+            inside_wsl: false,
+            host: Arc::new(QuietHost),
+        }))
     }
 }
 
@@ -710,7 +759,7 @@ async fn a_policy_there_ends_the_connection_and_names_the_reason_here() {
     let policy = side.data_dir().join("policy.json");
     fs::write(&policy, r#"{ "remoteAccess": false }"#).unwrap();
     until(&computers, |connection| {
-        matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.message.starts_with("crewdeck on box lets no other computer in. It says: remote access is turned off on this computer by "))
+        matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.still_runs && problem.message.starts_with("crewdeck on box lets no other computer in. It says: remote access is turned off on this computer by "))
     })
     .await;
     assert_eq!(side.reasons_of_refusals(), ["offByPolicy", "offByPolicy"]);

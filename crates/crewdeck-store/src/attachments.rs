@@ -83,9 +83,9 @@ impl From<&str> for MessageContent {
 }
 
 pub(crate) struct CheckedFile {
-    name: String,
+    pub(crate) name: String,
     media_type: AttachmentType,
-    content: Vec<u8>,
+    pub(crate) content: Vec<u8>,
 }
 
 pub fn check_attachment(name: &str, content: &[u8]) -> Result<AttachmentType, AttachmentError> {
@@ -124,7 +124,9 @@ fn check(file: AttachmentFile) -> Result<CheckedFile, AttachmentError> {
     })
 }
 
-fn check_all(files: Vec<AttachmentFile>) -> Result<Vec<CheckedFile>, AttachmentError> {
+pub(crate) fn check_message_files(
+    files: Vec<AttachmentFile>,
+) -> Result<Vec<CheckedFile>, AttachmentError> {
     if files.len() > MAX_ATTACHMENTS {
         return Err(AttachmentError::TooMany(files.len()));
     }
@@ -562,7 +564,7 @@ impl Writer {
         if text.trim().is_empty() && files.is_empty() {
             return Err(Error::Invalid("user message must not be empty".to_owned()));
         }
-        let files = tokio::task::spawn_blocking(move || check_all(files))
+        let files = tokio::task::spawn_blocking(move || check_message_files(files))
             .await
             .map_err(|error| {
                 Error::Invalid(format!("the attachments could not be checked: {error}"))

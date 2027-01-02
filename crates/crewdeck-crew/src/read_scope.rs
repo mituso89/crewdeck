@@ -149,9 +149,7 @@ impl ReadScope {
             worktree,
             home,
             user,
-            data_dir: vec![
-                canonicalize_lenient(data_dir).unwrap_or_else(|| data_dir.to_path_buf()),
-            ],
+            data_dir: vec![canonical_or_given(data_dir)],
             secrets,
             credential_files,
         }
@@ -220,10 +218,16 @@ impl ReadScope {
                 .is_ok_and(|resolved| resolved.starts_with(&self.worktree))
     }
 
-    pub(crate) fn for_builder(worktree: &Path, data_dir: &Path) -> Self {
-        Self::new(worktree, data_dir, dirs::home_dir(), |key| {
+    pub(crate) fn for_builder(
+        worktree: &Path,
+        data_dir: &Path,
+        taken_over_in: Option<&Path>,
+    ) -> Self {
+        let mut scope = Self::new(worktree, data_dir, dirs::home_dir(), |key| {
             std::env::var_os(key)
-        })
+        });
+        scope.data_dir.extend(taken_over_in.map(canonical_or_given));
+        scope
     }
 
     pub(crate) fn classify(&self, raw: &Path) -> (Access, PathBuf) {
@@ -473,7 +477,7 @@ impl ReadScope {
     }
 }
 
-const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
+pub(crate) const NESTED_SHELL_SCAN_MAX_DEPTH: usize = 16;
 
 #[cfg(not(windows))]
 fn shell_scan_words(words: &[String], _: &str) -> Vec<String> {
@@ -709,7 +713,7 @@ fn shell_directory_option(word: &str) -> bool {
     !options.is_empty() && options.chars().all(|ch| matches!(ch, 'P' | 'L'))
 }
 
-fn shell_command_words(words: &[String]) -> Vec<&str> {
+pub(crate) fn shell_command_words(words: &[String]) -> Vec<&str> {
     let mut command = Vec::new();
     let mut index = 0;
     while index < words.len() {
@@ -738,7 +742,7 @@ fn shell_redirection_needs_target(word: &str) -> bool {
     matches!(operator, ">" | ">>" | "<" | "<<" | "<>")
 }
 
-fn shell_assignment(word: &str) -> bool {
+pub(crate) fn shell_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
     };
@@ -749,12 +753,12 @@ fn shell_assignment(word: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
 }
 
-enum NestedShellCommand {
+pub(crate) enum NestedShellCommand {
     Subprocess(String),
     SameShell(String),
 }
 
-fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
+pub(crate) fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     let invocation = shell_invocation(words)?;
     let command = *invocation.first()?;
     let arguments = &invocation[1..];
@@ -765,7 +769,10 @@ fn nested_shell_command(words: &[String]) -> Option<NestedShellCommand> {
     if !shell_executable(command) {
         return None;
     }
-    shell_script_argument(arguments).map(|script| NestedShellCommand::Subprocess(script.to_owned()))
+    match shell_script(arguments) {
+        ShellScript::Argument(script) => Some(NestedShellCommand::Subprocess(script.to_owned())),
+        ShellScript::Input | ShellScript::Elsewhere => None,
+    }
 }
 
 fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
@@ -780,28 +787,31 @@ fn shell_invocation(words: &[String]) -> Option<Vec<&str>> {
     (command_at < words.len()).then(|| words[command_at..].to_vec())
 }
 
-fn shell_executable(command: &str) -> bool {
+pub(crate) fn shell_executable(command: &str) -> bool {
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command);
     let name = name.strip_suffix(".exe").unwrap_or(name);
     matches!(name, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
 }
 
-fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
+pub(crate) enum ShellScript<'a> {
+    Argument(&'a str),
+    Input,
+    Elsewhere,
+}
+
+pub(crate) fn shell_script<T: AsRef<str>>(arguments: &[T]) -> ShellScript<'_> {
     let mut index = 0;
-    while index < arguments.len() {
-        let argument = arguments[index];
-        if argument == "--" {
-            return None;
-        }
-        if argument == "-c" {
-            return arguments.get(index + 1).copied();
-        }
-        let options = argument.strip_prefix('-')?;
-        if options.is_empty() {
-            return None;
+    let mut reads_input = false;
+    while let Some(options) = arguments
+        .get(index)
+        .and_then(|argument| argument.as_ref().strip_prefix('-'))
+    {
+        if matches!(options, "" | "-") {
+            index += 1;
+            break;
         }
         if options.starts_with('-') {
-            index += if matches!(argument, "--init-file" | "--rcfile") {
+            index += if matches!(options, "-init-file" | "-rcfile") {
                 2
             } else {
                 1
@@ -809,15 +819,24 @@ fn shell_script_argument<'a>(arguments: &[&'a str]) -> Option<&'a str> {
             continue;
         }
         if options.contains('c') {
-            return arguments.get(index + 1).copied();
+            return arguments
+                .get(index + 1)
+                .map_or(ShellScript::Elsewhere, |script| {
+                    ShellScript::Argument(script.as_ref())
+                });
         }
+        reads_input |= options.contains('s');
         index += if options.ends_with('o') || options.ends_with('O') {
             2
         } else {
             1
         };
     }
-    None
+    if reads_input || index >= arguments.len() {
+        ShellScript::Input
+    } else {
+        ShellScript::Elsewhere
+    }
 }
 
 fn expand_home(raw: &Path, home: Option<&Path>, user: Option<&str>) -> PathBuf {
@@ -922,13 +941,17 @@ fn is_automount_path(path: &str) -> bool {
 }
 
 fn deny_target(path: &Path) -> PathBuf {
-    let mut target = canonicalize_lenient(path).unwrap_or_else(|| path.to_path_buf());
+    let mut target = canonical_or_given(path);
     if cfg!(target_os = "linux") {
         while target.parent().is_some_and(|parent| !parent.exists()) {
             target.pop();
         }
     }
     target
+}
+
+fn canonical_or_given(path: &Path) -> PathBuf {
+    canonicalize_lenient(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 pub(crate) fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
@@ -1392,6 +1415,40 @@ mod tests {
             scope.classify(&database),
             (Access::Secret, canonical(&database))
         );
+    }
+
+    #[test]
+    fn a_builder_on_taken_over_work_is_kept_out_of_both_data_folders() {
+        let fixture = Fixture::new();
+        let taken = fixture.data.join("taken-over/computer");
+        let worktree = taken.join("worktrees/task");
+        let own = worktree.join("hello.txt");
+        write(&own, "hello\n");
+        let scope = ReadScope::for_builder(&worktree, &taken, Some(&fixture.data));
+
+        for secret in [
+            fixture.data.join("cli-control.json"),
+            fixture.data.join("taken-over/other/copy.db"),
+            taken.join("copy.db"),
+        ] {
+            write(&secret, "secret\n");
+            assert_eq!(
+                scope.classify(&secret),
+                (Access::Secret, canonical(&secret))
+            );
+        }
+        assert_eq!(
+            scope.secret_path_in_command("cat ../../../../cli-control.json", None),
+            Some(canonical(&fixture.data.join("cli-control.json")))
+        );
+        assert_eq!(scope.classify(&own), (Access::Inside, canonical(&own)));
+        assert_eq!(scope.secret_path_in_command("cat hello.txt", None), None);
+        assert_eq!(scope.secret_store_within(&worktree), None);
+
+        let denied = scope.denied_paths();
+        for folder in [&fixture.data, &taken] {
+            assert!(denied.contains(&canonical(folder)), "{denied:?}");
+        }
     }
 
     #[cfg(unix)]

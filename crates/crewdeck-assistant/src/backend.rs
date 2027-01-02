@@ -1626,6 +1626,7 @@ pub(crate) fn map_store_error(error: crewdeck_store::Error) -> AssistantToolErro
 pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError {
     match error {
         crewdeck_crew::Error::Worktree { .. }
+        | crewdeck_crew::Error::CommitsNotHere(_)
         | crewdeck_crew::Error::TaskHasOpenSession { .. }
         | crewdeck_crew::Error::TaskFinished { .. }
         | crewdeck_crew::Error::UnknownTask(_)
@@ -1643,6 +1644,7 @@ pub(crate) fn map_crew_error(error: crewdeck_crew::Error) -> AssistantToolError 
         | crewdeck_crew::Error::ReviewerCloseTimeout { .. }
         | crewdeck_crew::Error::ReviewerCloseNotSent { .. }
         | crewdeck_crew::Error::PicturesRefused(_)
+        | crewdeck_crew::Error::StaysHere(_)
         | crewdeck_crew::Error::BuilderModelRefused { .. }
         | crewdeck_crew::Error::ReviewerModelIsBuilder { .. } => {
             AssistantToolError::Refused(error_chain(&error))

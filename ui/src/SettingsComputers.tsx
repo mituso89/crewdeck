@@ -15,8 +15,11 @@ import {
   publicHostText,
   removeComputerText,
 } from "./computers";
+import type { PlainCopy } from "./copies";
 import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
+import { CopiesOfThisComputer, LiveCopy, TakenOverRow } from "./SettingsCopies";
 import { RemoteAccessOff } from "./SettingsRemoteAccess";
+import { SignInsThere } from "./SettingsRunsOn";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
 import type { ComputerActions, NotAdded } from "./useComputers";
@@ -46,7 +49,26 @@ export function LetComputersInRow({ view, offReason, onSwitch }: LetComputersInP
   );
 }
 
-export function ComputerRow({ computer, actions }: { computer: ComputerView; actions: ComputerActions }) {
+interface ComputerRowProps {
+  computer: ComputerView;
+  offReason: string | null;
+  actions: ComputerActions;
+}
+
+export function ComputerRow({ computer, offReason, actions }: ComputerRowProps) {
+  const { copy } = computer;
+  return copy.kind === "takenOver" ? (
+    <TakenOverRow computer={computer} copy={copy} actions={actions} />
+  ) : (
+    <OtherComputerRow computer={computer} copy={copy} offReason={offReason} actions={actions} />
+  );
+}
+
+interface OtherComputerRowProps extends ComputerRowProps {
+  copy: PlainCopy;
+}
+
+function OtherComputerRow({ computer, copy, offReason, actions }: OtherComputerRowProps) {
   const [removing, setRemoving] = useState(false);
   const { busy, error, setError, run } = useBusyAction();
   const { address, connection, name } = computer;
@@ -58,6 +80,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
   };
   return (
     <SettingsRow
+      below={!removing && <LiveCopy computer={computer} copy={copy} offReason={offReason} actions={actions} />}
       title={
         <span className="agent-heading">
           <span className="service-key-title">{name}</span>
@@ -69,7 +92,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
       }
       sentence={
         removing
-          ? removeComputerText
+          ? removeComputerText(computer)
           : computerSentence(computer)
       }
       error={error}
@@ -110,6 +133,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
         <div className="computer-agents">{agentsText(connection.about)}</div>
       )}
       {!removing && missing && <div className="agent-warning">{missing}</div>}
+      {!removing && connection.kind === "connected" && <SignInsThere computerId={computer.id} name={name} />}
       {!removing && connection.kind === "notConnected" && connection.problem.command && (
         <CommandToRun command={connection.problem.command} />
       )}
@@ -199,11 +223,12 @@ export function ComputersSection({ actions, ...letIn }: LetComputersInProps & { 
     <>
       {letIn.offReason !== null && <RemoteAccessOff reason={letIn.offReason} />}
       <LetComputersInRow {...letIn} />
+      <CopiesOfThisComputer />
       <p className="settings-intro">{computersIntro}</p>
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No other computers added yet</div>}
       {list?.map((computer) => (
-        <ComputerRow key={computer.id} computer={computer} actions={actions} />
+        <ComputerRow key={computer.id} computer={computer} offReason={letIn.offReason} actions={actions} />
       ))}
       {letIn.offReason === null && <AddComputerRow actions={actions} />}
     </>

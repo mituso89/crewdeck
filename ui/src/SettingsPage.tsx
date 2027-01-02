@@ -9,17 +9,19 @@ import { AddDirectionRow, DirectionRow, DirectionsSection } from "./SettingsDire
 import { CrewActionsRow, GeneralSection, NotifyCardsRow, StayAwakeRow } from "./SettingsGeneral";
 import { KeyboardSection, ResetAllKeysButton } from "./SettingsKeyboard";
 import { UpdatesRow } from "./SettingsUpdates";
-import { AddProjectRow, ProjectRow, ProjectsSection } from "./SettingsProjects";
+import { ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { AddHookRow, HookRow, HooksSection } from "./SettingsHooks";
 import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
 import { RemoteAccessOff } from "./SettingsRemoteAccess";
+import { AddProjectRow, type PlaceProjectAt, PlacingNotice, type PlacingResult } from "./SettingsRunsOn";
+import { placeInText } from "./runsOn";
 import { SettingsPlace, SettingsPlaceNote } from "./SettingsPlace";
 import { SharedCardRow } from "./SettingsSharedCards";
 import { addCodeHostRowId, codeHostKindList, codeHostRowSpecs } from "./codeHosts";
 import { computerRowSpecs } from "./computers";
 import { CoreOf, useCore } from "./core";
 import { errorText } from "./ipc";
-import { OthersContext } from "./others";
+import { OthersContext, type PlacedProject } from "./others";
 import { KeyTip, useShortcuts } from "./Shortcuts";
 import { ChevronLeft } from "./SettingsControls";
 import {
@@ -75,6 +77,8 @@ interface SettingsPageProps {
   initialSection: SettingsSection;
   onClose: () => void;
   onProjectAdded?: () => void;
+  onProjectPlaced?: (placed: PlacedProject) => void;
+  onPlacingFailed?: (text: string) => void;
 }
 
 export function SettingsPage({ initialSection, ...page }: SettingsPageProps) {
@@ -103,7 +107,8 @@ interface SettingsOfProps extends SettingsPageProps {
   place: ReactNode;
 }
 
-function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, computer, place }: SettingsOfProps) {
+function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, onPlacingFailed, onSection, computer, place }: SettingsOfProps) {
+  const others = useContext(OthersContext);
   const { checkAgents } = useCore();
   const isHere = computer === null;
   const away = computer !== null && !computer.reachable;
@@ -124,8 +129,6 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
   const {
     view,
     actionError,
-    newProjectPath,
-    addProjectError,
     removeState,
     projectSettingError,
     keyError,
@@ -142,8 +145,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     removingLink,
     linkError,
     removeLink,
-    addProjectPath,
-    pickProjectFolder,
+    placeProject,
     confirmRemoveProject,
     changeAssistantAgent,
     changeReviewerAgent,
@@ -160,8 +162,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     cancelRemoveProject,
     removeKey,
     copySignInCommand,
-    setNewProjectPath,
-  } = useSettingsActions(onProjectAdded);
+  } = useSettingsActions(computer?.id ?? null);
 
   const runChecks = useCallback(() => {
     checkSeq.current += 1;
@@ -196,6 +197,32 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
         }
       });
   }, [reload, checkAgents]);
+
+  const [runsOnNotice, setRunsOnNotice] = useState<PlacingResult | null>(null);
+  const computerChanged = useCallback(
+    (placed: PlacedProject) => {
+      setRunsOnNotice({ text: placed.notice });
+      onProjectPlaced?.(placed);
+      void reload();
+    },
+    [reload, onProjectPlaced],
+  );
+  const placingFailed = useCallback(
+    (text: string) => {
+      setRunsOnNotice({ text });
+      onPlacingFailed?.(text);
+    },
+    [onPlacingFailed],
+  );
+  const addProjectAt: PlaceProjectAt = async (computerId, source) => {
+    const project = await placeProject(computerId, source);
+    if (project) {
+      const added = `${project.name} was added.`;
+      const isElsewhere = computerId !== (computer?.id ?? null);
+      const notice = isElsewhere ? `${added} It runs on ${placeInText(others.list, computerId)}.` : added;
+      computerChanged({ project, computerId, notice, movedId: null });
+    }
+  };
 
   const section = ui.section;
   const query = ui.query;
@@ -298,6 +325,8 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     onSave: saveTickets,
     onRemove: turnOffTickets,
   };
+  const runsOn = { computer, onChanged: computerChanged, onFailedLater: placingFailed };
+  const adding = { computer, onAdd: addProjectAt, onAdded: onProjectAdded, onFailedLater: placingFailed };
 
   const projectRowProps = {
     review,
@@ -311,6 +340,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     onCancel: cancelRemoveProject,
     onRemove: confirmRemoveProject,
     onWorkerLocationChange: changeWorkerLocation,
+    runsOn,
   };
 
   const agentsProps = {
@@ -353,15 +383,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     }
     if (id === "add-project") {
       return (
-        <AddProjectRow
-          key={id}
-          path={newProjectPath}
-          error={addProjectError}
-          onPathChange={setNewProjectPath}
-          onAdd={addProjectPath}
-          onChoose={pickProjectFolder}
-          computerName={computer?.name ?? null}
-        />
+        <AddProjectRow key={id} {...adding} />
       );
     }
     if (id === "add-direction") {
@@ -378,7 +400,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
     }
     if (id.startsWith("computer-")) {
       const computer = computers.list?.find((candidate) => `computer-${candidate.id}` === id);
-      return computer ? <ComputerRow key={id} computer={computer} actions={computers} /> : null;
+      return computer ? <ComputerRow key={id} computer={computer} offReason={offReason} actions={computers} /> : null;
     }
     const newHostKind = codeHostKindList.find((kind) => addCodeHostRowId(kind) === id);
     if (newHostKind) {
@@ -496,6 +518,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
           {!away && actionError && <div className="settings-error settings-page-error">{actionError}</div>}
           {!view && !actionError && !away && <div className="settings-loading">Loading settings...</div>}
           <fieldset className="settings-fields" disabled={away}>
+          {view && runsOnNotice && (searchActive || section === "projects") && <PlacingNotice result={runsOnNotice} />}
           {view && searchActive && (
             groups.length === 0 ? (
               <div className="settings-empty">No setting matches</div>
@@ -523,18 +546,14 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onSection, comput
                   secondTarget={secondTarget}
                   tickets={tickets}
                   shared={shared}
-                  newProjectPath={newProjectPath}
-                  addProjectError={addProjectError}
                   statuses={statuses}
                   onProjectAgentChange={changeProjectAgent}
                   onConfirmRemove={startRemoveProject}
                   onCancelRemove={cancelRemoveProject}
                   onRemoveProject={confirmRemoveProject}
-                  onProjectPathChange={setNewProjectPath}
-                  onAddProject={addProjectPath}
-                  onChooseFolder={pickProjectFolder}
+                  adding={adding}
                   onWorkerLocationChange={changeWorkerLocation}
-                  computerName={computer?.name ?? null}
+                  runsOn={runsOn}
                 />
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}

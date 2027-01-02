@@ -5,6 +5,7 @@ Each computer keeps its own crewdeck, with its own assistant, projects, sign-ins
 
 A connected computer shows whether it can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
 Its tasks and cards appear in this window too; see [One window for all your computers](one-window.md).
+This computer can also keep a copy of its crewdeck, and go on with its work when it breaks; see [Live copy and take over](live-copy.md).
 
 ## What you need
 
@@ -56,8 +57,9 @@ crewdeck connects, asks the other crewdeck about itself, and then keeps the comp
 If something is wrong, it says what, and nothing is kept.
 
 `Check again` asks once more right away.
-`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer).
-Nothing changes on that computer.
+`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer), the messages that still wait for it and its [live copy](live-copy.md).
+The tasks, projects and settings on that computer stay as they are.
+When this computer kept a live copy of it and cannot reach it at that moment, crewdeck there does not hear that the copy is gone; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
 
 ## How crewdeck connects
 
@@ -155,6 +157,7 @@ Protect that SSH sign-in as you protect the computer.
 - crewdeck never accepts an unknown or changed host key, also when your SSH settings say `StrictHostKeyChecking no` or `accept-new`, `VerifyHostKeyDNS yes` or `NoHostAuthenticationForLocalhost yes`, and also for a `ProxyJump` computer on the way.
   A `ProxyCommand` of your own that starts another `ssh` follows your own settings.
 - SSH agent forwarding, X11 forwarding and port forwarding stay off for this connection, also when your SSH settings turn them on.
+- A computer that connects can ask for a [copy](live-copy.md) of the whole database, and can say that it took over the work, which stops crewdeck there.
 - The computer that connects only sends its own questions and requests and reads the answers.
   It never carries out a request from the other side, and it closes the connection when the other side sends something it did not ask for.
 - crewmates and the assistant are not allowed to run `crewdeck-cli connect`.
@@ -174,6 +177,21 @@ Put this in front of the key in `~/.ssh/authorized_keys` on the other computer, 
 restrict,command="/usr/bin/crewdeck-cli connect" ssh-ed25519 ...
 ```
 
+## When a crewmate uses SSH
+
+A shell command that a crewmate runs on this computer can use your SSH sign-in, so it can reach your other computers as you.
+crewdeck has its own rule for `ssh`, `scp`, `sftp` and `rsync` over SSH, for the computers in Settings > Computers and for every other computer:
+
+- The permission card starts with a warning that the command can control that computer as you.
+- You can only allow it once. Such a command can never be remembered.
+- A command that plainly runs `crewdeck` or `crewdeck-cli` on the other computer is refused without a card, and the crewmate is told why once.
+  Give such orders yourself.
+
+This is best effort, like the other rules for shell commands.
+crewdeck reads the command, not what it starts: SSH inside a script, a `make` target or another program gives no warning, and neither does `git` over SSH.
+A command that starts crewdeck on the other computer in a way crewdeck does not recognise, for example through a pipe, text sent to `ssh` in a here-document or a here-string, a variable or a script there, gets the card with the warning instead of the refusal.
+So read every card before you allow it.
+
 ## Limits
 
 - This was tested on Linux only, with an SSH server on the same computer, also through a hop, and with scripted agents.
@@ -183,6 +201,7 @@ restrict,command="/usr/bin/crewdeck-cli connect" ssh-ed25519 ...
 - A computer that runs Windows without WSL cannot be added.
 - `crewdeck-cli` cannot add a computer; use the desktop app.
 - For Claude and Codex, crewdeck shows whether the programs they need are installed, but not whether you are signed in, because that check starts an agent.
+  `Show sign-ins` does that check; see [Sign-ins on another computer](runs-on.md#sign-ins-on-another-computer).
 - crewdeck cannot always see who started a program, for example when that program ran through a service, a container or another user account, or when its parent has already ended.
   It then answers the request, because it cannot tell it apart from yours.
   A crewmate still has to ask you before it runs a command outside its usual ones; see [Permission cards](guide.md#permission-cards).

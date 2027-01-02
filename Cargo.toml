@@ -28,6 +28,7 @@ crewdeck-mcp = { path = "crates/crewdeck-mcp" }
 crewdeck-process = { path = "crates/crewdeck-process" }
 crewdeck-store = { path = "crates/crewdeck-store" }
 crewdeck-types = { path = "crates/crewdeck-types" }
+flate2 = "1.1"
 getrandom = "0.4.3"
 hmac = "0.13.0"
 http = "1.4"
@@ -38,7 +39,7 @@ percent-encoding = "2.3"
 process-wrap = { version = "11.1.0", default-features = false, features = ["creation-flags", "job-object", "kill-on-drop", "process-session", "tokio1"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rmcp = { version = "3.12.1", default-features = false }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled"] }
 rustix = { version = "1.1.6", features = ["process"] }
 schemars = { version = "1.2.2", features = ["uuid1"] }
 serde = { version = "1.0.228", features = ["derive"] }

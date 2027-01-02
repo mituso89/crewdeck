@@ -3,6 +3,7 @@ mod awake;
 mod checks;
 mod code_hosts;
 mod computers;
+mod copies;
 mod device;
 mod door;
 mod hooks;
@@ -12,6 +13,7 @@ mod moving;
 mod numbered;
 mod remote_access;
 mod requests;
+mod runs_on;
 mod second_targets;
 mod secrets;
 mod service_keys;
@@ -37,6 +39,7 @@ pub use computers::{
     CliInstall, CliPackage, Computers, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer,
     LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion, NewCards, SshSetup,
 };
+pub use copies::{CopyAnswer, CopyAsk, CopySource, open_store};
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
@@ -68,6 +71,7 @@ pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
 pub use remote_access::RemoteAccess;
 pub use requests::{Core, CoreParts, Crew, Host};
+pub use runs_on::{AllComputers, command_there};
 pub use second_targets::{remove_second_target, set_second_target};
 pub use secrets::{
     KEYS_IN_MEMORY_NOTICE, LEGACY_ANTHROPIC_KEY, MemorySecretStore, SecretError, SecretStore,
@@ -596,6 +600,7 @@ where
             worktrees_dir: worktrees_dir(dir),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
+            taken_over_in: copies::TakenFolder::main_data_dir(dir),
         },
     );
     *running = Some((crew.clone(), Arc::clone(&mcp)));
@@ -840,7 +845,7 @@ pub async fn submit_text(
         .map_err(|error| command_error(&error))
 }
 
-fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
+pub(crate) fn attachment_file(attachment: NewAttachment) -> Result<AttachmentFile, CommandError> {
     let content = BASE64
         .decode(&attachment.base64)
         .map_err(|error| CommandError {

@@ -26,6 +26,7 @@ This has nothing to do with where the code lives: the code of the project can be
 
 `Turn off` stops all of this for the project.
 Removing the project from crewdeck turns it off too, and it stays off when you add the project again.
+When you [change the computer of a project](runs-on.md#change-the-computer-of-a-project), these settings go along, but the access token does not: add the organization in Settings > Code hosts of that computer too.
 Without a desktop, use [`crewdeck-cli tickets`](cli.md#tickets).
 
 ## The task's own ticket
@@ -46,6 +47,9 @@ The history of the task shows its own ticket.
 | Comment on any other ticket | After your yes on a card |
 | Change the state of a ticket | After your yes on a card |
 | Create a new ticket | After your yes on a card |
+
+When another computer keeps a [live copy](live-copy.md) of this one, crewdeck brings that copy up to date before it sends anything to a ticket.
+After a start, nothing is sent until crewdeck has heard from that computer once; [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer) says what happens to a write in that time and afterwards.
 
 A card shows the exact text that is sent.
 crewdeck checks the own ticket and the switch when the comment is saved, and once more right before it is sent.

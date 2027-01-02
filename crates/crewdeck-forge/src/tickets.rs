@@ -402,7 +402,12 @@ impl Tickets {
                 return;
             }
         };
+        let never_tried = |write: &TicketWrite| write.tried_at_ms.is_none();
+        let waits = open.iter().any(never_tried) && self.store.may_leave().await.is_err();
         for write in open {
+            if waits && never_tried(&write) {
+                continue;
+            }
             if let Err(error) = self.carry_out(write.id, None).await {
                 tracing::warn!(%error, write = %write.id, "a ticket write could not be settled");
             }
@@ -420,6 +425,12 @@ impl Tickets {
             }
             TicketStart::Send(write) => {
                 crash_point("forge.ticket.after-intent");
+                if let Err(stays) = self.store.before_leaving().await {
+                    let reason = format!("Nothing was sent. {stays}");
+                    return self
+                        .end(&write, None, TicketWriteResult::Refused, reason)
+                        .await;
+                }
                 self.send(write).await
             }
         }

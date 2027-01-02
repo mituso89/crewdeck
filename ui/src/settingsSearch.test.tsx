@@ -27,6 +27,11 @@ const computers: ComputerActions = {
   add: async () => null,
   check: async () => {},
   remove: async () => {},
+  setCopy: async () => {},
+  takeOver: async () => {},
+  chooseFolder: async () => {},
+  cloneProject: async () => {},
+  goOnWithout: async () => {},
 };
 
 const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", finishMode: "land", shareCards: false, crewAgent: "devin", createdAtMs: 1 };
@@ -78,18 +83,14 @@ function renderAll(keyState: KeyState | null, offReason: string | null = null): 
         projects={[project]}
         removeState={clearProjectRemove()}
         review={review}
-        newProjectPath=""
-        addProjectError={null}
         statuses={statuses}
         onProjectAgentChange={noop}
         onConfirmRemove={noop}
         onCancelRemove={noop}
         onRemoveProject={noop}
         onWorkerLocationChange={noop}
-        onProjectPathChange={noop}
-        onAddProject={noop}
-        onChooseFolder={noop}
-        computerName={null}
+        adding={{ computer: null, onAdd: async () => {}, onFailedLater: noop }}
+        runsOn={{ computer: null, onChanged: noop, onFailedLater: noop }}
       />
       <AgentsSection
         seats={{ assistantAgent: "devin", reviewerAgent: null, onAssistantChange: noop, onReviewerChange: noop }}

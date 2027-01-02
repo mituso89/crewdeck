@@ -10,9 +10,20 @@ Without the setting, remote access is allowed.
 - Requests from other computers to this one, also when `Let my other computers in` is on.
 - The door in the desktop app that `Let my other computers in` opens.
   So `crewdeck-cli` on the same computer cannot control the open app either; it can still control `crewdeck-cli run`.
+- [Live copies](live-copy.md) in both directions, and `Take over`.
+- Projects and messages on [another computer](runs-on.md): crewdeck refuses them with the reason.
 - [Moving a task to another computer](guide.md#moving-a-task-to-another-computer), in both directions, also through GitHub.
 
 Everything else works as before, such as pull requests, code hosts and hooks.
+
+Three things stay on this computer as they are:
+
+- The last live copy of another computer.
+  It is not updated any more, and you can still turn it off, which deletes it.
+- Work that this computer [took over](live-copy.md#take-over) earlier.
+  It goes on here, but crewdeck cannot tell the old computer about the take over until remote access is allowed again.
+- Messages that already [waited for another computer](runs-on.md#when-that-computer-is-out-of-reach).
+  They are sent when remote access is allowed again, so cancel the ones that you no longer want to send.
 
 ## Linux and macOS
 
@@ -91,6 +102,8 @@ A file or a registry key that does not exist is not a problem: then nothing was 
   The search in Settings shows the same.
   Computers that were added before stay in the list, not connected, and `Remove` still works.
 - A computer that was connected shows the reason too, on both sides.
+- `Keep a live copy here` can only be turned off, and there is no `Take over`.
+- A message to a project on another computer stays in the message box, and crewdeck shows the reason.
 - `Move` and `Moved tasks` show the reason and send nothing.
 - `crewdeck-cli let-computers-in` says that other computers are not let in, and also why when the setting is still on.
 
@@ -101,11 +114,15 @@ A request that is already being carried out is not stopped.
 
 ## Limits
 
+- When another computer keeps a live copy of this one and remote access is off on one of the two, [nothing leaves this computer](live-copy.md#before-it-has-heard-from-this-computer) after the next start of crewdeck, such as a push or a pull request.
+  If that computer did not take over, press `Forget this copy` in Settings > Computers here.
+- While remote access is off on a computer that took over work, the old computer does not hear of the take over.
+  If crewdeck there never stopped, for example because only the network was down, both can push for the same tasks, so quit it there.
 - It controls crewdeck, not SSH.
   Someone who can sign in to this computer with SSH can still run `crewdeck-cli` there by hand, as in a terminal on the computer itself.
   Use the settings of your SSH server against that.
 - A person with administrator rights on the computer can change the policy.
-- What another computer showed here before stays on this computer until you press `Remove`.
+- What another computer showed here before, and its live copy, stay on this computer until you press `Remove`.
 - A move that was interrupted after it reached GitHub can only be finished when remote access is allowed again.
 - crewdeck before version 0.7 does not know this setting.
 - Tested by hand on Linux inside WSL, with a file in a test folder and without a policy in Windows.

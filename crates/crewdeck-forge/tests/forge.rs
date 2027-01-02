@@ -19,7 +19,7 @@ use crewdeck_forge::{
     PullRequestState,
 };
 use crewdeck_git::Git;
-use crewdeck_store::{NewAgentSession, Store};
+use crewdeck_store::{ExitGuard, Leaving, NewAgentSession, StaysHere, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Card, CardId, CardShape, CareLevel, CheckResult, CommitIntoTarget,
     ManualClock, ReviewRequest, ReviewVerdict, SessionRole, Task, TaskEventKind, TaskId,
@@ -2065,4 +2065,63 @@ async fn a_filter_added_after_the_check_does_not_run_for_a_pull_request() {
     steps.push(("merge", look_again()));
     steps.retain(|(_, has_run)| *has_run);
     assert_eq!(steps, [], "the filter ran");
+}
+
+#[derive(Debug, Default)]
+struct HeldBack(std::sync::atomic::AtomicBool);
+
+impl ExitGuard for HeldBack {
+    fn may_leave(&self) -> Leaving<'_> {
+        self.before_leaving()
+    }
+
+    fn before_leaving(&self) -> Leaving<'_> {
+        let held = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if held {
+                Err(StaysHere("the laptop was not heard yet".to_owned()))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_pushed_or_merged_while_work_has_to_stay_here() {
+    let fixture = Fixture::new();
+    let guard = Arc::new(HeldBack::default());
+    let hold = |held| guard.0.store(held, std::sync::atomic::Ordering::SeqCst);
+    let held: Arc<dyn ExitGuard> = Arc::<HeldBack>::clone(&guard);
+    fixture.store.guard_exit(held);
+    hold(true);
+    let (task, _, head) = fixture.task_with_worktree().await;
+    let stays = fixture.forge.open_pr(task.id, &head).await;
+    assert!(matches!(stays, Err(Error::StaysHere(_))), "{stays:?}");
+    let pushed = git(
+        &fixture.remote,
+        &argv!["for-each-ref", "refs/heads/crewdeck"],
+    );
+    assert_eq!(pushed, "");
+    assert!(fixture.gh_commands_named("create").is_empty());
+
+    hold(false);
+    fixture.forge.open_pr(task.id, &head).await.unwrap();
+    let card = fixture.card(task.id).await;
+    hold(true);
+    let outcome = fixture.press(card.id, "merge").await;
+    assert!(
+        refused(&outcome).contains("Nothing was merged"),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 0);
+
+    hold(false);
+    let card = fixture.card(task.id).await;
+    let outcome = fixture.press(card.id, "merge").await;
+    assert!(
+        matches!(outcome, MergeOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(fixture.merges_sent(), 1);
 }

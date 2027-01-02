@@ -39,6 +39,9 @@ const answerKinds: Record<CommandKind, CoreAnswer["kind"]> = {
   setReviewerAgent: "settings",
   removeAnthropicKey: "settings",
   addProject: "settings",
+  placeProject: "project",
+  leavingProject: "leavingProject",
+  signIns: "signIns",
   removeProject: "settings",
   setProjectCare: "settings",
   setProjectReviewerModel: "settings",
@@ -70,6 +73,9 @@ const answerKinds: Record<CommandKind, CoreAnswer["kind"]> = {
   addServiceKey: "serviceKeys",
   replaceServiceKey: "serviceKeys",
   deleteServiceKey: "serviceKeys",
+  copies: "copies",
+  forgetCopy: "copies",
+  closeTakenOver: "copies",
 };
 
 interface SentRequest {
