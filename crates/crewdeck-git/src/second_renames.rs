@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -134,10 +135,11 @@ impl Git {
             else {
                 return Ok(None);
             };
-            if !renames.contains_key(&at) {
-                renames.insert(at, self.renames_of(&removals[at]).await?);
-            }
-            let Some(new) = renames.get(&at).and_then(|renames| renames.get(&name)) else {
+            let renames_there = match renames.entry(at) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(place) => place.insert(self.renames_of(&removals[at]).await?),
+            };
+            let Some(new) = renames_there.get(&name) else {
                 return Ok(None);
             };
             name.clone_from(new);
