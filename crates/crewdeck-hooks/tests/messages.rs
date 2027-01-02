@@ -192,6 +192,17 @@ fn a_finished_task_names_its_result() {
             "FQ-12 ended: its pull request was closed",
         ),
         (HookResult::Cancelled, "cancelled", "FQ-12 was cancelled"),
+        (
+            HookResult::Done,
+            "done",
+            "FQ-12 is done, with nothing to merge",
+        ),
+        (HookResult::Failed, "failed", "FQ-12 failed"),
+        (
+            HookResult::Moved,
+            "moved",
+            "FQ-12 moved to another computer",
+        ),
     ] {
         let message = subject("Add dark mode")
             .task_finished(result, None)

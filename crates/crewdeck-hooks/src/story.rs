@@ -285,9 +285,8 @@ fn opened_url(before: &[TaskEvent]) -> Option<&str> {
 
 fn result(to: TaskState, reason: Option<&str>, before: &[TaskEvent]) -> Option<HookResult> {
     match to {
-        TaskState::Queued | TaskState::Running | TaskState::Waiting | TaskState::Failed => {
-            return None;
-        }
+        TaskState::Queued | TaskState::Running | TaskState::Waiting => return None,
+        TaskState::Failed => return Some(HookResult::Failed),
         TaskState::Cancelled => return Some(HookResult::Cancelled),
         TaskState::Done => {}
     }
@@ -302,14 +301,11 @@ fn result(to: TaskState, reason: Option<&str>, before: &[TaskEvent]) -> Option<H
             _ => {}
         }
     }
-    before
-        .iter()
-        .rev()
-        .find_map(|event| match event.kind {
-            TaskEventKind::LocalMerged { .. } => Some(Some(HookResult::Landed)),
-            TaskEventKind::LocalDiscarded { .. } => Some(Some(HookResult::Discarded)),
-            TaskEventKind::MovedAway { .. } => Some(None),
-            _ => None,
-        })
-        .flatten()
+    let ended_by = before.iter().rev().find_map(|event| match event.kind {
+        TaskEventKind::LocalMerged { .. } => Some(HookResult::Landed),
+        TaskEventKind::LocalDiscarded { .. } => Some(HookResult::Discarded),
+        TaskEventKind::MovedAway { .. } => Some(HookResult::Moved),
+        _ => None,
+    });
+    Some(ended_by.unwrap_or(HookResult::Done))
 }

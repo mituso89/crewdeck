@@ -97,6 +97,9 @@ pub enum HookResult {
     Discarded,
     Closed,
     Cancelled,
+    Done,
+    Failed,
+    Moved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

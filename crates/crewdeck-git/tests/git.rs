@@ -321,6 +321,56 @@ fn package_credential_file_names_match_behind_a_stream_suffix() {
     }
 }
 
+#[test]
+fn private_key_file_names_match_and_public_ones_do_not() {
+    for name in [
+        "id_rsa",
+        "keys/id_ed25519",
+        "id_ecdsa_sk",
+        "server.pem",
+        "certs/SERVER.KEY",
+        "putty.ppk",
+        "AuthKey.p8",
+        "sign.p12",
+        "sign.pfx",
+        "server.key:stream",
+    ] {
+        assert!(
+            crewdeck_git::is_private_key_file_name(Path::new(name))
+                && crewdeck_git::is_secret_file_name(Path::new(name)),
+            "{name}"
+        );
+    }
+    for name in [
+        "id_ed25519.pub",
+        "server.crt",
+        "key",
+        "keyboard.ts",
+        "pem.rs",
+        "monkey",
+        "notes.key.md",
+    ] {
+        assert!(
+            !crewdeck_git::is_secret_file_name(Path::new(name)),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sensitive_files_leaves_key_names_out_so_that_searches_in_packages_need_no_card() {
+    let fixture = Fixture::new();
+    write_file(&fixture.repo, "node_modules/tls/test.pem", "key\n");
+    write_file(&fixture.repo, "node_modules/tls/.npmrc", "a=b\n");
+
+    let files = crewdeck_git::sensitive_files(&fixture.repo)
+        .await
+        .unwrap()
+        .files;
+
+    assert_eq!(files, vec![fixture.repo.join("node_modules/tls/.npmrc")]);
+}
+
 #[tokio::test]
 async fn sensitive_files_finds_package_credential_files() {
     let fixture = Fixture::new();
@@ -4117,6 +4167,7 @@ async fn changed_files_name_every_kind_of_change_with_its_line_counts() {
     write_file(&worktree.path, "image.bin", "a\0c");
     write_file(&worktree.path, "initial.txt", "changed\nmore\n");
     write_file(&worktree.path, "sub/.env", "KEY=1\n");
+    write_file(&worktree.path, "sub/id_rsa", "key\n");
     fixture.commit_all(&worktree.path, "every kind");
 
     let files = changed(&fixture, &worktree).await;
@@ -4134,6 +4185,7 @@ async fn changed_files_name_every_kind_of_change_with_its_line_counts() {
                 Some((0, 0))
             ),
             ("sub/.env", None, FileChange::Added, Some((1, 0))),
+            ("sub/id_rsa", None, FileChange::Added, Some((1, 0))),
         ]
     );
     let secret = files
@@ -4141,7 +4193,7 @@ async fn changed_files_name_every_kind_of_change_with_its_line_counts() {
         .filter(|file| file.has_secret_name())
         .map(|file| file.path.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(secret, ["sub/.env"]);
+    assert_eq!(secret, ["sub/.env", "sub/id_rsa"]);
 }
 
 #[tokio::test]

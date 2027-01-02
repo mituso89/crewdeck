@@ -3,6 +3,9 @@ use std::ops::Range;
 const TITLE_LIMIT: usize = 120;
 const MESSAGE_LIMIT: usize = 400;
 pub(crate) const REMOVED: &str = "[removed]";
+const KEY_BLOCK_START: &str = "-----BEGIN ";
+const KEY_BLOCK_END: &str = "-----";
+const PRIVATE_KEY_LABEL: &str = "PRIVATE KEY";
 const TOKEN_FORMATS: [(&str, usize); 15] = [
     ("ghp_", 20),
     ("gho_", 20),
@@ -203,6 +206,14 @@ pub(crate) fn has_token(word: &str) -> bool {
                     .is_some_and(|secret| secret.len() >= *length)
             })
         })
+}
+
+pub(crate) fn has_private_key(text: &str) -> bool {
+    text.split(KEY_BLOCK_START).skip(1).any(|block| {
+        block
+            .split_once(KEY_BLOCK_END)
+            .is_some_and(|(label, _)| label.contains(PRIVATE_KEY_LABEL))
+    })
 }
 
 pub(crate) fn same_name(one: &str, other: &str) -> bool {

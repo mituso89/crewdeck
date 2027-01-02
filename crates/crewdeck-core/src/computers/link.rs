@@ -24,6 +24,7 @@ const OPEN_WAIT: Duration = Duration::from_secs(60);
 const END_WAIT: Duration = Duration::from_secs(5);
 const ERRORS_MAX_BYTES: usize = 8 * 1024;
 const LINES_BEFORE_HELLO: usize = 200;
+const HELLO_START: &[u8] = br#"{"crewdeckLink":"#;
 const LINES_ON_THE_WAY: usize = 16;
 const WRITTEN_AT_ONCE: usize = 64 * 1024;
 
@@ -259,7 +260,7 @@ impl Opening<'_> {
             if says_not_found(&String::from_utf8_lossy(&line)) {
                 return Err(LinkProblem::no_cli(self.address));
             }
-            if let Some(hello) = parsed::<LinkHello>(&line) {
+            if let Some(hello) = hello_in(&line) {
                 return Ok(hello);
             }
         }
@@ -326,6 +327,15 @@ async fn next_line(output: &mut BufReader<ChildStdout>, most: usize) -> Option<V
         .await
         .ok()?;
     (line.last() == Some(&b'\n')).then_some(line)
+}
+
+fn hello_in(line: &[u8]) -> Option<LinkHello> {
+    parsed(line).or_else(|| {
+        let start = line
+            .windows(HELLO_START.len())
+            .position(|part| part == HELLO_START)?;
+        parsed(&line[start..])
+    })
 }
 
 fn parsed<T: DeserializeOwned>(line: &[u8]) -> Option<T> {

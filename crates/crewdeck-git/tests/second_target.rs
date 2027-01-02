@@ -992,3 +992,185 @@ async fn a_solution_made_by_hand_moves_to_the_tip_while_it_fits() {
     assert_eq!(fix.target, tip);
     assert_eq!(fix.files, ["shared.txt"]);
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Landing {
+    Merged,
+    Squashed,
+    FastForwarded,
+}
+
+impl Landing {
+    const ALL: [Self; 3] = [Self::Merged, Self::Squashed, Self::FastForwarded];
+
+    fn land(self, fixture: &Fixture, commit: &str) {
+        match self {
+            Self::Merged => fixture.merge_into_second(commit),
+            Self::Squashed => fixture.squash_into_second(commit),
+            Self::FastForwarded => {
+                let to = format!("{commit}:refs/heads/{SECOND}");
+                git(&fixture.repo, &["push", "-q", "origin", &to]);
+            }
+        }
+    }
+
+    fn revert(self, fixture: &Fixture, landed: &str) {
+        match self {
+            Self::Merged => {
+                fixture.on_second(&[&["revert", "--no-edit", "-m", "1", landed]]);
+            }
+            Self::Squashed | Self::FastForwarded => {
+                fixture.on_second(&[&["revert", "--no-edit", landed]]);
+            }
+        }
+    }
+}
+
+impl Fixture {
+    fn second_tip(&self) -> String {
+        git(&self.others, &["fetch", "-q"]);
+        git(&self.others, &["rev-parse", &format!("origin/{SECOND}")])
+    }
+
+    fn rename_on_second(&self, old: &str, new: &str) {
+        if let Some((folder, _)) = new.rsplit_once('/') {
+            fs::create_dir_all(self.others.join(folder)).unwrap();
+        }
+        self.on_second(&[&["mv", old, new], &["commit", "-q", "-m", "a better name"]]);
+    }
+
+    async fn task_that_adds(&self, files: &[&str]) -> (TaskWorktree, String) {
+        git(&self.repo, &["pull", "-q", "origin", "dev"]);
+        let worktree = self
+            .git
+            .create_worktree(TaskId::new(), "dev")
+            .await
+            .unwrap();
+        for (number, file) in files.iter().enumerate() {
+            let path = worktree.path.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("file {number}\n{LINES}")).unwrap();
+        }
+        git(&worktree.path, &["add", "--all"]);
+        git(&worktree.path, &["commit", "-q", "-m", "add files"]);
+        let head = git(&worktree.path, &["rev-parse", "HEAD"]);
+        (worktree, head)
+    }
+
+    fn files_at(&self, commit: &str) -> Vec<String> {
+        git(&self.repo, &["ls-tree", "-r", "--name-only", commit])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn untested<'a>(worktree: &TaskWorktree, head: &'a str, delivered: &'a str) -> SecondTarget<'a> {
+    SecondTarget {
+        delivered: Some(Delivered {
+            tester_confirmed: false,
+            ..taken(delivered)
+        }),
+        ..wanted(worktree, head)
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_was_renamed_in_the_second_target_is_not_taken_for_gone() {
+    for landing in Landing::ALL {
+        let fixture = Fixture::new();
+        let (worktree, delivered) = fixture.task_that_adds(&["added.txt"]).await;
+        landing.land(&fixture, &delivered);
+        fixture.rename_on_second("added.txt", "renamed.txt");
+        let same = untested(&worktree, &delivered, &delivered);
+        assert_eq!(
+            fixture.work(&same).await,
+            SecondWork::NothingNew,
+            "{landing:?}"
+        );
+        assert!(!fixture.is_new(&same).await, "{landing:?}");
+
+        let edited = format!("file 0\n{}", with(&[("eight", "EIGHT")]));
+        let head = commit(&worktree.path, "added.txt", &edited, "fix it");
+        let ready = fixture.ready(&untested(&worktree, &head, &delivered)).await;
+        assert_eq!(
+            fixture.files_at(&ready.head),
+            ["renamed.txt", "shared.txt"],
+            "{landing:?}"
+        );
+        let text = git(
+            &fixture.repo,
+            &["show", &format!("{}:renamed.txt", ready.head)],
+        );
+        assert_eq!(text, edited.trim_end(), "{landing:?}");
+    }
+}
+
+#[tokio::test]
+async fn renames_are_followed_through_folders_edits_and_later_names() {
+    for landing in Landing::ALL {
+        let fixture = Fixture::new();
+        let (worktree, delivered) = fixture
+            .task_that_adds(&["login/form.txt", "login/page.txt", "notes.txt"])
+            .await;
+        landing.land(&fixture, &delivered);
+        fixture.rename_on_second("login", "sign-in");
+        let edited = format!("file 0\n{}", with(&[("two", "TWO and later work")]));
+        fixture.change_on(SECOND, "sign-in/form.txt", &edited);
+        fixture.rename_on_second("sign-in/form.txt", "sign-in/start/f\u{f6}rm.txt");
+
+        let same = untested(&worktree, &delivered, &delivered);
+        assert_eq!(
+            fixture.work(&same).await,
+            SecondWork::NothingNew,
+            "{landing:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn work_that_was_reverted_is_gone_also_when_a_file_had_a_new_name_or_has_a_twin() {
+    for landing in Landing::ALL {
+        for renamed in [true, false] {
+            let fixture = Fixture::new();
+            let (worktree, delivered) = fixture.task_that_adds(&["added.txt"]).await;
+            if !matches!(landing, Landing::FastForwarded) {
+                fixture.change_on(SECOND, "twin.txt", &format!("file 0\n{LINES}"));
+            }
+            landing.land(&fixture, &delivered);
+            let landed = fixture.second_tip();
+            if renamed {
+                fixture.rename_on_second("added.txt", "renamed.txt");
+                fixture.rename_on_second("renamed.txt", "added.txt");
+            }
+            landing.revert(&fixture, &landed);
+
+            let case = format!("{landing:?}, renamed: {renamed}");
+            let same = untested(&worktree, &delivered, &delivered);
+            let again = fixture.ready(&same).await;
+            let files = fixture.files_at(&again.head);
+            assert!(files.contains(&"added.txt".to_owned()), "{case}: {files:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_renamed_file_does_not_hide_that_another_file_left_the_second_target() {
+    for landing in Landing::ALL {
+        let fixture = Fixture::new();
+        let (worktree, delivered) = fixture.task_that_adds(&["one.txt", "two.txt"]).await;
+        landing.land(&fixture, &delivered);
+        fixture.rename_on_second("one.txt", "first.txt");
+        fixture.on_second(&[
+            &["rm", "-q", "two.txt"],
+            &["commit", "-q", "-m", "not needed"],
+        ]);
+        let same = untested(&worktree, &delivered, &delivered);
+        let again = fixture.ready(&same).await;
+        let files = fixture.files_at(&again.head);
+        assert!(
+            files.contains(&"two.txt".to_owned()),
+            "{landing:?}: {files:?}"
+        );
+    }
+}

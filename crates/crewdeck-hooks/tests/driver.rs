@@ -11,8 +11,8 @@ use std::time::Duration;
 use crewdeck_forge::HostWords;
 use crewdeck_hooks::{SigningKey, signing_key_link};
 use crewdeck_store::{
-    BatchTask, HOOK_FAILURES_BEFORE_PAUSE, LocalMergeDetails, NewHook, NewMergeBatch,
-    PullRequestCardDetails, Writer,
+    BatchTask, HOOK_FAILURES_BEFORE_PAUSE, HOOK_RUNS_BEFORE_PAUSE, LocalMergeDetails, NewHook,
+    NewMergeBatch, PullRequestCardDetails, Writer,
 };
 use crewdeck_types::{
     CardShape, CheckCommand, CheckResult, CommitIntoTarget, DecisionOption, FinishMode, HookEvent,
@@ -657,14 +657,14 @@ async fn a_run_that_cannot_be_saved_is_saved_a_second_later_and_sent_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_task_says_how_it_ended() {
-    for (ending, told) in [
-        ("landed", true),
-        ("discarded", true),
-        ("closed", true),
-        ("cancelled", true),
-        ("moved", false),
-        ("done", false),
-        ("failed", false),
+    for ending in [
+        "landed",
+        "discarded",
+        "closed",
+        "cancelled",
+        "moved",
+        "done",
+        "failed",
     ] {
         let fixture = Fixture::new().await;
         let mut service = Service::answering(&[]).await;
@@ -723,12 +723,6 @@ async fn a_finished_task_says_how_it_ended() {
                 .unwrap();
         } else {
             settle(&fixture, to, reason).await;
-        }
-        if !told {
-            fixture.all_events_read().await;
-            assert!(fixture.runs().is_empty(), "{ending}");
-            driver.shutdown().await;
-            continue;
         }
         let message = service.next().await.json();
         assert_eq!(message["data"]["result"], ending);
@@ -851,6 +845,42 @@ async fn a_script_that_always_fails_runs_once_for_each_event_and_is_paused() {
     assert!(runs.iter().all(|run| run.tries == 1), "{runs:?}");
     let detail = runs[0].detail.as_deref().unwrap();
     assert!(detail.contains("exit code"), "{detail}");
+    driver.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_that_always_fails_stops_after_ten_runs_in_a_fast_burst_too() {
+    let fixture = Fixture::new().await;
+    let program = std::env::current_exe().unwrap();
+    let hook = fixture
+        .program(
+            HookKind::Script,
+            &[HookEvent::CardWaiting],
+            &[program.to_str().unwrap(), "--no-such-option"],
+        )
+        .await;
+    for _ in 0..HOOK_RUNS_BEFORE_PAUSE + 5 {
+        fixture
+            .store
+            .writer()
+            .emit_card(fixture.task.id, "Keep it?", "body", decision())
+            .await
+            .unwrap();
+    }
+    let driver = fixture.driver();
+    let mut changes = fixture.store.subscribe_changes();
+    while fixture.runs().is_empty() || fixture.runs().iter().any(|run| run.succeeded.is_none()) {
+        changes.changed().await.unwrap();
+    }
+    let runs = fixture.runs();
+    assert_eq!(runs.len(), HOOK_RUNS_BEFORE_PAUSE);
+    let started = runs.iter().filter(|run| run.tries > 0).count();
+    assert_eq!(started, HOOK_FAILURES_BEFORE_PAUSE);
+    let paused = fixture.store.reader().unwrap().hook(hook.id).unwrap();
+    assert_eq!(
+        paused.paused_reason.as_deref(),
+        Some("it failed 10 times in a row")
+    );
     driver.shutdown().await;
 }
 

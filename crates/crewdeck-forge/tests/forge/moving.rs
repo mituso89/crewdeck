@@ -14,6 +14,10 @@ mod direct;
 
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
+fn private_key(label: &str) -> String {
+    format!("-----BEGIN {label}-----\nbm90IGEga2V5\n-----END {label}-----\n")
+}
+
 type Forged<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str);
 
 struct Computer {
@@ -742,10 +746,18 @@ async fn a_token_in_a_commit_message_stops_the_move_and_whole_messages_are_shown
 async fn work_that_holds_a_secret_is_never_sent() {
     let fixture = Fixture::new();
     let (task, worktree, _) = fixture.moving_task().await;
-    write_file(&worktree.path, "app/.env", "A=1\n");
-    let message = fixture.refusal(task.id).await;
-    assert!(message.contains("app/.env"), "{message}");
-    fs::remove_file(worktree.path.join("app/.env")).unwrap();
+    for (name, content) in [
+        ("app/.env", "A=1\n".to_owned()),
+        ("keys/id_ed25519", "key\n".to_owned()),
+        ("keys/server.pem", "key\n".to_owned()),
+        ("keys/deploy", private_key("OPENSSH PRIVATE KEY")),
+        ("keys/signing.txt", private_key("PGP PRIVATE KEY BLOCK")),
+    ] {
+        write_file(&worktree.path, name, &content);
+        let message = fixture.refusal(task.id).await;
+        assert!(message.contains(name), "{message}");
+        fs::remove_file(worktree.path.join(name)).unwrap();
+    }
 
     write_file(&worktree.path, "config.txt", &format!("key={TOKEN}\n"));
     let message = fixture.refusal(task.id).await;
@@ -758,6 +770,16 @@ async fn work_that_holds_a_secret_is_never_sent() {
     git(&worktree.path, &argv!["commit", "-q", "-m", "take it out"]);
     let message = fixture.refusal(task.id).await;
     assert!(message.contains("config.txt"), "{message}");
+}
+
+#[tokio::test]
+async fn public_keys_and_certificates_move_with_the_work() {
+    let fixture = Fixture::new();
+    let (task, worktree, _) = fixture.moving_task().await;
+    write_file(&worktree.path, "id_ed25519.pub", "ssh-ed25519 AAAA me\n");
+    write_file(&worktree.path, "server.crt", &private_key("CERTIFICATE"));
+
+    assert_eq!(fixture.send(task.id).await.state, TaskState::Done);
 }
 
 #[tokio::test]
@@ -788,6 +810,7 @@ async fn private_words_and_files_stay_on_this_computer() {
     let files = [
         ("keys.txt", format!("key {TOKEN}\n")),
         (".env", "DB_PASSWORD=hunter2\n".to_owned()),
+        ("deploy.txt", private_key("RSA PRIVATE KEY")),
         ("plan.txt", "a plan\n".to_owned()),
     ];
     let message = writer
@@ -839,6 +862,7 @@ async fn private_words_and_files_stay_on_this_computer() {
         [
             ("keys.txt", "it seems to hold a key or token"),
             (".env", "its name suggests that it holds secrets"),
+            ("deploy.txt", "it seems to hold a key or token"),
         ]
     );
     fixture.send(task.id).await;

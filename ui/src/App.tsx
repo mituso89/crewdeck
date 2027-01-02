@@ -89,6 +89,7 @@ export function App() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const motionOverride = useRef<EnterMotion>(null);
   const answering = useRef(false);
+  const leaving = useRef<number | undefined>(undefined);
   const [reply, setReply] = useState<{ cardId: string; text: string } | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [recordTaskId, setRecordTaskId] = useState<string | null>(null);
@@ -345,6 +346,8 @@ export function App() {
     [hideGlance, others, keyOfTaskId],
   );
 
+  useEffect(() => () => window.clearTimeout(leaving.current), []);
+
   const resolveCard = useCallback(
     (card: Card, label: string | null, send: () => Promise<Card>) => {
       if (answering.current) {
@@ -355,7 +358,9 @@ export function App() {
       dispatchDeck({ type: "leave", id: card.id });
       const task = tasksById.get(card.taskId);
       const computer = others.of(card.id);
-      const leave = new Promise((resolve) => window.setTimeout(resolve, 200));
+      const leave = new Promise((resolve) => {
+        leaving.current = window.setTimeout(resolve, 200);
+      });
       Promise.all([send(), leave])
         .then(() => {
           if (label !== null && task) {

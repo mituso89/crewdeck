@@ -289,6 +289,22 @@ impl Git {
             Some(start) => (start.as_str(), commit),
             None => (earlier_start, task_head),
         };
+        let earlier = (earlier_start, task_head);
+        if !self.lacks(target, (start, brought), earlier).await? {
+            return Ok(false);
+        }
+        match self.with_names_in(target, start, brought).await? {
+            Some(renamed) => self.lacks(target, (start, &renamed), earlier).await,
+            None => Ok(true),
+        }
+    }
+
+    async fn lacks(
+        &self,
+        target: &str,
+        (start, brought): (&str, &str),
+        (earlier_start, task_head): (&str, &str),
+    ) -> Result<bool> {
         let mut again = self.merge_from(Some(start), target, brought).await?;
         if again.is_err() {
             again = match self.merge_won_by_ours(start, target, brought).await? {

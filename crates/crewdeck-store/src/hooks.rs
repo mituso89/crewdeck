@@ -557,7 +557,8 @@ impl Writer {
                 HookOutcome::Succeeded => None,
             };
             let ended = end_run(tx, id, detail.as_deref(), now)?;
-            if ended && detail.is_some() && hook.enabled {
+            let was_turned_off = !hook.enabled && hook.paused_reason.is_none();
+            if ended && detail.is_some() && !was_turned_off {
                 pause_after_failures(tx, hook.id, now)?;
             }
             Ok(())

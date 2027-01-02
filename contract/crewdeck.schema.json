@@ -4395,7 +4395,10 @@
         "merged",
         "discarded",
         "closed",
-        "cancelled"
+        "cancelled",
+        "done",
+        "failed",
+        "moved"
       ]
     },
     "HookRun": {
