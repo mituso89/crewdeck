@@ -52,6 +52,7 @@ const mini: OtherComputer = {
   id: "c-mini",
   name: "mac-mini",
   reachable: true,
+  takenOver: false,
   seenAtMs: 1,
   snapshot: snapshotOf(project("p-mini", "harbor"), task("t-mini", "p-mini", 7), "HA-7"),
 };
@@ -59,6 +60,7 @@ const dell: OtherComputer = {
   id: "c-dell",
   name: "dell",
   reachable: false,
+  takenOver: false,
   seenAtMs: new Date(2027, 0, 1, 14, 5).getTime(),
   snapshot: { ...here, projects: [], tasks: [], taskKeys: [] },
 };
@@ -239,6 +241,14 @@ describe("moving a task straight to a computer", () => {
     expect(panel()).toContain("sends the following to this computer and closes the task on mac-mini.");
     expect(panel()).toContain("It goes on here by itself, with a new number.");
     expect(panel()).toContain("Project here");
+  });
+
+  it("does not offer work that this computer took over as a place to move to", async () => {
+    computers = [mini, { ...dell, reachable: true, takenOver: true, name: "dell (taken over)" }];
+    await openMoveOf("t-here");
+
+    expect(button("mac-mini")).toBeDefined();
+    expect(panel()).not.toContain("dell");
   });
 
   it("names the computer that keeps the task when it is not this one", async () => {

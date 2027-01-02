@@ -11,9 +11,12 @@ use crewdeck_types::{AGENT_SESSION_VAR, CoreCommand, DeviceId};
 mod core;
 #[path = "support/door.rs"]
 mod door;
+#[path = "support/requests.rs"]
+mod numbered_requests;
 
-use core::{numbered, open_core};
+use core::open_core;
 use door::{QuietHost, control, open_door, post, send};
+use numbered_requests::numbered;
 
 const DOOR_FOLDER_VAR: &str = "CREWDECK_TEST_DOOR_FOLDER";
 

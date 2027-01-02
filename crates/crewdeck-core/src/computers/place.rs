@@ -3,16 +3,18 @@ use std::time::Duration;
 
 use crewdeck_store::Store;
 use crewdeck_types::{
-    CommandError, Computer, ComputerConnection, ComputerView, CoreAnswer, CoreCommand, CoreReply,
-    CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer, OtherConversation, RequestId,
+    CommandError, Computer, ComputerConnection, ComputerCopy, ComputerView, CoreAnswer,
+    CoreCommand, CoreReply, CoreRequest, DeviceId, LastView, NoticedCard, OtherComputer,
+    OtherConversation, RequestId,
 };
 use tokio::sync::{Notify, watch};
 
+use super::copying::KeptCopy;
 use super::link::Link;
-use super::locked;
 use super::noticed::{NewCards, is_noticed, needing_notice, noticed_after, waiting_card};
 use super::problem::{LinkProblem, ProblemKind};
 use super::wire::{LinkAsk, LinkRefusal, LinkResult};
+use super::{Taken, locked};
 use crate::requests::Look;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,18 +77,28 @@ impl Seen {
 
 struct Shown {
     connection: ComputerConnection,
+    still_runs: Option<String>,
     live: Option<Arc<Link>>,
     seen: Option<Seen>,
     saved: Option<Seen>,
+}
+
+pub(super) struct KeptPart {
+    pub copy: KeptCopy,
+    pub taken: Option<Arc<Taken>>,
+    pub not_opened: Option<String>,
 }
 
 pub(super) struct Place {
     pub computer: Computer,
     pub wake: Notify,
     pub look_again: Notify,
+    pub copy: KeptCopy,
+    pub taken: Option<Arc<Taken>>,
+    not_opened: Option<String>,
+    pub signals: Signals,
     pub sending: tokio::sync::Mutex<()>,
     store: Arc<Store>,
-    signals: Signals,
     shown: Mutex<Shown>,
     saving: tokio::sync::Mutex<()>,
 }
@@ -96,11 +108,20 @@ impl Place {
         computer: Computer,
         connection: ComputerConnection,
         seen: Option<Seen>,
+        kept: KeptPart,
         store: Arc<Store>,
         signals: Signals,
     ) -> Self {
+        let KeptPart {
+            copy,
+            taken,
+            not_opened,
+        } = kept;
         Self {
             computer,
+            copy,
+            taken,
+            not_opened,
             wake: Notify::new(),
             look_again: Notify::new(),
             sending: tokio::sync::Mutex::default(),
@@ -108,6 +129,7 @@ impl Place {
             signals,
             shown: Mutex::new(Shown {
                 connection,
+                still_runs: None,
                 live: None,
                 saved: seen.clone(),
                 seen,
@@ -121,11 +143,40 @@ impl Place {
     }
 
     pub fn view(&self) -> ComputerView {
+        let (address, copy) = match (&self.taken, &self.not_opened) {
+            (Some(taken), _) => (taken.told().address, taken.view()),
+            (None, Some(why)) => (
+                self.computer.address.clone(),
+                ComputerCopy::TakenOver {
+                    copied_at_ms: None,
+                    projects: Vec::new(),
+                    working: false,
+                    told: false,
+                    not_told_because: None,
+                    not_opened_because: Some(why.clone()),
+                    there: None,
+                },
+            ),
+            (None, None) => (
+                self.computer.address.clone(),
+                self.copy.view(self.is_live()),
+            ),
+        };
         ComputerView {
             id: self.computer.id,
             name: self.computer.name.clone(),
-            address: self.computer.address.clone(),
+            address,
             connection: self.shown().connection.clone(),
+            copy,
+        }
+    }
+
+    pub fn refuse_not_opened(&self) -> Result<(), CommandError> {
+        match &self.not_opened {
+            Some(why) => Err(CommandError {
+                message: why.clone(),
+            }),
+            None => Ok(()),
         }
     }
 
@@ -136,6 +187,7 @@ impl Place {
             id: self.computer.id,
             name: self.computer.name.clone(),
             reachable: shown.live.is_some(),
+            taken_over: self.taken.is_some() || self.not_opened.is_some(),
             seen_at_ms: seen.at_ms,
             snapshot: seen.view.snapshot.clone(),
         })
@@ -151,6 +203,13 @@ impl Place {
 
     pub fn show(&self, connection: ComputerConnection) {
         let mut shown = self.shown();
+        match &connection {
+            ComputerConnection::Connecting => {}
+            ComputerConnection::Connected { .. } => shown.still_runs = None,
+            ComputerConnection::NotConnected { problem, .. } => {
+                shown.still_runs = problem.still_runs.then(|| problem.message.clone());
+            }
+        }
         if shown.connection != connection {
             shown.connection = connection;
             drop(shown);
@@ -160,6 +219,7 @@ impl Place {
 
     pub fn lost(&self, connection: ComputerConnection) {
         let was_live = self.shown().live.take().is_some();
+        self.copy_falls_behind();
         self.show(connection);
         if was_live {
             Signals::tell(&self.signals.views);
@@ -172,7 +232,7 @@ impl Place {
         }
     }
 
-    pub fn looked(&self, link: &Arc<Link>, view: LastView) {
+    pub async fn looked(&self, link: &Arc<Link>, view: LastView) {
         let at_ms = self.store.clock().now_ms();
         {
             let mut shown = self.shown();
@@ -189,11 +249,34 @@ impl Place {
             });
             shown.live = Some(Arc::clone(link));
         }
+        self.copy.due.notify_one();
+        if let Some(taken) = &self.taken {
+            self.refresh(taken).await;
+        }
         Signals::tell(&self.signals.views);
+    }
+
+    pub fn live_link(&self) -> Option<Arc<Link>> {
+        self.shown().live.clone()
+    }
+
+    pub async fn refresh(&self, taken: &Taken) {
+        match taken.refresh().await {
+            Ok(true) => Signals::tell(&self.signals.connections),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "crewdeck: the taken over work of {} could not be read: {}",
+                self.computer.name, error.message
+            ),
+        }
     }
 
     pub fn is_live(&self) -> bool {
         self.shown().live.is_some()
+    }
+
+    pub fn still_runs(&self) -> Option<String> {
+        self.shown().still_runs.clone()
     }
 
     pub async fn save_when_due(&self) {
@@ -326,7 +409,10 @@ impl Place {
                 })
             }
             Ok(
-                LinkResult::About { .. } | LinkResult::Changed { .. } | LinkResult::Update { .. },
+                LinkResult::About { .. }
+                | LinkResult::Changed { .. }
+                | LinkResult::Update { .. }
+                | LinkResult::Copy { .. },
             ) => Err(AskProblem::NoAnswer(said(
                 LinkProblem::broken(address).message,
             ))),

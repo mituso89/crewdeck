@@ -7,13 +7,15 @@
 #[path = "support/azure_tickets.rs"]
 mod azure_tickets;
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azure_tickets::{FakeTickets, OnWrite, PROJECT, TICKET_TOKEN};
 use crewdeck_forge::{CommentStep, Result, TicketOutcome, Tickets, azure_project_address};
 use crewdeck_store::{
-    AssistantAction, NewTicketWrite, Store, TicketPlace, TicketStart, TicketWrite,
+    AssistantAction, ExitGuard, Leaving, NewTicketWrite, StaysHere, Store, TicketPlace,
+    TicketStart, TicketWrite,
 };
 use crewdeck_types::{
     Card, CardShape, InboxMessageId, KEEP_FROM_TICKET_OPTION, Keys, ManualClock, ProjectId,
@@ -156,10 +158,87 @@ impl Fixture {
         answer.unwrap().write
     }
 
+    async fn saved_comment(&self) -> TicketWrite {
+        let new = NewTicketWrite {
+            id: TicketWriteId::new(),
+            task_id: self.task,
+            place: TicketPlace {
+                organization: self.server.organization.clone(),
+                azure_project: PROJECT.to_owned(),
+            },
+            kind: TicketWriteKind::Comment,
+            ticket: Some(OWN),
+            content: TEXT.to_owned(),
+        };
+        let writer = self.store.writer();
+        writer.save_own_ticket_comment(new, None).await.unwrap()
+    }
+
+    fn guarded(&self) -> Arc<Guard> {
+        let guard = Arc::new(Guard {
+            holds: AtomicBool::new(true),
+            store: Arc::clone(&self.store),
+            server: self.server.clone(),
+            seen: Mutex::default(),
+        });
+        let exit: Arc<dyn ExitGuard> = Arc::<Guard>::clone(&guard);
+        self.store.guard_exit(exit);
+        guard
+    }
+
     fn open_writes(&self) -> Vec<TicketWrite> {
         let reader = self.store.reader().unwrap();
         reader.unsettled_ticket_writes().unwrap()
     }
+}
+
+#[derive(Debug)]
+struct Guard {
+    holds: AtomicBool,
+    store: Arc<Store>,
+    server: FakeTickets,
+    seen: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Guard {
+    fn hold(&self, holds: bool) {
+        self.holds.store(holds, Ordering::SeqCst);
+    }
+
+    fn answer(&self) -> std::result::Result<(), StaysHere> {
+        if self.holds.load(Ordering::SeqCst) {
+            Err(StaysHere("the laptop was not heard yet".to_owned()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl ExitGuard for Guard {
+    fn may_leave(&self) -> Leaving<'_> {
+        Box::pin(async { self.answer() })
+    }
+
+    fn before_leaving(&self) -> Leaving<'_> {
+        Box::pin(async {
+            let open = self.store.reader().unwrap().unsettled_ticket_writes();
+            let tried = open
+                .unwrap()
+                .into_iter()
+                .filter(|w| w.tried_at_ms.is_some());
+            let seen = (tried.count(), self.server.writes());
+            self.seen.lock().unwrap().push(seen);
+            self.answer()
+        })
+    }
+}
+
+fn assert_stayed(write: &TicketWrite) {
+    assert_eq!(write.result, Some(TicketWriteResult::Refused));
+    assert_eq!(
+        write.detail.as_deref(),
+        Some("Nothing was sent. the laptop was not heard yet")
+    );
 }
 
 fn tickets(store: &Arc<Store>, keys: &Keys) -> Tickets {
@@ -576,18 +655,7 @@ async fn a_write_stays_open_while_the_ticket_cannot_be_read_and_is_settled_later
 async fn a_comment_that_a_crash_interrupted_fails_only_after_azure_devops_had_time_to_show_it() {
     let fixture = Fixture::linked().await;
     let writer = fixture.store.writer();
-    let new = NewTicketWrite {
-        id: TicketWriteId::new(),
-        task_id: fixture.task,
-        place: TicketPlace {
-            organization: fixture.server.organization.clone(),
-            azure_project: PROJECT.to_owned(),
-        },
-        kind: TicketWriteKind::Comment,
-        ticket: Some(OWN),
-        content: TEXT.to_owned(),
-    };
-    let saved = writer.save_own_ticket_comment(new, None).await.unwrap();
+    let saved = fixture.saved_comment().await;
     let started = writer.start_ticket_write(saved.id, None).await.unwrap();
     assert!(matches!(started, TicketStart::Send(_)), "{started:?}");
 
@@ -757,6 +825,96 @@ async fn a_token_that_stopped_working_sends_nothing_and_says_so() {
     );
     assert!(!reason.contains(TICKET_TOKEN));
     assert_eq!(fixture.server.writes(), 0);
+}
+
+#[tokio::test]
+async fn nothing_is_written_to_a_ticket_while_work_has_to_stay_here() {
+    let fixture = Fixture::linked().await;
+    let guard = fixture.guarded();
+    let comment = ended(fixture.comment_for(fixture.message, TEXT).await);
+    assert_stayed(&comment);
+    let state = asked(fixture.state("Closed").await);
+    assert_stayed(&fixture.press(&state, SEND_TO_TICKET_OPTION).await);
+    let created = fixture.create("New bug").await;
+    assert_stayed(&fixture.press(&created, "iteration-0").await);
+    assert_eq!(fixture.server.writes(), 0);
+    assert_eq!(fixture.server.field(OWN, "State"), "Active");
+
+    guard.hold(false);
+    fixture.tickets.settle().await;
+    assert_eq!(fixture.server.writes(), 0);
+    let later = fixture.later_message().await;
+    let sent = ended(fixture.comment_for(later, TEXT).await);
+    assert_eq!(sent.result, Some(TicketWriteResult::Sent));
+    let state = asked(fixture.state("Closed").await);
+    let changed = fixture.press(&state, SEND_TO_TICKET_OPTION).await;
+    assert_eq!(changed.result, Some(TicketWriteResult::Sent));
+    assert_eq!(fixture.server.writes(), 2);
+}
+
+#[tokio::test]
+async fn a_ticket_can_be_read_while_work_has_to_stay_here() {
+    let fixture = Fixture::linked().await;
+    fixture.guarded();
+    let read = fixture.tickets.read_of_task(fixture.task, None).await;
+    assert_eq!(read.unwrap()["ticket"]["number"], OWN);
+    let read = fixture.tickets.read(fixture.project, 4200).await;
+    assert_eq!(read.unwrap()["ticket"]["number"], 4200);
+}
+
+#[tokio::test]
+async fn a_saved_comment_waits_while_work_has_to_stay_here_and_goes_once_after_that() {
+    let fixture = Fixture::linked().await;
+    let guard = fixture.guarded();
+    let saved = fixture.saved_comment().await;
+    for _ in 0..2 {
+        fixture.tickets.settle().await;
+        assert_eq!(fixture.open_writes(), std::slice::from_ref(&saved));
+        assert_eq!(fixture.server.writes(), 0);
+    }
+
+    guard.hold(false);
+    for _ in 0..2 {
+        fixture.tickets.settle().await;
+        assert_eq!(fixture.open_writes(), []);
+        assert_eq!(fixture.server.comments(OWN).len(), 1);
+        assert_eq!(fixture.server.writes(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_tried_write_is_looked_for_while_work_has_to_stay_here() {
+    let fixture = Fixture::linked().await;
+    {
+        let mut board = fixture.server.board();
+        board.on_write = OnWrite::AcceptThenFail;
+        board.answers_reads = false;
+    }
+    let first = fixture.comment(None, TEXT).await.unwrap();
+    let TicketOutcome::Unclear(open) = first else {
+        panic!("the comment is not open: {first:?}");
+    };
+    fixture.guarded();
+    fixture.server.board().answers_reads = true;
+    fixture.tickets.settle().await;
+    let reader = fixture.store.reader().unwrap();
+    let found = reader.ticket_write(open.id).unwrap().unwrap();
+    assert_eq!(found.result, Some(TicketWriteResult::Sent));
+    assert_eq!(fixture.server.writes(), 1);
+}
+
+#[tokio::test]
+async fn the_copy_can_hold_each_write_as_tried_before_it_is_sent() {
+    let fixture = Fixture::linked().await;
+    let guard = fixture.guarded();
+    guard.hold(false);
+    ended(fixture.comment(None, TEXT).await);
+    let state = asked(fixture.state("Closed").await);
+    fixture.press(&state, SEND_TO_TICKET_OPTION).await;
+    let created = fixture.create("New bug").await;
+    fixture.press(&created, "iteration-0").await;
+    assert_eq!(*guard.seen.lock().unwrap(), [(1, 0), (1, 1), (1, 2)]);
+    assert_eq!(fixture.server.writes(), 3);
 }
 
 #[tokio::test]

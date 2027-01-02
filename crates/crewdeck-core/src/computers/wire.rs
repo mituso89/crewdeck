@@ -1,9 +1,11 @@
 use crewdeck_types::{
-    AboutComputer, CommandError, CoreReply, CoreRequest, MESSAGE_MAX_BYTES, UpdateView,
+    AboutComputer, CommandError, CoreReply, CoreRequest, DeviceId, MESSAGE_MAX_BYTES, UpdateView,
 };
 use serde::{Deserialize, Serialize};
 
-pub const LINK_VERSION: u32 = 4;
+use crate::copies::{CopyAnswer, CopyAsk};
+
+pub const LINK_VERSION: u32 = 5;
 pub const LINK_HELLO_MAX_BYTES: usize = 64 * 1024;
 pub const LINK_REQUEST_MAX_BYTES: usize = 2 * MESSAGE_MAX_BYTES;
 pub const LINK_ANSWER_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -83,6 +85,7 @@ pub enum LinkAsk {
     Changed { after: Option<String> },
     Request { request: Box<CoreRequest> },
     Update { start: bool },
+    Copy { from: DeviceId, ask: Box<CopyAsk> },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +114,9 @@ pub enum LinkResult {
     Update {
         app: Option<UpdateView>,
         cli: Option<CliInstall>,
+    },
+    Copy {
+        answer: Box<CopyAnswer>,
     },
     NotDone {
         error: CommandError,

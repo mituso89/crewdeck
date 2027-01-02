@@ -317,6 +317,54 @@ async fn a_git_lfs_file_that_appears_after_the_lock_opens_the_task_again() {
 }
 
 #[tokio::test]
+async fn no_computer_sends_or_opens_a_task_while_its_own_work_may_be_taken_over() {
+    let fixture = Fixture::new();
+    let guard = Arc::new(HeldBack::default());
+    let hold = |held| guard.0.store(held, std::sync::atomic::Ordering::SeqCst);
+    let held: Arc<dyn ExitGuard> = Arc::<HeldBack>::clone(&guard);
+    fixture.store.guard_exit(held);
+    let (task, _, _) = fixture.moving_task().await;
+    let (preview, fork) = fixture.looked(task.id).await;
+
+    hold(true);
+    let locked = fixture.forge.lock_for_direct_move(task.id, mac_mini());
+    let stays = locked.await.unwrap_err().to_string();
+    assert!(stays.contains("not heard yet"), "{stays}");
+    assert!(!fixture.is_moving(task.id));
+
+    hold(false);
+    let locked = fixture.forge.lock_for_direct_move(task.id, mac_mini());
+    locked.await.unwrap();
+    hold(true);
+    let file = fixture.state_path.with_file_name("parcel");
+    let stays = fixture.forge.pack_direct_move(task.id, &file).await;
+    assert!(matches!(stays, Err(Error::StaysHere(_))), "{stays:?}");
+    assert!(!file.exists());
+
+    hold(false);
+    let commit = fixture
+        .forge
+        .pack_direct_move(task.id, &file)
+        .await
+        .unwrap();
+    hold(true);
+    let places = fixture.forge.places_for_move(&preview.base, &fork).await;
+    let opened = fixture
+        .forge
+        .open_direct_move(task.project_id, task.id, &commit, &file)
+        .await;
+    for stays in [places.map(drop), opened.map(drop)] {
+        let stays = stays.unwrap_err().to_string();
+        assert!(
+            stays.contains("no task can be opened on that computer now"),
+            "{stays}"
+        );
+    }
+    let opened = fixture.forge.opened_direct_move(task.id, &commit).await;
+    assert_eq!(opened.unwrap(), None);
+}
+
+#[tokio::test]
 async fn a_project_without_an_origin_cannot_send_a_task() {
     let fixture = Fixture::new();
     let (task, _, _) = fixture.moving_task().await;

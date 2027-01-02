@@ -12,6 +12,7 @@ use crate::backend::{ActionKind, ChecksNews, TurnAction};
 use crate::finish::{FailedChecks, OvertakenTask};
 use crate::keyed_task::KeyedTask;
 use crate::pull_request::PullRequestAnswer;
+use crate::tickets::WHEN_TO_TRY_AGAIN;
 
 pub(crate) const PULL_REQUEST_GUIDANCE: &str = "If the work needs a change, for example because a check failed or the pull request conflicts with its target branch, have the crewmate fix it with new commits and then call settle_task with outcome done again. For a conflict, the crewmate fetches origin and merges the target branch from origin into its task branch. It must never rebase or rewrite commits that are already in the pull request, because crewdeck never force pushes. If only the user can fix it, tell them with post_card. Never merge the pull request, push its branch, or change its settings yourself or through a crewmate.";
 
@@ -982,7 +983,7 @@ fn describe_action(action: &TurnAction, tasks: &[KeyedTask]) -> String {
                 format!("added a comment to the own ticket of task {task}")
             }
             Some(TicketWriteResult::Refused | TicketWriteResult::Failed) => format!(
-                "tried to add a comment to the own ticket of task {task}, but it is not on the ticket; read_state shows the reason. Tell the user, who can ask for it again"
+                "tried to add a comment to the own ticket of task {task}, but it is not on the ticket; read_state shows the reason. Tell the user. {WHEN_TO_TRY_AGAIN}"
             ),
             None => format!(
                 "asked crewdeck to add a comment to the own ticket of task {task}; it is not known yet whether it arrived. crewdeck finds that out by itself, and read_state shows the result"

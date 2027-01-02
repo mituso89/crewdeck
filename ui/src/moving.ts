@@ -32,7 +32,7 @@ export interface MoveChoice {
 
 export function moveChoices(list: OtherComputer[], from: OtherComputer | null): MoveChoice[] {
   const others = list
-    .filter(({ id }) => id !== from?.id)
+    .filter(({ id, takenOver }) => id !== from?.id && !takenOver)
     .map(({ id, name, reachable, seenAtMs }) => ({ id, name, awaySinceMs: reachable ? null : seenAtMs }));
   return from === null ? others : [{ id: null, name: THIS_COMPUTER, awaySinceMs: null }, ...others];
 }

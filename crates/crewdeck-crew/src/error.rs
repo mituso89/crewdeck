@@ -23,6 +23,10 @@ pub enum Error {
         #[source]
         source: crewdeck_git::Error,
     },
+    #[error(
+        "the commits of task {0} did not come along to this computer, so it cannot start again here; ask the user, then settle it as cancelled with settle_task and create a new task with the same brief"
+    )]
+    CommitsNotHere(TaskId),
     #[error("session {session_id}: agent error")]
     Agent {
         session_id: AgentSessionId,
@@ -103,6 +107,10 @@ pub enum Error {
     Join(#[from] tokio::task::JoinError),
     #[error("{0}")]
     PicturesRefused(String),
+    #[error(
+        "nothing was sent to the crewmate in the cloud, because its work goes to origin: {0}. crewdeck tells you when to try again"
+    )]
+    StaysHere(crewdeck_store::StaysHere),
     #[error("cloud worker setup for task {task_id} failed")]
     Cloud {
         task_id: TaskId,

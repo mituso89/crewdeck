@@ -155,6 +155,7 @@ const mini = (extra: Partial<OtherComputer> = {}): OtherComputer => ({
   id: "mini-id",
   name: "mac-mini",
   reachable: true,
+  takenOver: false,
   seenAtMs: Date.now(),
   snapshot: far,
   ...extra,

@@ -11,8 +11,13 @@ export const letComputersInCopy = {
 export const letComputersInNote =
   "crewdeck opens nothing to the network. While this is on, crewdeck-cli on this computer can also control this app. Programs that the assistant or a crewmate started are refused, as far as crewdeck can see.";
 
-export const removeComputerText =
-  "This closes the connection, takes the computer out of this list and deletes what it last showed here, with the messages that still wait for it. Nothing changes on that computer.";
+export function removeComputerText({ connection, copy }: ComputerView): string {
+  const text =
+    "This closes the connection, takes the computer out of this list and deletes what it last showed here, the messages that still wait for it and its live copy. The tasks, projects and settings there stay as they are.";
+  return copy.kind === "off" || connection.kind === "connected"
+    ? text
+    : `${text} It cannot be told now that this copy is gone. So after its next start nothing leaves it until you press Forget this copy there, under Settings > Computers, or run crewdeck-cli copies forget there.`;
+}
 
 export const computersIntro =
   "Your other computers that run crewdeck. crewdeck reaches them with this computer's own ssh program, so the names, keys and hops of your SSH settings work as they do in a terminal. It never asks for a password, and it never accepts a host key for you.";
@@ -102,7 +107,7 @@ export function matchingNames(names: string[], typed: string): string[] {
 }
 
 export function computerRowSpecs(computers: ComputerView[]): SettingRowSpec[] {
-  const keywords = ["computer", "ssh", "remote", "connect", "tailscale", "disk space"];
+  const keywords = ["computer", "ssh", "remote", "connect", "tailscale", "disk space", "copy", "take over", "backup"];
   return [
     {
       id: "let-computers-in",

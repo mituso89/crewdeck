@@ -80,6 +80,7 @@ impl Forge {
         }
         let git = self.git(&state.project);
         let way = Way::to_computer(&git, Some(to)).await?;
+        self.store.before_leaving().await?;
         let built = self.build_move(&state, &git, way).await?;
         self.store.writer().start_move(task_id, built.start).await?;
         Ok(MoveStep::Locked {
@@ -101,6 +102,7 @@ impl Forge {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let start = unsettled_move(&state.events).ok_or(Error::MoveChanged)?;
+        self.store.before_leaving().await?;
         let fork = read_arrived(&git, start.commit.clone()).await?.details.fork;
         git.pack_move(task_id, &start.commit, &fork, file).await?;
         Ok(start.commit.clone())
@@ -153,7 +155,16 @@ impl Forge {
         Ok(())
     }
 
+    async fn refuse_when_not_heard(&self) -> Result<()> {
+        self.store.may_leave().await.map_err(|stays| {
+            Error::MoveRefused(format!(
+                "no task can be opened on that computer now: {stays}"
+            ))
+        })
+    }
+
     pub async fn places_for_move(&self, base: &str, fork: &str) -> Result<Vec<MovePlace>> {
+        self.refuse_when_not_heard().await?;
         let projects = self.read_store(|reader| reader.projects()).await?;
         let mut holders = self.holders_of(&projects, fork).await;
         if holders.is_empty() {
@@ -203,6 +214,7 @@ impl Forge {
         if let Some(opened) = self.opened_direct_move(id, commit).await? {
             return Ok(opened);
         }
+        self.refuse_when_not_heard().await?;
         let project = self.project(project_id).await?;
         let git = self.git(&project);
         git.unpack_move(id, commit, file).await?;

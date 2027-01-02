@@ -67,6 +67,17 @@ While crewdeck cannot know whether the other computer opened the task, it stays 
 
 An unfinished move is finished from the same window that started it.
 
+## With a live copy
+
+A computer whose work may have been [taken over](live-copy.md#before-it-has-heard-from-this-computer) sends no task and opens none, until it has heard from the computer that keeps its copy.
+crewdeck gives the reason, and the task stays where it is.
+When the copy is only a few seconds behind, crewdeck first waits for a newer one, for at most 20 seconds each time.
+
+A crewdeck that stopped because its work was taken over sends and opens no task either.
+
+You can move a task out of work that you took over, to this computer or to another one.
+Work that you took over is not in the list of computers to move to, because that list is for your own crewdecks.
+
 ## Limits
 
 - Only the desktop app can move a task this way; `crewdeck-cli move` always uses GitHub.

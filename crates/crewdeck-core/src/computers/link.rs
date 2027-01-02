@@ -9,7 +9,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use super::locked;
+use super::about::answer_ask;
 use super::problem::LinkProblem;
 use super::ssh::{SshSetup, says_not_found};
 use super::updating::version_problem;
@@ -17,6 +17,7 @@ use super::wire::{
     LINK_ANSWER_MAX_BYTES, LINK_HELLO_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer, LinkAsk,
     LinkHello, LinkRequest, LinkResult,
 };
+use super::{Taken, locked};
 
 const OPEN_WAIT: Duration = Duration::from_secs(60);
 const END_WAIT: Duration = Duration::from_secs(5);
@@ -36,8 +37,17 @@ struct Line {
     written: oneshot::Sender<()>,
 }
 
-pub(super) struct Link {
+pub(crate) struct Link {
     address: String,
+    way: Way,
+}
+
+enum Way {
+    Ssh(Running),
+    Here(Arc<Taken>),
+}
+
+struct Running {
     lines: mpsc::Sender<Line>,
     progress: watch::Receiver<u64>,
     asked: Arc<Mutex<Asked>>,
@@ -45,14 +55,14 @@ pub(super) struct Link {
     running: JoinHandle<()>,
 }
 
-impl Drop for Link {
+impl Drop for Running {
     fn drop(&mut self) {
         self.running.abort();
     }
 }
 
 impl Link {
-    pub async fn open(setup: &SshSetup, address: &str) -> Result<Self, LinkProblem> {
+    pub(super) async fn open(setup: &SshSetup, address: &str) -> Result<Self, LinkProblem> {
         let (link, hello) = Self::reach(setup, address).await?;
         match hello.outdated() {
             None => Ok(link),
@@ -60,7 +70,10 @@ impl Link {
         }
     }
 
-    pub async fn reach(setup: &SshSetup, address: &str) -> Result<(Self, LinkHello), LinkProblem> {
+    pub(super) async fn reach(
+        setup: &SshSetup,
+        address: &str,
+    ) -> Result<(Self, LinkHello), LinkProblem> {
         let ssh = setup.ready().await?;
         let mut tree = ssh.start(address)?;
         let (Some(input), Some(output), Some(errors)) =
@@ -104,19 +117,28 @@ impl Link {
         });
         Self {
             address: address.to_owned(),
-            lines,
-            progress,
-            asked,
-            ended,
-            running,
+            way: Way::Ssh(Running {
+                lines,
+                progress,
+                asked,
+                ended,
+                running,
+            }),
         }
     }
 
-    pub fn address(&self) -> &str {
+    pub(crate) fn address(&self) -> &str {
         &self.address
     }
 
-    pub async fn ask(&self, ask: LinkAsk) -> Result<LinkResult, LinkProblem> {
+    pub(super) fn here(name: &str, taken: Arc<Taken>) -> Self {
+        Self {
+            address: name.to_owned(),
+            way: Way::Here(taken),
+        }
+    }
+
+    pub(super) async fn ask(&self, ask: LinkAsk) -> Result<LinkResult, LinkProblem> {
         self.ask_and_tell(ask, oneshot::channel().0).await
     }
 
@@ -125,17 +147,24 @@ impl Link {
         ask: LinkAsk,
         written: oneshot::Sender<()>,
     ) -> Result<LinkResult, LinkProblem> {
+        let running = match &self.way {
+            Way::Ssh(running) => running,
+            Way::Here(taken) => {
+                drop(written);
+                return Ok(answer_ask(ask, &taken.core, taken.closing.subscribe()).await);
+            }
+        };
         let (reply, answer) = oneshot::channel();
         let id = {
-            let mut asked = locked(&self.asked);
+            let mut asked = locked(&running.asked);
             asked.last_id += 1;
             let id = asked.last_id;
             asked.waiting.insert(id, reply);
             id
         };
-        let sent = self.send(&LinkRequest { id, ask }, written).await;
+        let sent = self.send(running, &LinkRequest { id, ask }, written).await;
         if let Err(problem) = sent {
-            locked(&self.asked).waiting.remove(&id);
+            locked(&running.asked).waiting.remove(&id);
             return Err(problem);
         }
         tokio::select! {
@@ -148,7 +177,7 @@ impl Link {
         }
     }
 
-    pub async fn ask_within(
+    pub(crate) async fn ask_within(
         &self,
         ask: LinkAsk,
         wait: Duration,
@@ -162,7 +191,10 @@ impl Link {
     }
 
     async fn too_slow(&self, is_written: oneshot::Receiver<()>, wait: Duration) {
-        let mut progress = self.progress.clone();
+        let Way::Ssh(running) = &self.way else {
+            return tokio::time::sleep(wait).await;
+        };
+        let mut progress = running.progress.clone();
         progress.mark_unchanged();
         let stalled = async {
             while matches!(
@@ -178,6 +210,7 @@ impl Link {
 
     async fn send(
         &self,
+        running: &Running,
         request: &LinkRequest,
         written: oneshot::Sender<()>,
     ) -> Result<(), LinkProblem> {
@@ -187,14 +220,17 @@ impl Link {
         if bytes.len() > LINK_REQUEST_MAX_BYTES {
             return Err(LinkProblem::too_large(&self.address));
         }
-        match self.lines.send(Line { bytes, written }).await {
+        match running.lines.send(Line { bytes, written }).await {
             Ok(()) => Ok(()),
             Err(_) => Err(self.ended().await),
         }
     }
 
-    pub async fn ended(&self) -> LinkProblem {
-        let mut ended = self.ended.clone();
+    pub(super) async fn ended(&self) -> LinkProblem {
+        let mut ended = match &self.way {
+            Way::Ssh(running) => running.ended.clone(),
+            Way::Here(_) => return std::future::pending().await,
+        };
         match ended.wait_for(Option::is_some).await {
             Ok(problem) => problem.clone(),
             Err(_) => None,

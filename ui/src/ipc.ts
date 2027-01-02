@@ -27,6 +27,7 @@ import type {
   ComputerSignIns,
   ComputerView,
   Conversation,
+  CopiesView,
   CoreAnswer,
   CoreCommand,
   CreateSchedule,
@@ -185,6 +186,9 @@ function requestsTo(send: Send) {
     addServiceKey: (input: AddServiceKey): Promise<ServiceKey[]> => ask("serviceKeys", { kind: "addServiceKey", input }),
     replaceServiceKey: (input: ReplaceServiceKey): Promise<ServiceKey[]> => ask("serviceKeys", { kind: "replaceServiceKey", input }),
     deleteServiceKey: (serviceKeyId: string): Promise<ServiceKey[]> => ask("serviceKeys", { kind: "deleteServiceKey", input: { serviceKeyId } }),
+    copies: (): Promise<CopiesView> => ask("copies", { kind: "copies" }),
+    forgetCopy: (deviceId: string): Promise<CopiesView> => ask("copies", { kind: "forgetCopy", input: { deviceId } }),
+    closeTakenOver: (): Promise<CopiesView> => ask("copies", { kind: "closeTakenOver" }),
     settings: (): Promise<SettingsView> => ask("settings", { kind: "settings" }),
     setAssistantAgent: (input: SetAssistantAgent): Promise<SettingsView> => ask("settings", { kind: "setAssistantAgent", input }),
     setReviewerAgent: (input: SetReviewerAgent): Promise<SettingsView> => ask("settings", { kind: "setReviewerAgent", input }),
@@ -259,6 +263,9 @@ export const {
   addServiceKey,
   replaceServiceKey,
   deleteServiceKey,
+  copies,
+  forgetCopy,
+  closeTakenOver,
   settings,
   setAssistantAgent,
   setReviewerAgent,
@@ -340,6 +347,27 @@ export function moveToComputer(input: MoveToComputer): Promise<ComputerMoveResul
 
 export function keepMovingTask(route: MoveRoute): Promise<void> {
   return invoke<void>("keep_moving_task", { route });
+}
+
+export function setComputerCopy(computerId: string, on: boolean): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("set_computer_copy", { computerId, on });
+}
+
+export function takeOverComputer(computerId: string): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("take_over_computer", { computerId });
+}
+
+export function setTakenOverFolder(
+  computerId: string,
+  projectId: string,
+  folder: string,
+  leaveOut: boolean,
+): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("set_taken_over_folder", { computerId, projectId, folder, leaveOut });
+}
+
+export function cloneTakenOverProject(computerId: string, projectId: string, into: string): Promise<ComputerView[]> {
+  return invoke<ComputerView[]>("clone_taken_over_project", { computerId, projectId, into });
 }
 
 export function otherComputers(): Promise<OtherComputer[]> {

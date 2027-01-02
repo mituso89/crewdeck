@@ -304,6 +304,7 @@ impl Forge {
                 actual: head,
             }));
         }
+        self.store.before_leaving().await?;
         git.push_task_branch(&worktree, &head)
             .await
             .map_err(|error| Error::from_origin_on(error, host.words()))?;
@@ -519,6 +520,11 @@ impl Forge {
             )
             .await?;
         crash_point("forge.merge.after-intent");
+        if let Err(stays) = self.store.before_leaving().await {
+            return self
+                .refuse(card, record, None, format!("Nothing was merged. {stays}"))
+                .await;
+        }
         let host = self.host_of(&record.url);
         let mut sent = host.merge(&dir, &record.url, &record.head).await;
         if let Some(joint) = joint {

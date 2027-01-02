@@ -1,8 +1,11 @@
 use std::fs;
 
-use crewdeck_types::{AddedComputer, UpdateComputer, UpdateThere, UpdatedComputer};
+use crewdeck_types::{
+    AddedComputer, ComputerConnection, UpdateComputer, UpdateThere, UpdatedComputer,
+};
+use tokio::task::JoinSet;
 
-use super::OtherSide;
+use super::{OtherSide, a_side_with_a_view};
 
 const OLDER: &str = r#"{"crewdeckLink":1,"version":"0.6.9"}"#;
 const CLI: &str = r#"{"package":"linuxX64","needsAdmin":true,"runsAsService":true}"#;
@@ -30,8 +33,15 @@ fn only_cli(cli: &str) -> String {
 }
 
 fn side_that_answers(hello: &str, answers: &[String]) -> OtherSide {
-    let side = OtherSide::with_cli(&format!(
-        r#"echo '{hello}'
+    let side = OtherSide::new();
+    side.now_answers(hello, answers);
+    side
+}
+
+impl OtherSide {
+    fn now_answers(&self, hello: &str, answers: &[String]) {
+        self.set_cli(&format!(
+            r#"echo '{hello}'
 n=0
 while read -r line; do
   echo "$line" >> "$HOME/asked"
@@ -41,12 +51,10 @@ while read -r line; do
   id=${{line#*:}}; id=${{id%%,*}}
   echo '{{"id":'$id',"result":'"$result"'}}'
 done"#
-    ));
-    fs::write(side.dir.path().join("home/answers"), answers.join("\n")).unwrap();
-    side
-}
+        ));
+        fs::write(self.dir.path().join("home/answers"), answers.join("\n")).unwrap();
+    }
 
-impl OtherSide {
     fn asked(&self) -> String {
         fs::read_to_string(self.dir.path().join("home/asked")).unwrap_or_default()
     }
@@ -301,7 +309,7 @@ async fn an_update_that_fails_there_says_why_and_can_be_pressed_again() {
 #[tokio::test]
 async fn a_cli_older_than_the_app_that_runs_there_is_named_with_its_command() {
     let only_the_cli =
-        r#"{"crewdeckLink":2,"version":"0.6.9","running":{"crewdeckLink":4,"version":"0.7.0"}}"#;
+        r#"{"crewdeckLink":3,"version":"0.6.9","running":{"crewdeckLink":5,"version":"0.7.0"}}"#;
     let side = side_that_answers(only_the_cli, &[app(r#"{"kind":"idle"}"#)]);
     let problem = side.problem().await;
     assert!(
@@ -335,22 +343,22 @@ async fn the_three_versions_decide_together_which_side_to_update() {
     use ToUpdate::{ItsCli, Nothing, OtherComputer, ThisComputer};
 
     for (cli, running, to_update) in [
-        (3, None, OtherComputer),
-        (3, Some(3), OtherComputer),
-        (3, Some(4), ItsCli),
-        (3, Some(5), ThisComputer),
-        (4, None, Nothing),
-        (4, Some(3), OtherComputer),
-        (4, Some(4), Nothing),
-        (4, Some(5), ThisComputer),
-        (5, None, ThisComputer),
-        (5, Some(3), ThisComputer),
-        (5, Some(4), ThisComputer),
-        (5, Some(5), ThisComputer),
+        (4, None, OtherComputer),
+        (4, Some(4), OtherComputer),
+        (4, Some(5), ItsCli),
+        (4, Some(6), ThisComputer),
+        (5, None, Nothing),
+        (5, Some(4), OtherComputer),
+        (5, Some(5), Nothing),
         (5, Some(6), ThisComputer),
+        (6, None, ThisComputer),
+        (6, Some(4), ThisComputer),
         (6, Some(5), ThisComputer),
-        (1, Some(2), OtherComputer),
-        (2, Some(1), OtherComputer),
+        (6, Some(6), ThisComputer),
+        (6, Some(7), ThisComputer),
+        (7, Some(6), ThisComputer),
+        (3, Some(4), OtherComputer),
+        (4, Some(3), OtherComputer),
     ] {
         let case = format!("cli {cli}, running {running:?}, {to_update:?}");
         let running = running.map_or_else(String::new, |link| {
@@ -382,6 +390,69 @@ async fn the_three_versions_decide_together_which_side_to_update() {
                 command(problem.update);
             }
         }
+    }
+}
+
+const UPDATE_THERE: &str = "Update crewdeck on mac-mini.";
+
+async fn tries_to_take_over(hello: &'static str, answer: String, what_to_do: Option<&'static str>) {
+    let case = format!("{hello} {answer}");
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 1"));
+    side.add().await;
+    let id = side.computers.list()[0].id;
+    side.computers.set_copy(id, true).await.unwrap();
+    side.computers.stop().await;
+    side.now_answers(hello, &vec![answer; 9]);
+    side.computers.start().await.unwrap();
+    let away =
+        side.until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }));
+    let ComputerConnection::NotConnected { problem, .. } = away.await.connection else {
+        panic!("{case}");
+    };
+    assert_eq!(problem.still_runs, what_to_do.is_some(), "{case}");
+
+    side.computers.check_again(id).unwrap();
+    let error = side.computers.take_over(id).await.unwrap_err().message;
+    if let Some(what_to_do) = what_to_do {
+        assert!(
+            error.starts_with("crewdeck still runs on mac-mini") && error.contains(what_to_do),
+            "{case}: {error}"
+        );
+        assert_eq!(
+            error.contains(UPDATE_THERE),
+            hello == OLDER,
+            "{case}: {error}"
+        );
+    } else {
+        assert_eq!(
+            error, "there is no whole copy of this computer yet",
+            "{case}"
+        );
+    }
+    side.computers.stop().await;
+}
+
+#[tokio::test]
+async fn work_is_taken_over_only_when_the_last_answer_does_not_show_a_running_crewdeck() {
+    const SAME: &str = r#"{"crewdeckLink":5,"version":"0.7.0"}"#;
+    const NEWER: &str = r#"{"crewdeckLink":99,"version":"9.9.9"}"#;
+    let let_in = Some("turn on Let my other computers in");
+    let update_here = Some("Update crewdeck on this computer");
+    let mut cases = JoinSet::new();
+    for (hello, answer, what_to_do) in [
+        (OLDER, app(r#"{"kind":"idle"}"#), Some(UPDATE_THERE)),
+        (NEWER, refused("failed"), update_here),
+        (OLDER, refused("turnedOff"), let_in),
+        (SAME, refused("turnedOff"), let_in),
+        (SAME, refused("cannotAnswerOthers"), let_in),
+        (OLDER, refused("notRunning"), None),
+        (SAME, refused("notRunning"), None),
+        (SAME, refused("failed"), None),
+    ] {
+        cases.spawn(tries_to_take_over(hello, answer, what_to_do));
+    }
+    while let Some(tried) = cases.join_next().await {
+        tried.unwrap();
     }
 }
 

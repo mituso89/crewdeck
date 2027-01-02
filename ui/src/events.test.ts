@@ -54,6 +54,15 @@ describe("a write to a ticket", () => {
 });
 
 describe("eventWords", () => {
+  it("gives the reason only for a task whose cloud crewmate is held back", () => {
+    const waits = (reason: string) =>
+      eventWords(event({ type: "stateChanged", from: "running", to: "waiting", reason }));
+    const held = "its crewmate works in the cloud, and laptop was not heard";
+    expect(waits(held)).toBe(`Waiting: ${held}`);
+    expect(waits("the work is ready for a merge decision")).toBe("Waiting on you");
+    expect(waits("a decision card is open")).toBe("Waiting on you");
+  });
+
   it("renders every kind", () => {
     expect(eventWords(event({ type: "created", title: "x" }))).toBe("Created");
     expect(

@@ -12,13 +12,13 @@ For user documentation, start with [the user guide](guide.md).
 | `crates/crewdeck-mcp` | Loopback MCP tool server with per-session keys and card validation |
 | `crates/crewdeck-acp` | ACP runtime: the agent session trait, the agent runtime with Devin, Claude and Codex profiles and a scripted fake agent for tests |
 | `crates/crewdeck-process` | Runs a program without a shell, with a time limit and cut output, and ends everything it started |
-| `crates/crewdeck-git` | Task worktrees, check folders, ownership markers, local landing, discard, kept refs, the refs of moved tasks, and clones of new projects |
+| `crates/crewdeck-git` | Task worktrees, check folders, ownership markers, local landing, discard, kept refs, the refs of moved tasks, clones of new projects, and the commits of unfinished tasks for a live copy |
 | `crates/crewdeck-forge` | Pull requests on GitHub through the `gh` CLI and on GitLab and Azure DevOps through their web APIs, merge cards pinned to the reviewed head, reading and writing Azure DevOps tickets, cards shared as secret gists, and moving tasks between computers |
 | `crates/crewdeck-hooks` | Hooks: the short facts, signing, the JSON, Slack and Teams forms, the driver that sends messages and runs scripts, and the before-start scripts |
 | `crates/crewdeck-crew` | Crew supervisor for spawning, steering, resuming, and closing agent sessions |
 | `crates/crewdeck-inbox` | Durable inbox service and the timer driver |
 | `crates/crewdeck-assistant` | Assistant seat: prompt, MCP tools, inbox wakes, and settle |
-| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, keeping the computer awake, the connections to other computers, and the messages that wait for them |
+| `crates/crewdeck-core` | Tauri-free core startup, project registration, `Core` that answers every request, the door for the CLI and other computers, the service key store, the saved code hosts, the hook service, keeping the computer awake, the connections to other computers, the messages that wait for them, and live copies and take overs |
 | `crates/crewdeck-cli` | Headless CLI for running and controlling the core, and for running it as a service |
 | `crates/crewdeck-app` | The Tauri 2 desktop app (binary `crewdeck`) |
 | `crates/xtask` | Repo tooling (`cargo xtask contract`) |
@@ -212,7 +212,7 @@ It also holds `HookMessage`, the format of the [hook messages](hooks.md) for oth
 It also holds `CoreRequest`, the typed list of requests to the core, each with its own id and the id of the device that sends it, and `CoreReply`, the answer to one.
 `Core::act` in `crewdeck-core` is the one place that carries out these requests.
 The app's window reaches it through the `request` command and `Core::answer`; `crewdeck-cli` reaches it through the door, the loopback server that `Door` opens, and `Core::carry_out`, which carries out each request id once.
-Another computer comes in through `crewdeck-cli connect` and the door's `/link` route, which answers the questions in `LinkAsk`: what the computer is, whether something changed, any `CoreRequest`, and how the app's updater stands or that it should start.
+Another computer comes in through `crewdeck-cli connect` and the door's `/link` route, which answers the questions in `LinkAsk`: what the computer is, whether something changed, any `CoreRequest`, how the app's updater stands or that it should start, and the steps of a [live copy](live-copy.md) in `CopyAsk`.
 The question about the updater is also asked when the connection versions differ, so `LinkHello`, `LinkAsk::Update` and its answer must keep their form in every version; the tests in `crates/crewdeck-core/src/computers/wire.rs` hold them to it.
 The window of this computer sends such a request with the Tauri command `request_on_computer`; `core.tsx` gives each part of the UI the right computer.
 A message to the assistant there goes through `send_to_computer` instead, which keeps it until that computer takes it.

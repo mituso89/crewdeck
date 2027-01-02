@@ -1,19 +1,25 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crewdeck_store::{NewAgentSession, Store, WaitingCard};
 use crewdeck_types::{
     AgentKind, AgentSession, AgentSessionId, Card, CardId, CardPurpose, CardShape, DecisionOption,
-    InboxMessage, InboxRecipient, SessionRole, SessionState, Task, WorkerLocation,
+    InboxMessage, InboxRecipient, ManualClock, SessionRole, SessionState, Task, WorkerLocation,
 };
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 fn open() -> (TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path().join("crewdeck.db")).unwrap();
+    let store = open_at(&dir, 100);
     (dir, store)
+}
+
+fn open_at(dir: &TempDir, now_ms: i64) -> Store {
+    let clock = Arc::new(ManualClock::new(now_ms));
+    Store::open_with_clock(dir.path().join("crewdeck.db"), clock).unwrap()
 }
 
 async fn new_task(store: &Store, repo: &str) -> Task {
@@ -275,10 +281,9 @@ async fn a_turn_cut_off_by_a_crash_counts_only_after_it_is_delivered_again() {
     let task = new_task(&store, "/repos/harbor").await;
     let session = session(&store, &task, SessionRole::Builder, WorkerLocation::Local).await;
     start_turn(&store, &session).await;
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     store.close().await;
 
-    let reopened = Store::open(dir.path().join("crewdeck.db")).unwrap();
+    let reopened = open_at(&dir, 105);
     assert!(!working(&reopened));
     start_turn(&reopened, &session).await;
     assert!(working(&reopened));

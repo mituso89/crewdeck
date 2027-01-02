@@ -51,6 +51,7 @@ impl Forge {
         if preview != *shown {
             return Err(Error::SharePreviewChanged);
         }
+        self.store.before_leaving().await?;
         let writer = self.store.writer();
         writer.begin_card_share(card_id, preview.account).await?;
         let created = self

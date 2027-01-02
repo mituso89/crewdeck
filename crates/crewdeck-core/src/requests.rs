@@ -8,12 +8,14 @@ use crewdeck_crew::CrewSupervisor;
 use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
-    AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, KeyState,
-    Keys, NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId, UpdateView,
+    AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, DeviceId,
+    DirectMoveStep, KeyState, Keys, NotificationProblem, RequestId, SetAppSwitch, SettingsView,
+    TaskId, UpdateView,
 };
 use tokio::sync::watch;
 
 use crate::agent_checks::{check_agent, check_agents, picture_support};
+use crate::copies::CopySource;
 use crate::legacy_key::{LegacyKey, LegacyKeyState};
 use crate::numbered::RunningRequests;
 use crate::runs_on::project_folder;
@@ -41,6 +43,7 @@ pub trait Host: Send + Sync {
 pub struct CoreParts {
     pub store: Arc<Store>,
     pub data_dir: PathBuf,
+    pub device_id: DeviceId,
     pub check_root: PathBuf,
     pub secrets: Arc<dyn SecretStore>,
     pub service_secrets: Arc<dyn SecretStore>,
@@ -53,6 +56,8 @@ pub struct CoreParts {
 pub struct Core {
     pub store: Arc<Store>,
     pub data_dir: PathBuf,
+    pub device_id: DeviceId,
+    pub copies: Arc<CopySource>,
     pub check_root: PathBuf,
     pub secrets: Arc<dyn SecretStore>,
     pub service_keys: Arc<ServiceKeys>,
@@ -82,6 +87,7 @@ pub(crate) enum Look {
     CodeHosts,
     Hooks,
     ServiceKeys,
+    Copies,
 }
 
 pub(crate) enum Outcome {
@@ -115,7 +121,8 @@ impl Look {
             | CoreCommand::CheckAgent { .. }
             | CoreCommand::CodeHosts
             | CoreCommand::Hooks
-            | CoreCommand::ServiceKeys => None,
+            | CoreCommand::ServiceKeys
+            | CoreCommand::Copies => None,
             CoreCommand::SubmitText(_) => Some(Self::Conversation),
             CoreCommand::StartTaskAgain { .. } | CoreCommand::OpenMovedTask(_) => {
                 Some(Self::Snapshot)
@@ -165,6 +172,7 @@ impl Look {
             CoreCommand::AddServiceKey(_)
             | CoreCommand::ReplaceServiceKey(_)
             | CoreCommand::DeleteServiceKey { .. } => Some(Self::ServiceKeys),
+            CoreCommand::ForgetCopy { .. } | CoreCommand::CloseTakenOver => Some(Self::Copies),
         }
     }
 }
@@ -185,6 +193,7 @@ impl Core {
         let CoreParts {
             store,
             data_dir,
+            device_id,
             check_root,
             secrets,
             service_secrets,
@@ -202,6 +211,8 @@ impl Core {
             forge: open_forge(Arc::clone(&store), &data_dir),
             mover,
             service_keys,
+            copies: CopySource::start(Arc::clone(&store), &data_dir, device_id),
+            device_id,
             store,
             data_dir,
             check_root,
@@ -218,8 +229,8 @@ impl Core {
         }
     }
 
-    pub(crate) fn mark(&self, changes: u64) -> String {
-        format!("{}-{changes}", self.run)
+    pub(crate) fn mark(&self, changes: u64, wanted: u64) -> String {
+        format!("{}-{changes}-{wanted}", self.run)
     }
 
     pub fn set_crew(&self, crew: Option<Crew>) {
@@ -251,13 +262,26 @@ impl Core {
             Look::CodeHosts => CoreAnswer::CodeHosts(self.code_hosts.list().await?),
             Look::Hooks => CoreAnswer::Hooks(self.hooks.list().await?),
             Look::ServiceKeys => CoreAnswer::ServiceKeys(self.service_keys.list().await?),
+            Look::Copies => CoreAnswer::Copies(self.copies.view().await?),
         })
     }
 
     pub(crate) async fn act(&self, command: CoreCommand) -> Result<Outcome, CommandError> {
+        if Look::after(&command).is_some() {
+            self.copies.refuse_when_stopped()?;
+        }
         let store = &self.store;
         let writer = store.writer();
         let answer = match command {
+            CoreCommand::Copies => return Ok(Outcome::Look(Look::Copies)),
+            CoreCommand::ForgetCopy { device_id } => {
+                self.copies.forget_holder(device_id).await?;
+                return Ok(Outcome::Look(Look::Copies));
+            }
+            CoreCommand::CloseTakenOver => {
+                self.copies.close_report()?;
+                return Ok(Outcome::Look(Look::Copies));
+            }
             CoreCommand::Snapshot => return Ok(Outcome::Look(Look::Snapshot)),
             CoreCommand::Conversation => return Ok(Outcome::Look(Look::Conversation)),
             CoreCommand::Schedules => return Ok(Outcome::Look(Look::Schedules)),
@@ -298,6 +322,13 @@ impl Core {
             }
             CoreCommand::MovedTasks => CoreAnswer::MovedTasks(self.mover.moved_tasks().await?),
             CoreCommand::DirectMove(step) => {
+                let _stopping = match &step {
+                    DirectMoveStep::Open { .. } => Some(self.copies.hold_stopping().await),
+                    _ => None,
+                };
+                if !matches!(step, DirectMoveStep::Settle { .. }) {
+                    self.copies.refuse_when_stopped()?;
+                }
                 let crew = self.crew.borrow().clone();
                 CoreAnswer::DirectMove(self.mover.direct(crew, step).await?)
             }

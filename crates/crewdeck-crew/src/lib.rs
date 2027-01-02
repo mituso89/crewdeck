@@ -22,7 +22,7 @@ use crewdeck_acp::{
 use crewdeck_git::{Git, RemoteBranch, RemoteStart, ReviewDiffGuard, TaskWorktree};
 use crewdeck_inbox::Inbox;
 use crewdeck_mcp::{GrantId, McpServer, SessionGrant};
-use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, Store};
+use crewdeck_store::{AssistantAction, MessageContent, NewAgentSession, StaysHere, Store};
 use crewdeck_types::{
     AgentKind, AgentSessionId, Attachment, AttachmentId, CardId, CardShape, DecisionOption,
     FinishMode, InboxMessage, InboxMessageId, InboxRecipient, Project, ReviewRequest,
@@ -114,6 +114,7 @@ pub struct CrewConfig {
     pub worktrees_dir: PathBuf,
     pub state_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub taken_over_in: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +313,7 @@ where
             return Err(Error::PicturesRefused(reason));
         }
         let cloud_repo = if cloud {
+            self.before_the_cloud(task_id).await?;
             match git.remote_repo_id().await {
                 Ok(repo) => Some(repo),
                 Err(source) => return Err(Error::Cloud { task_id, source }),
@@ -328,7 +330,7 @@ where
                         crewdeck_git::Error::NotFound(_) | crewdeck_git::Error::NotOwned { .. }
                     )
                 {
-                    return Err(Error::Worktree { task_id, source });
+                    return Err(self.no_worktree(&git, task_id, source).await);
                 }
                 let created = match saved {
                     Some(saved) => git.create_worktree_from_saved(task_id, saved).await,
@@ -340,7 +342,7 @@ where
                         .open_worktree(task_id)
                         .await
                         .map_err(|source| Error::Worktree { task_id, source })?,
-                    Err(source) => return Err(Error::Worktree { task_id, source }),
+                    Err(source) => return Err(self.no_worktree(&git, task_id, source).await),
                 }
             }
         };
@@ -970,11 +972,50 @@ where
                 return Err(Error::PicturesRefused(reason));
             }
         }
+        if session.worker_location == WorkerLocation::Cloud {
+            self.before_the_cloud(session.task_id).await?;
+        }
         Ok(self
             .inner
             .inbox
             .steer_crew_session_with_action(session_id, content, assistant_action)
             .await?)
+    }
+
+    async fn no_worktree(&self, git: &Git, task_id: TaskId, source: crewdeck_git::Error) -> Error {
+        let commits_not_here = self.inner.config.taken_over_in.is_some()
+            && match &source {
+                crewdeck_git::Error::NotFound(_) => {
+                    matches!(git.has_recorded_base(task_id).await, Ok(false))
+                }
+                crewdeck_git::Error::SavedWorkMissing { .. }
+                | crewdeck_git::Error::SavedWorkChanged { .. } => true,
+                _ => false,
+            };
+        if commits_not_here {
+            Error::CommitsNotHere(task_id)
+        } else {
+            Error::Worktree { task_id, source }
+        }
+    }
+
+    async fn before_the_cloud(&self, task_id: TaskId) -> Result<()> {
+        match self.inner.store.before_leaving().await {
+            Ok(()) => Ok(()),
+            Err(stays) => Err(self.hold_back(task_id, stays).await),
+        }
+    }
+
+    async fn hold_back(&self, task_id: TaskId, stays: StaysHere) -> Error {
+        let store = &self.inner.store;
+        let mut held = store.writer().hold_back_task(task_id, &stays).await;
+        if store.may_leave().await.is_ok() {
+            held = store.writer().let_tasks_go_on().await;
+        }
+        if let Err(error) = held {
+            tracing::warn!(%error, %task_id, "the waiting task could not be marked");
+        }
+        Error::StaysHere(stays)
     }
 
     pub async fn interrupt(&self, session_id: AgentSessionId) -> Result<()> {
@@ -1183,6 +1224,17 @@ where
             )
             .await?;
             return Err(crewdeck_store::Error::TaskMoving(task.id).into());
+        }
+        if row.worker_location == WorkerLocation::Cloud
+            && let Err(stays) = self.inner.store.before_leaving().await
+        {
+            self.mark_dead(
+                session_id,
+                death_reason(restart, stays.to_string()),
+                permission_reason,
+            )
+            .await;
+            return Err(self.hold_back(task.id, stays).await);
         }
         let git = Git::new(
             PathBuf::from(&project.repo_path),
@@ -1971,7 +2023,11 @@ where
             github_tokens,
         } = builder;
         let BuilderCheckout { repo, cwd, branch } = checkout;
-        let read_scope = ReadScope::for_builder(&cwd, &self.inner.config.data_dir);
+        let read_scope = ReadScope::for_builder(
+            &cwd,
+            &self.inner.config.data_dir,
+            self.inner.config.taken_over_in.as_deref(),
+        );
         let sandbox = if crew_runtime.runtime.profile().agent == AgentKind::Codex {
             let mut sandbox = crewdeck_acp::SandboxPaths::for_git_worktree(&repo, &cwd, &branch);
             sandbox.read.extend(

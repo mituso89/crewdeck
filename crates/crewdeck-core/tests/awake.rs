@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use crewdeck_core::{AwakeKeeper, AwakeSystem, Power, watch_work};
 use crewdeck_store::{NewAgentSession, Store};
-use crewdeck_types::{AgentKind, AgentSessionId, InboxRecipient, SessionRole, WorkerLocation};
+use crewdeck_types::{
+    AgentKind, AgentSessionId, InboxRecipient, ManualClock, SessionRole, WorkerLocation,
+};
 
 const CHECK: Duration = Duration::from_millis(5);
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -129,7 +131,9 @@ fn a_refused_hold_is_tried_again_while_work_goes_on() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_holds_the_computer_until_it_ends_or_the_switch_is_turned_off() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
+    let clock = Arc::new(ManualClock::new(1_000));
+    let path = dir.path().join("crewdeck.db");
+    let store = Arc::new(Store::open_with_clock(path, clock).unwrap());
     let fixture = fixture();
     tokio::spawn(watch_work(Arc::clone(&store), fixture.keeper.clone()));
 

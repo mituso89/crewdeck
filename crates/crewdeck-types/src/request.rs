@@ -99,6 +99,9 @@ pub enum CoreCommand {
     AddServiceKey(AddServiceKey),
     ReplaceServiceKey(ReplaceServiceKey),
     DeleteServiceKey { service_key_id: ServiceKeyId },
+    Copies,
+    ForgetCopy { device_id: DeviceId },
+    CloseTakenOver,
 }
 
 #[cfg(test)]
@@ -130,6 +133,8 @@ mod tests {
             "codeHosts",
             "hooks",
             "serviceKeys",
+            "copies",
+            "closeTakenOver",
             "signIns",
         ]
         .map(|kind| json!({ "kind": kind }))
@@ -139,6 +144,7 @@ mod tests {
                 ("attachmentContent", "attachmentId"),
                 ("pictureSupport", "projectId"),
                 ("allowAndRemember", "cardId"),
+                ("forgetCopy", "deviceId"),
                 ("taskRecord", "taskId"),
                 ("startTaskAgain", "taskId"),
                 ("movePreview", "taskId"),

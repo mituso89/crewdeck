@@ -27,6 +27,11 @@ const computers: ComputerActions = {
   add: async () => null,
   check: async () => {},
   remove: async () => {},
+  setCopy: async () => {},
+  takeOver: async () => {},
+  chooseFolder: async () => {},
+  cloneProject: async () => {},
+  goOnWithout: async () => {},
 };
 
 const project: Project = { id: "p1", name: "harbor", repoPath: "/repos/harbor", care: "default", reviewerModel: null, claudeBuilderModel: null, workerLocation: "local", finishMode: "land", shareCards: false, crewAgent: "devin", createdAtMs: 1 };

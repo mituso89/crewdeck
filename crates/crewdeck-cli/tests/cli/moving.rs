@@ -1,25 +1,13 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
-use std::collections::HashMap;
-
-use crewdeck_core::{AgentProfiles, Core, CoreParts, Host, MemorySecretStore};
 use crewdeck_types::{
     CommandError, ComputerId, ComputerMoveResult, ComputerMoveView, MoveRoute, MoveToComputer,
-    NotificationProblem, TaskEventKind, TaskId, TaskRecord, TaskState, moved_here, unsettled_move,
+    TaskEventKind, TaskId, TaskRecord, TaskState, moved_here, unsettled_move,
 };
 
+use super::copies::computers_of;
 use super::*;
 use crate::support::{git_output, init_repo, run_git, start_core, wait_for};
-
-struct NoWindow;
-
-impl Host for NoWindow {
-    fn notification_problem(&self) -> Option<NotificationProblem> {
-        None
-    }
-
-    fn follow_assistant_setting(&self, _retry_if_down: bool) {}
-}
 
 struct Lab {
     near: FarSide,
@@ -27,7 +15,7 @@ struct Lab {
     _near_core: CoreRun,
     _far_core: CoreRun,
     computers: Computers,
-    here: Core,
+    here: Arc<Core>,
     near_id: ComputerId,
     far_id: ComputerId,
     task: TaskId,
@@ -120,7 +108,7 @@ impl FarSide {
 
     fn loses_every(&self, answer: &str) {
         let text = format!(
-            "#!/bin/sh\n'{}' \"$@\" | {{ sed -u '/\"kind\":\"{answer}\"/Q'; kill $$; }}\n",
+            "#!/bin/sh\n'{}' \"$@\" | {{ sed -u '/\"kind\":\"directMove\".*\"kind\":\"{answer}\"/Q'; kill $$; }}\n",
             env!("CARGO_BIN_EXE_crewdeck-cli")
         );
         fs::write(self.path("bin/crewdeck-cli"), text).unwrap();
@@ -128,7 +116,7 @@ impl FarSide {
 
     fn ends_before_the_second(&self, answer: &str) {
         let text = format!(
-            "#!/bin/sh\n'{}' \"$@\" | {{ sed -u '/\"kind\":\"{answer}\"/{{x;s/^/x/;/^xx$/Q;x}}'; kill $$; }}\n",
+            "#!/bin/sh\n'{}' \"$@\" | {{ sed -u '/\"kind\":\"directMove\".*\"kind\":\"{answer}\"/{{x;s/^/x/;/^xx$/Q;x}}'; kill $$; }}\n",
             env!("CARGO_BIN_EXE_crewdeck-cli")
         );
         fs::write(self.path("bin/crewdeck-cli"), text).unwrap();
@@ -203,7 +191,9 @@ impl Lab {
         let mut both = fs::read_to_string(near.path("ssh/config")).unwrap();
         both.push_str(&same_address(&config, "mac-mini"));
         fs::write(near.path("ssh/config"), both).unwrap();
-        let computers = near.computers();
+        fs::create_dir_all(near.path("here")).unwrap();
+        let here = near.core_here(AgentProfiles::default());
+        let computers = computers_of(&near, &here);
         add(&computers, "box").await;
         add(&computers, "mac-mini").await;
         let id_of = |name: &str| {
@@ -211,19 +201,6 @@ impl Lab {
             list.iter().find(|one| one.name == name).unwrap().id
         };
         let (near_id, far_id) = (id_of("box"), id_of("mac-mini"));
-        let data = near.path("window");
-        fs::create_dir_all(&data).unwrap();
-        let here = Core::new(CoreParts {
-            store: Arc::new(Store::open(data.join("crewdeck.db")).unwrap()),
-            check_root: data.clone(),
-            data_dir: data,
-            secrets: Arc::new(MemorySecretStore::default()),
-            service_secrets: Arc::new(MemorySecretStore::default()),
-            profiles: AgentProfiles::default(),
-            check_profiles: HashMap::new(),
-            inside_wsl: false,
-            host: Arc::new(NoWindow),
-        });
         let lab = Self {
             near,
             far,
@@ -524,16 +501,15 @@ async fn a_move_that_another_window_started_is_explained_and_not_finished_here()
     message(lab.press(route).await);
     let data = lab.near.path("other-window");
     fs::create_dir_all(&data).unwrap();
-    let store = Arc::new(Store::open(data.join("crewdeck.db")).unwrap());
+    let other_window = FarSide::core_in(data.clone(), AgentProfiles::default());
     let others = Computers::new(
-        store,
+        &other_window,
         SshSetup {
             program: "ssh".into(),
             user_config: Some(lab.near.path("ssh/config")),
             system_config: None,
             folder: data.join("computers"),
         },
-        DeviceId::new(),
     );
     add(&others, "box").await;
     let box_id = others.list()[0].id;

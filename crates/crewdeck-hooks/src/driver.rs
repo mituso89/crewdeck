@@ -15,6 +15,7 @@ use crate::{Folders, MessageForm, SigningKey, check_command, signing_key_link};
 
 const EVENTS_AT_ONCE: i64 = 200;
 const DRIVER_RETRY_MS: i64 = 1_000;
+const LOOK_AGAIN_MS: i64 = 5_000;
 const TRY_AGAIN_AFTER_MS: [i64; 2] = [60_000, 600_000];
 const SCRIPT_OUTPUT_BYTES: usize = 4 * 1024;
 
@@ -77,6 +78,9 @@ async fn hook_loop(hooks: Hooks, shutdown: Arc<Notify>) {
                 recovered = true;
             }
             hooks.queue_new_events().await?;
+            if hooks.store.may_leave().await.is_err() {
+                return Ok(Some(clock.now_ms().saturating_add(LOOK_AGAIN_MS)));
+            }
             hooks.start_due_runs(&mut running, &mut busy).await
         };
         let wake_at_ms = tokio::select! {

@@ -25,7 +25,7 @@ function snap(extra: Partial<Snapshot>): Snapshot {
 }
 
 function computer(id: string, snapshot: Snapshot, reachable = true): OtherComputer {
-  return { id, name: id, reachable, seenAtMs: 5, snapshot };
+  return { id, name: id, reachable, takenOver: false, seenAtMs: 5, snapshot };
 }
 
 const here = snap({

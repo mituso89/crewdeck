@@ -811,7 +811,9 @@ where
             }
         }
     }
-    if deliverable.is_empty() {
+    if deliverable.is_empty()
+        || (context.cloud_sync.is_some() && context.store.may_leave().await.is_err())
+    {
         return false;
     }
     if in_flight.is_empty() {
@@ -1233,6 +1235,7 @@ mod tests {
                     worktrees_dir: temp.path().join("worktrees"),
                     state_dir: temp.path().join("state"),
                     data_dir: temp.path().to_path_buf(),
+                    taken_over_in: None,
                 },
             );
             let (events, event_rx) = mpsc::unbounded_channel();

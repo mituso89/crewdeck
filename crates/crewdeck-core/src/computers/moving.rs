@@ -12,6 +12,7 @@ use super::Computers;
 use super::place::Place;
 use super::problem::plain;
 use crate::Core;
+use crate::copies::name_of_this_computer;
 use crate::moving::{PARCEL_MAX_BYTES, PART_BYTES};
 
 const KEPT_BY_THE_USER: &str = "you kept it here";
@@ -50,14 +51,6 @@ fn refused(message: impl Into<String>) -> CommandError {
     CommandError {
         message: message.into(),
     }
-}
-
-fn name_of_this_computer() -> String {
-    sysinfo::System::host_name()
-        .ok()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "another computer".to_owned())
 }
 
 impl End<'_> {
@@ -276,7 +269,7 @@ impl Computers {
             Work::Opened { computer, key, .. } => Ok(ComputerMoveView::Opened { computer, key }),
             Work::Ready { preview, fork } => {
                 let target = self.end(core, route.to)?;
-                refuse_the_same(&source, &target)?;
+                refuse_target(&source, &target)?;
                 let places = target.places(&preview.base, &fork).await?;
                 Ok(ComputerMoveView::Ready { preview, places })
             }
@@ -309,7 +302,7 @@ impl Computers {
             Work::Ready { preview, fork } => (preview, fork),
         };
         let target = self.end(core, route.to)?;
-        refuse_the_same(&source, &target)?;
+        refuse_target(&source, &target)?;
         let (Some(version), Some(project_id)) = (version, project_id) else {
             let places = target.places(&preview.base, &fork).await?;
             return Ok(ComputerMoveResult::Changed { preview, places });
@@ -442,11 +435,17 @@ impl Computers {
     }
 }
 
-fn refuse_the_same(source: &End<'_>, target: &End<'_>) -> Result<(), CommandError> {
+fn refuse_target(source: &End<'_>, target: &End<'_>) -> Result<(), CommandError> {
     if source.computer_id() == target.computer_id() {
         return Err(refused(format!(
             "the task is already on {}",
             source.shown_name()
+        )));
+    }
+    if matches!(target, End::There(place, _) if place.taken.is_some()) {
+        return Err(refused(format!(
+            "{} is work that this computer took over, so no other task can move there. Move the task to this computer instead",
+            target.shown_name()
         )));
     }
     Ok(())
