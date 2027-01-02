@@ -222,6 +222,8 @@ So does [moving a task straight to a computer](move-to-a-computer.md): `Computer
 Everything that reaches another computer must first ask `RemoteAccess::require`, which knows whether [an administrator turned it off](remote-access.md).
 `SshSetup::ready` does that for every connection from here, the door for every request from another computer, `Computers::end` for both ends of a move straight to a computer, and `needs_remote_access` names the other requests, such as the ones that move a task through GitHub.
 To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
+`PhoneRequest::of` names the only requests that a phone may send, and a new request is closed to phones until it is added there.
+A phone may answer a card with `AnswerCard` only when `CardPurpose::needs_proof` is false; a merge or a permission needs `AnswerWithProof`, which carries a fresh Face ID or fingerprint proof.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.
 Enum tags are `type` for events and `kind` for card shapes and core requests; a core request keeps its fields under `input`.
