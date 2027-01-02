@@ -59,7 +59,8 @@ impl OtherSide {
         script(
             &ssh,
             &format!(
-                "[ \"$3\" = -G ] && exec sh '{}/resolve'\necho \"$@\" > '{}/args'\nfor last; do :; done\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
+                "[ \"$3\" = -G ] && exec sh '{}/resolve'\necho \"$@\" > '{}/args'\nfor last; do :; done\nlast=$(printf '%s' \"$last\" | sed 's#/usr/local/bin#{}/shared-bin#')\nHOME='{}' PATH=/usr/bin:/bin exec sh -c \"$last\"",
+                dir.path().display(),
                 dir.path().display(),
                 dir.path().display(),
                 home.display()
@@ -84,6 +85,13 @@ impl OtherSide {
         let side = Self::new();
         side.set_cli(text);
         side
+    }
+
+    fn say_at_sign_in(&self, words: &str) {
+        let ssh = self.dir.path().join("ssh");
+        let text = fs::read_to_string(&ssh).unwrap();
+        let said = text.replace("for last;", &format!("{words}for last;"));
+        fs::write(ssh, said).unwrap();
     }
 
     fn set_cli(&self, text: &str) {
@@ -411,14 +419,44 @@ async fn the_cli_inside_the_mac_app_is_found_after_the_words_of_a_login_shell() 
 }
 
 #[tokio::test]
-async fn a_computer_without_the_cli_is_not_added_and_says_so() {
+async fn a_cli_outside_the_path_in_usr_local_bin_is_found() {
     let side = OtherSide::new();
-    let problem = side.problem().await;
-    assert!(
-        problem.message.contains("crewdeck-cli was not found there"),
-        "{problem:?}"
+    script(
+        &side.dir.path().join("shared-bin/crewdeck-cli"),
+        &format!(
+            "[ \"$1\" = connect ] || exit 9\n{HELLO}\n{}\ncat > /dev/null",
+            answers(ABOUT)
+        ),
     );
-    assert!(side.computers.list().is_empty());
+    assert!(matches!(side.add().await, AddedComputer::Added { .. }));
+}
+
+#[tokio::test]
+async fn words_of_a_login_shell_without_a_line_break_do_not_hide_the_greeting() {
+    for words in ["Welcome back", "{\"motd\":", "\\033[1mWelcome\\033[0m "] {
+        let side = OtherSide::with_cli(&format!(
+            "printf '{words}'\n{HELLO}\n{}\ncat > /dev/null",
+            answers(ABOUT)
+        ));
+        assert!(
+            matches!(side.add().await, AddedComputer::Added { .. }),
+            "{words}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_computer_without_the_cli_is_not_added_and_says_so() {
+    for words in ["", "printf 'Welcome back'\n"] {
+        let side = OtherSide::new();
+        side.say_at_sign_in(words);
+        let problem = side.problem().await;
+        assert!(
+            problem.message.contains("crewdeck-cli was not found there"),
+            "{words}: {problem:?}"
+        );
+        assert!(side.computers.list().is_empty());
+    }
 }
 
 #[tokio::test]

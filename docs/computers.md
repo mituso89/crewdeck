@@ -73,7 +73,8 @@ crewdeck opens nothing to the network, on either computer.
 When a connection is lost, crewdeck says so and connects again by itself, first after 5 seconds and then at least once a minute.
 It notices a computer that vanished without a word after about 15 seconds.
 
-crewdeck looks for `crewdeck-cli` on the `PATH` of the other computer and then inside `crewdeck.app` in `/Applications` or in `~/Applications`.
+crewdeck looks for `crewdeck-cli` on the `PATH` of the other computer, then inside `crewdeck.app` in `/Applications` or in `~/Applications`, and then in `/usr/local/bin`.
+Text that the login shell there prints first does no harm.
 
 ### An address that looks public
 

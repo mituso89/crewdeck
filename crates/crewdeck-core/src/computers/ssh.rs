@@ -41,7 +41,8 @@ const OWN_SSH_SETTINGS: [(&str, &str); 19] = [
 const START_THERE: &str = concat!(
     r#"for cli in crewdeck-cli "#,
     r#"/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli "#,
-    r#""$HOME/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli"; "#,
+    r#""$HOME/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli" "#,
+    r#"/usr/local/bin/crewdeck-cli; "#,
     r#"do command -v "$cli" >/dev/null 2>&1 && exec "$cli" connect; done; "#,
     r#"echo crewdeck-cli-not-found; exit 127"#,
 );
@@ -72,7 +73,7 @@ pub(super) fn terminal_command(address: &str) -> String {
 }
 
 pub(super) fn says_not_found(line: &str) -> bool {
-    line.trim() == NOT_FOUND_THERE
+    line.trim_end().ends_with(NOT_FOUND_THERE)
 }
 
 #[derive(Clone)]

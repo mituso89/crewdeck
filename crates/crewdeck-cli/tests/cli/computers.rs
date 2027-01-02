@@ -543,6 +543,19 @@ async fn a_setting_that_cannot_be_read_lets_no_computer_in() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_that_prints_words_without_a_line_break_still_connects() {
+    let side = FarSide::with_server_settings(
+        "ForceCommand printf 'Welcome back'; exec sh -c \"$SSH_ORIGINAL_COMMAND\"\n",
+    );
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let computers = side.computers();
+    let AddedComputer::Added { .. } = add(&computers, "box").await else {
+        panic!("not added");
+    };
+    assert_eq!(about(&computers).await.version, env!("CARGO_PKG_VERSION"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_ends_the_sign_in_after_too_many_keys_counts_as_refused() {
     let side = FarSide::with_server_settings("MaxAuthTries 1\n");
     fs::write(side.path("authorized_keys"), "").unwrap();
