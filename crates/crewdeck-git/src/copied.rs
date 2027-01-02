@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -21,12 +21,23 @@ const PLACES_OF_A_PART: usize = 32;
 pub struct WorkMark {
     pub task_id: TaskId,
     pub mark: String,
+    only_here: Option<Vec<u8>>,
 }
 
 impl WorkMark {
     #[must_use]
     pub fn names_the_same_commits(&self, mark: &str) -> bool {
         mark.get(..PLACES_OF_A_PART) == self.mark.get(..PLACES_OF_A_PART)
+    }
+
+    #[must_use]
+    pub fn has_nothing_new_only_here(&self, before: &Self) -> bool {
+        let (Some(now), Some(before)) = (&self.only_here, &before.only_here) else {
+            return false;
+        };
+        let commits = |list| <[u8]>::split(list, |byte| *byte == b'\n');
+        let before: HashSet<_> = commits(before).collect();
+        commits(now).all(|commit| commit.is_empty() || before.contains(commit))
     }
 }
 
@@ -162,11 +173,12 @@ impl Git {
             let only_here = self
                 .only_here(task_id, saved.get(&task_id), work.commits)
                 .await
-                .unwrap_or_default();
-            let only_here = Sha256::new_with_prefix(only_here);
+                .ok();
+            let listed = Sha256::new_with_prefix(only_here.as_deref().unwrap_or_default());
             marks.push(WorkMark {
                 task_id,
-                mark: part_of_a_mark(work.names) + &part_of_a_mark(only_here),
+                mark: part_of_a_mark(work.names) + &part_of_a_mark(listed),
+                only_here,
             });
         }
         Ok(marks)

@@ -1412,6 +1412,17 @@ async fn a_resting_task_is_named_when_the_old_computer_cannot_fetch_from_origin(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_that_arrived_is_not_named_when_its_commits_were_landed_on_origin() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    let worktrees = two.side.data_dir().join("worktrees");
+    let worktree = worktrees.join(two.task_with_base("main"));
+    let origin = two.side.path("origin.git").display().to_string();
+    run_git(&worktree, &["push", "-q", &origin, "HEAD:refs/heads/main"]);
+    assert_eq!(two.named_for_the_resting_task().await, Vec::<String>::new());
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resting_task_that_arrived_is_not_named_while_origin_is_the_same() {
     let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
     assert_eq!(two.named_for_the_resting_task().await, Vec::<String>::new());

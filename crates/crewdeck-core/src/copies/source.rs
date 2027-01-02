@@ -1,5 +1,5 @@
+use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use crewdeck_git::{CopiedCommits, Git};
+use crewdeck_git::{CopiedCommits, Git, WorkMark};
 use crewdeck_store::{ExitGuard, HeldCopy, Leaving, StaysHere, Store, UnfinishedWork};
 use crewdeck_types::{
     CommandError, CopiesView, CopyHolder, DeviceId, InboxRecipient, Missed, MissedKind, ProjectId,
@@ -767,11 +767,11 @@ impl CopySource {
             .is_ok()
     }
 
-    async fn not_fetched(
+    async fn marks_before_a_fetch(
         &self,
         unfinished: &[UnfinishedWork],
         works: &[WorkThere],
-    ) -> HashSet<ProjectId> {
+    ) -> HashMap<ProjectId, Vec<WorkMark>> {
         let mut asked = JoinSet::new();
         for work in unfinished {
             let is_copied = |task_id| works.iter().any(|there| there.task_id == task_id);
@@ -780,7 +780,9 @@ impl CopySource {
             }
             let project_id = work.project.id;
             let git = self.git(&work.project.repo_path);
+            let saved = work.saved.clone();
             asked.spawn(async move {
+                let before = git.work_marks(&saved).await.ok()?;
                 let fetching = async {
                     match git.origin_to_clone().await? {
                         Some(_) => git.fetch_for_copied_work().await,
@@ -788,7 +790,7 @@ impl CopySource {
                     }
                 };
                 let fetched = tokio::time::timeout(ORIGIN_WAIT, fetching).await;
-                (!matches!(fetched, Ok(Ok(())))).then_some(project_id)
+                matches!(fetched, Ok(Ok(()))).then_some((project_id, before))
             });
         }
         asked.join_all().await.into_iter().flatten().collect()
@@ -804,13 +806,13 @@ impl CopySource {
             Ok((reader.unfinished_work()?, reader.names_of_taken_over()?))
         })
         .await?;
-        let not_fetched = self.not_fetched(&unfinished, works).await;
+        let fetched = self.marks_before_a_fetch(&unfinished, works).await;
         let mut in_git = Vec::new();
         let at_ms = self.store.clock().now_ms();
         for work in unfinished {
             let git = self.git(&work.project.repo_path);
             let marks = git.work_marks(&work.saved).await.unwrap_or_default();
-            let is_old = not_fetched.contains(&work.project.id);
+            let before = fetched.get(&work.project.id);
             for task in work.tasks {
                 let now = marks.iter().find(|mark| mark.task_id == task.id);
                 if now.is_none() && !work.with_commits.contains(&task.id) {
@@ -819,7 +821,13 @@ impl CopySource {
                 let there = works.iter().find(|there| there.task_id == task.id);
                 let (arrived, may_miss) = now.zip(there).map_or((false, false), |(now, there)| {
                     let arrived = now.names_the_same_commits(&there.mark);
-                    (arrived, arrived && (is_old || now.mark != there.mark))
+                    let mut before = before.into_iter().flatten();
+                    let has_all = before.any(|before| {
+                        before.task_id == task.id
+                            && before.mark == there.mark
+                            && now.has_nothing_new_only_here(before)
+                    });
+                    (arrived, arrived && !has_all)
                 });
                 let seen = async {
                     let worktree = git.open_worktree(task.id).await?;

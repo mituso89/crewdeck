@@ -135,12 +135,15 @@ Nothing there is deleted:
 - Its project folders and the folders of its tasks stay as they are, also with edits that were not committed.
 
 The row here then shows what never reached the copy: newer commits, edits that were not committed, cards, answers, messages and tasks.
-A task whose own commits are the same as in the copy is named with `The copy may miss commits of this task; look at it on the old computer before you delete anything` in two cases:
+A task whose own commits are the same as in the copy is named with `The copy may miss commits of this task; look at it on the old computer before you delete anything` in three cases:
 
-- Origin now has more or fewer of its commits, or of the commits below them, than when the copy was made, for example after its target branch was rewritten.
+- The fetch shows that origin now has fewer of the commits of the task, or of the commits below them, for example after its target branch was rewritten.
 - The old computer could not fetch from origin in time, so it cannot tell whether that happened.
+- The old computer had already seen such a change on origin, in either direction, before it heard of the take over, and no newer copy was made after that.
 
-It also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
+A task is not named with it when the fetch only shows that its commits are on origin now, for example because you landed them after the take over.
+
+The row also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
 A message that [still waited there for another computer](runs-on.md#when-that-computer-is-out-of-reach) is named too: from the moment the old computer hears of the take over, nothing sends it any more, so write it again.
 Such a message can have arrived already when the other computer did not answer in time, so look there before you write it again.
 The same list is there on the old computer, in Settings > Computers or with [`crewdeck-cli copies list`](cli.md#copies).
