@@ -88,6 +88,8 @@ az boards work-item show --id "$number" --query "fields.[\"System.Title\", \"Sys
 
 crewdeck pauses a hook that fails 10 times in a row, or that would run more than 30 times in 10 minutes.
 The second rule also stops an endless loop.
+In a fast burst, what was queued before the 30 were reached still runs, but it stops too after 10 failures in a row.
+While the hook is on, a webhook, Slack or Teams message counts as failed only after its last try.
 Settings > Hooks shows the reason.
 Turn the hook on again after you fixed the cause; it then starts with what happens next, and does not send what it missed.
 
@@ -106,7 +108,7 @@ In a project with a [second target](two-pull-requests.md), the events cover both
 | `card.waiting` | A card starts to need you |
 | `pull_request.opened` | A pull request is opened |
 | `check.failed` | A required check of the project failed, or a check failed on the task's pull request, also while the pull request is a draft or has a conflict; not sent for the combined commit of tasks that land or merge together |
-| `task.finished` | A task landed, was merged, discarded or cancelled, or its pull request was closed; `result` says which |
+| `task.finished` | A task ended; `result` says how, for example `merged`, `failed` or `moved` |
 | `crewmate.stopped` | A crewmate stopped and will not go on by itself |
 
 ## The JSON message
@@ -143,8 +145,11 @@ Some events add more:
 | `discarded` | You discarded the work |
 | `closed` | The pull request was closed without merging |
 | `cancelled` | The task was cancelled |
+| `done` | The task is done, with nothing to merge |
+| `failed` | The assistant ended the task as failed |
+| `moved` | The task moved to another computer and goes on there |
 
-Three endings send no `task.finished`: the task failed, the task is done with nothing to merge, and the task moved to another computer.
+More results can be added later, so a service should accept one that it does not know.
 
 A fact that does not exist is left out.
 The exact shape is `HookMessage` in [the JSON Schema](../contract/crewdeck.schema.json).
