@@ -1,6 +1,6 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
-use crewdeck_core::{CopyAnswer, CopyAsk};
+use crewdeck_core::{CopyAnswer, CopyAsk, LinkAsk};
 use crewdeck_types::{
     CommandError, ComputerCopy, ComputerId, ComputerMoveResult, ComputerMoveView, MoveRoute,
     MoveToComputer, TaskEventKind, TaskId, TaskRecord, TaskState, moved_here, unsettled_move,
@@ -8,13 +8,13 @@ use crewdeck_types::{
 
 use super::copies::computers_of;
 use super::*;
-use crate::support::{git_output, init_repo, run_git, start_core, wait_for};
+use crate::support::{core_command, git_output, init_repo, run_git, start_core, wait_for};
 
 struct Lab {
     near: FarSide,
     far: FarSide,
     _near_core: CoreRun,
-    _far_core: CoreRun,
+    far_core: CoreRun,
     computers: Computers,
     here: Arc<Core>,
     near_id: ComputerId,
@@ -206,7 +206,7 @@ impl Lab {
             near,
             far,
             _near_core: near_core,
-            _far_core: far_core,
+            far_core,
             computers,
             here,
             near_id,
@@ -706,4 +706,50 @@ async fn a_take_over_while_the_copy_catches_up_leaves_the_source_locked() {
         lab.here.store.reader().unwrap().all_tasks().unwrap().len(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_a_take_over_by_a_third_computer_leaves_the_source_locked() {
+    let mut lab = Lab::with_answers_lost(None, Some("opened")).await;
+    let route = lab.route(Some(lab.near_id), Some(lab.far_id));
+    message(lab.press(route).await);
+    assert_eq!(lab.far.tasks().len(), 1);
+    lab.far.answers_again();
+    let desktop = DeviceId::new();
+    let ask = |ask: CopyAsk| {
+        let ask = LinkAsk::Copy {
+            from: desktop,
+            ask: Box::new(ask),
+        };
+        let answer = lab.far.answer_to(&serde_json::to_value(ask).unwrap());
+        answer.unwrap()["result"]["answer"].clone()
+    };
+    let plan = ask(CopyAsk::Start {
+        name: "desktop".to_owned(),
+        have: None,
+    });
+    let stopped = ask(CopyAsk::TookOver {
+        of: serde_json::from_value(plan["plan"]["deviceId"].clone()).unwrap(),
+        name: "desktop".to_owned(),
+        number: 1,
+        copied_at_ms: None,
+        works: Vec::new(),
+    });
+    assert_eq!(stopped["kind"], "stopped", "{stopped}");
+
+    lab.far_core.child.kill().unwrap();
+    lab.far_core.child.wait().unwrap();
+    let folder = lab.far.path("core");
+    lab.far_core = start_command(&folder, core_command(&folder, &lab.far.data_dir()));
+    wait_for_ready(&lab.far_core);
+    assert_eq!(lab.far.tasks(), []);
+    lab.reconnect().await;
+
+    for said in [
+        message(lab.look(route).await),
+        message(lab.finish(route).await),
+    ] {
+        assert!(said.starts_with("desktop took over the work of"), "{said}");
+    }
+    assert!(lab.is_locked());
 }

@@ -266,6 +266,26 @@ impl Core {
         })
     }
 
+    async fn settle_move(
+        &self,
+        id: TaskId,
+        commit: String,
+    ) -> Result<DirectMoveAnswer, CommandError> {
+        let crew = self.crew.borrow().clone();
+        let step = DirectMoveStep::Settle {
+            id,
+            commit: commit.clone(),
+        };
+        let answer = self.mover.direct(crew, step).await?;
+        self.copies.refuse_arrival_when_stopped()?;
+        if answer == DirectMoveAnswer::NotOpened {
+            self.copies
+                .refuse_arrival_when_set_aside(id, commit)
+                .await?;
+        }
+        Ok(answer)
+    }
+
     async fn direct_move(&self, step: DirectMoveStep) -> Result<DirectMoveAnswer, CommandError> {
         let crew = self.crew.borrow().clone();
         let answer = match step {
@@ -274,21 +294,15 @@ impl Core {
                 self.copies.refuse_arrival_when_stopped()?;
                 self.mover.direct(crew, step).await?
             }
-            DirectMoveStep::Settle { .. } => {
-                let answer = self.mover.direct(crew, step).await?;
-                self.copies.refuse_arrival_when_stopped()?;
-                answer
-            }
-            DirectMoveStep::WaitForCopy { .. } => {
+            DirectMoveStep::Settle { id, commit } => self.settle_move(id, commit).await?,
+            DirectMoveStep::WaitForCopy { id, commit } => {
                 if let Err(error) = self.copies.wait_for_copy().await {
                     eprintln!(
                         "crewdeck: a moved task did not wait for the copy: {}",
                         error.message
                     );
                 }
-                let answer = self.mover.direct(crew, step).await?;
-                self.copies.refuse_arrival_when_stopped()?;
-                return Ok(answer);
+                return self.settle_move(id, commit).await;
             }
             step => {
                 self.copies.refuse_when_stopped()?;

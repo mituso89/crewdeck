@@ -429,6 +429,69 @@ async fn a_moved_task_counts_as_opened_also_when_the_copy_does_not_catch_up() {
     assert!(matches!(opened, DirectMoveAnswer::Opened { .. }));
 }
 
+fn settling(id: TaskId, commit: &str) -> [DirectMoveStep; 2] {
+    [
+        DirectMoveStep::Settle {
+            id,
+            commit: commit.to_owned(),
+        },
+        DirectMoveStep::WaitForCopy {
+            id,
+            commit: commit.to_owned(),
+        },
+    ]
+}
+
+async fn restarted_after_take_over(core: Arc<Core>, laptop: DeviceId, number: i64) -> Arc<Core> {
+    let heard = core
+        .copies
+        .answer(laptop, took_over(core.device_id, number))
+        .await;
+    assert!(matches!(heard, Ok(CopyAnswer::Stopped { there: Some(_) })));
+    core.store.close().await;
+    open_core(&core.data_dir, core.device_id)
+}
+
+async fn assert_arrival_refused(core: &Core, id: TaskId, by: &str) {
+    for step in settling(id, CARRIED) {
+        let refused = core.answer(CoreCommand::DirectMove(step)).await;
+        let refused = refused.err().unwrap().message;
+        assert!(
+            refused.starts_with(&format!("{by} took over the work of")),
+            "{refused}"
+        );
+        assert!(!refused.contains("stopped"), "{refused}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_task_in_any_record_set_aside_never_counts_as_not_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let (core, _) = with_a_moved_task_after_the_copy(dir.path(), laptop).await;
+    let id = came_from(&core);
+    let record = dir.path().join("set-aside/1/crewdeck.db");
+
+    let core = restarted_after_take_over(core, laptop, 1).await;
+    let before = std::fs::read(&record).unwrap();
+    assert_arrival_refused(&core, id, "laptop").await;
+    core.answer(CoreCommand::CloseTakenOver).await.unwrap();
+    assert_arrival_refused(&core, id, "another computer").await;
+
+    let core = restarted_after_take_over(core, laptop, 2).await;
+    assert_arrival_refused(&core, id, "another computer").await;
+    assert!(std::fs::read(&record).unwrap() == before);
+    let files = std::fs::read_dir(record.parent().unwrap()).unwrap();
+    assert_eq!(files.count(), 1);
+
+    let never_arrived = TaskId::new();
+    for step in settling(never_arrived, CARRIED) {
+        assert_eq!(asked(&core, step).await, DirectMoveAnswer::NotOpened);
+    }
+    std::fs::write(&record, "not a database").unwrap();
+    assert_arrival_refused(&core, never_arrived, "another computer").await;
+}
+
 async fn take_over_from_mac_mini(store: &Store) -> ComputerId {
     let writer = store.writer();
     let name = "mac-mini".to_owned();
@@ -563,7 +626,10 @@ async fn a_higher_number_stops_this_computer_and_its_record_is_kept_aside() {
             id,
             commit: commit.clone(),
         },
-        DirectMoveStep::WaitForCopy { id, commit },
+        DirectMoveStep::WaitForCopy {
+            id,
+            commit: commit.clone(),
+        },
     ] {
         let refused = core.answer(CoreCommand::DirectMove(step)).await;
         let refused = refused.err().unwrap().message;
@@ -576,6 +642,9 @@ async fn a_higher_number_stops_this_computer_and_its_record_is_kept_aside() {
     drop(core);
 
     let core = open_core(dir.path(), device_id);
+    for step in settling(id, &commit) {
+        assert_eq!(asked(&core, step).await, DirectMoveAnswer::NotOpened);
+    }
     let Ok(CoreReply::Done {
         answer: CoreAnswer::Directions(directions),
     }) = core

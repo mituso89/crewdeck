@@ -80,7 +80,11 @@ When the copy does not catch up in that time, the move finishes anyway.
 If the computer that took the task is then lost before its next copy, the work is still on the first computer, at `refs/crewdeck/kept/<task-id>`.
 
 A crewdeck that stopped because its work was taken over sends and opens no task either, and it does not say whether a task arrived before that.
-The task then stays locked where it was, and crewdeck names the computer that took over.
+After its next start it looks in the records that it [set aside](live-copy.md#when-the-old-computer-comes-back).
+When the task is in one of them, or when one of them cannot be read, it still does not say who has the task now.
+When the task is in none of them, it never arrived, and it opens again where it was.
+
+While crewdeck does not say it, the task stays locked where it was, and crewdeck names the computer that took over if it still knows it.
 Look for the task in the work that was taken over:
 
 - If it is there, go on with it there, and leave the first one locked.

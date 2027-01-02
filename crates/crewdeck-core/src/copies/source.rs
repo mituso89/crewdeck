@@ -16,7 +16,7 @@ use crewdeck_types::{
 };
 use tokio::sync::watch;
 
-use super::aside::report_file;
+use super::aside::{report_file, set_aside_with_moved_task};
 use super::folder::TAKEN_FOLDER;
 use super::pages::{PageMark, PageRun, Pages, read_marks, read_runs};
 use super::wire::{
@@ -102,6 +102,13 @@ fn refused(error: impl std::fmt::Display) -> CommandError {
     }
 }
 
+fn arrival_not_known(by: &str) -> CommandError {
+    let here = name_of_this_computer();
+    refused(format!(
+        "{by} took over the work of {here}, so crewdeck there cannot say who has this task now. Look for the task in the work that {by} took over. If it is there, go on with it there and leave this one locked. If it is not there, keep the task where it was."
+    ))
+}
+
 fn shown_name(name: &str) -> String {
     let name: String = name
         .chars()
@@ -177,23 +184,45 @@ impl CopySource {
         if !*self.stopped.borrow() {
             return Ok(());
         }
-        let (by, here) = (self.stopped_by(), name_of_this_computer());
-        Err(refused(format!(
-            "{by} took over the work of {here}, so crewdeck stopped there and cannot say who has this task now. Look for the task in the work that {by} took over. If it is there, go on with it there and leave this one locked. If it is not there, keep the task where it was."
-        )))
+        Err(arrival_not_known(&self.taken_over_by()))
+    }
+
+    pub(crate) async fn refuse_arrival_when_set_aside(
+        &self,
+        from: TaskId,
+        commit: String,
+    ) -> Result<(), CommandError> {
+        let data_dir = self.data_dir.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            set_aside_with_moved_task(&data_dir, from, &commit)
+        })
+        .await
+        .map_err(refused)?;
+        let by = match found {
+            Ok(None) => return Ok(()),
+            Ok(Some(number)) => self
+                .report()
+                .filter(|report| report.number == number)
+                .map_or_else(|| SOME_COMPUTER.to_owned(), |report| report.by),
+            Err(error) => {
+                eprintln!("crewdeck: the records that were set aside could not be read: {error}");
+                self.taken_over_by()
+            }
+        };
+        Err(arrival_not_known(&by))
     }
 
     pub(crate) async fn hold_stopping(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.stopping.lock().await
     }
 
-    fn stopped_by(&self) -> String {
+    fn taken_over_by(&self) -> String {
         self.report()
             .map_or_else(|| SOME_COMPUTER.to_owned(), |report| report.by)
     }
 
     fn why_stopped(&self) -> String {
-        let by = self.stopped_by();
+        let by = self.taken_over_by();
         format!(
             "{by} took over the work of this computer, so crewdeck stopped here. Go on with the work there."
         )
