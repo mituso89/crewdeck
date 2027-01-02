@@ -103,8 +103,9 @@ async fn removing_the_marker_from_a_child_does_not_open_the_door() {
 
 #[cfg(target_os = "linux")]
 mod shared_addresses {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::process::Stdio;
 
     use crewdeck_core::CONTROL_FILE;
     use tokio::net::{TcpListener, TcpSocket};
@@ -112,6 +113,8 @@ mod shared_addresses {
     use super::*;
 
     const PORTS_VAR: &str = "CREWDECK_TEST_DOOR_PORTS";
+    const OTHER_SERVER_VAR: &str = "CREWDECK_TEST_OTHER_SERVER";
+    const HOLDS: &str = "holds ";
     const PORTS: usize = 8;
 
     async fn connect_from(port: u16, to: SocketAddr) -> TcpStream {
@@ -177,6 +180,67 @@ mod shared_addresses {
             .unwrap();
         assert_eq!(shown.matches("HTTP/1.1 403").count(), PORTS, "{shown}");
         drop(others);
+        door.close().await;
+        core.store.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "started by the test below, as a program of its own"]
+    async fn a_program_holds_connections_to_another_server() {
+        let other_server = std::env::var(OTHER_SERVER_VAR).unwrap().parse().unwrap();
+        let mut held = Vec::new();
+        for _ in 0..PORTS {
+            held.push(connect_from(0, other_server).await);
+        }
+        let ports: Vec<u16> = held
+            .iter()
+            .map(|held| held.local_addr().unwrap().port())
+            .collect();
+        println!("{HOLDS}{}", serde_json::to_string(&ports).unwrap());
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_user_is_let_in_when_an_agent_uses_the_same_local_address_for_another_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = open_core(dir.path(), Arc::new(QuietHost));
+        let door = open_door(&core, DeviceId::new()).await;
+        let other_server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut agent = program(
+            "shared_addresses::a_program_holds_connections_to_another_server",
+            dir.path(),
+            true,
+        );
+        let mut agent = agent
+            .env(
+                OTHER_SERVER_VAR,
+                other_server.local_addr().unwrap().to_string(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(agent.stdout.take().unwrap())
+            .lines()
+            .map(Result::unwrap);
+        let ports = said
+            .find_map(|line| Some(line.split_once(HOLDS)?.1.to_owned()))
+            .unwrap();
+        for (marked, answer) in [(false, "HTTP/1.1 200"), (true, "HTTP/1.1 403")] {
+            let mut caller = program(
+                "shared_addresses::a_program_asks_the_door_from_shared_addresses",
+                dir.path(),
+                marked,
+            );
+            caller.env(PORTS_VAR, &ports);
+            let shown = tokio::task::spawn_blocking(move || shown_by(caller))
+                .await
+                .unwrap();
+            assert_eq!(shown.matches(answer).count(), PORTS, "{shown}");
+        }
+        drop(agent.stdin.take());
+        said.for_each(drop);
+        assert!(agent.wait().unwrap().success());
         door.close().await;
         core.store.close().await;
     }

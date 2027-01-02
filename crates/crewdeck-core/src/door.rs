@@ -1,4 +1,6 @@
 mod caller;
+#[cfg(target_os = "linux")]
+mod connection;
 mod control;
 
 use std::io::Result;
@@ -63,6 +65,7 @@ struct DoorState {
 #[derive(Clone)]
 struct Caller {
     address: SocketAddr,
+    door: Option<SocketAddr>,
     is_from_an_agent: Arc<OnceCell<bool>>,
 }
 
@@ -70,6 +73,7 @@ impl Connected<IncomingStream<'_, TcpListener>> for Caller {
     fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
         Self {
             address: *stream.remote_addr(),
+            door: stream.io().local_addr().ok(),
             is_from_an_agent: Arc::default(),
         }
     }
@@ -77,11 +81,11 @@ impl Connected<IncomingStream<'_, TcpListener>> for Caller {
 
 impl Caller {
     async fn is_from_an_agent(&self) -> bool {
-        let address = self.address;
+        let (address, door) = (self.address, self.door);
         *self
             .is_from_an_agent
             .get_or_init(|| async move {
-                tokio::task::spawn_blocking(move || caller::is_from_an_agent(address))
+                tokio::task::spawn_blocking(move || caller::is_from_an_agent(address, door))
                     .await
                     .unwrap_or(false)
             })

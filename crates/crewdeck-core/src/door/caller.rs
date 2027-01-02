@@ -1,14 +1,30 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
+#[cfg(target_os = "linux")]
+use super::connection::programs_on;
 use crewdeck_types::AGENT_SESSION_VAR;
 use listeners::Protocol;
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 const PARENTS_CHECKED: usize = 64;
 
-pub(super) fn is_from_an_agent(caller: SocketAddr) -> bool {
-    programs_at(caller).into_iter().any(was_started_by_an_agent)
+pub(super) fn is_from_an_agent(caller: SocketAddr, door: Option<SocketAddr>) -> bool {
+    let caller = canonical(caller);
+    let mut programs = door.map_or_else(HashSet::new, |door| programs_on(caller, canonical(door)));
+    if programs.is_empty() {
+        programs = programs_at(caller);
+    }
+    programs.into_iter().any(was_started_by_an_agent)
+}
+
+fn canonical(address: SocketAddr) -> SocketAddr {
+    SocketAddr::new(address.ip().to_canonical(), address.port())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn programs_on(_caller: SocketAddr, _door: SocketAddr) -> HashSet<Pid> {
+    HashSet::new()
 }
 
 fn programs_at(caller: SocketAddr) -> HashSet<Pid> {
