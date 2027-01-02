@@ -218,8 +218,9 @@ The window of this computer sends such a request with the Tauri command `request
 A message to the assistant there goes through `send_to_computer` instead, which keeps it until that computer takes it.
 `AllComputers` in `crewdeck-core` does the work that can involve two computers, such as changing the computer of a project.
 Requests that only concern the window or this computer, such as key bindings and the list of other computers, stay Tauri commands of the app, so another computer cannot send them.
+So does [moving a task straight to a computer](move-to-a-computer.md): `Computers` in `crewdeck-core` carries it out from the window's side and sends the `CoreCommand::DirectMove` steps to the computers on both ends.
 Everything that reaches another computer must first ask `RemoteAccess::require`, which knows whether [an administrator turned it off](remote-access.md).
-`SshSetup::ready` does that for every connection from here, the door for every request from another computer, and `needs_remote_access` names the other requests, such as the ones that move a task.
+`SshSetup::ready` does that for every connection from here, the door for every request from another computer, `Computers::end` for both ends of a move straight to a computer, and `needs_remote_access` names the other requests, such as the ones that move a task through GitHub.
 To add a request, add it to `CoreCommand`, carry it out in `Core::act`, and say in `Look::after` whether it changes something and what a repeat shows.
 Never edit generated files in `contract/` by hand.
 Wire names are camelCase.

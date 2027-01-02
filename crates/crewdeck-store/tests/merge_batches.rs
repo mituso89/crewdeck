@@ -455,6 +455,7 @@ fn move_start() -> MoveStart {
         head: "a".repeat(40),
         start: "a".repeat(40),
         commit: "b".repeat(40),
+        to: None,
     }
 }
 
@@ -515,6 +516,7 @@ async fn a_task_that_moves_or_moved_is_never_offered_on_a_shared_card() {
             moving,
             "acme/demo".to_owned(),
             "refs/kept".to_owned(),
+            None,
             "Moved: three".to_owned(),
             String::new(),
         )

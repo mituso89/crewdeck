@@ -24,6 +24,7 @@ Its work then appears by itself, and a change there shows here within a few seco
 
 Answer a card, write a note, steer a crewmate, cancel, start again or move a task as you do for a task of this computer.
 crewdeck sends it to the computer that the task belongs to, and that computer does the work.
+A started task can also [move to another of your computers](move-to-a-computer.md).
 
 To send a message, pick the project in the message box.
 A project on another computer shows the name of the computer after its own name, for example `harbor (mac-mini)`.

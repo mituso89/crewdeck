@@ -12,7 +12,7 @@ Without the setting, remote access is allowed.
   So `crewdeck-cli` on the same computer cannot control the open app either; it can still control `crewdeck-cli run`.
 - [Live copies](live-copy.md) in both directions, and `Take over`.
 - Projects and messages on [another computer](runs-on.md): crewdeck refuses them with the reason.
-- [Moving a task to another computer](guide.md#moving-a-task-to-another-computer), in both directions, also through GitHub.
+- Moving a task to or from another computer, both [straight to it](move-to-a-computer.md) and [through GitHub](guide.md#moving-a-task-to-another-computer).
 
 Everything else works as before, such as pull requests, code hosts and hooks.
 
@@ -21,7 +21,7 @@ Three things stay on this computer as they are:
 - The last live copy of another computer.
   It is not updated any more, and you can still turn it off, which deletes it.
 - Work that this computer [took over](live-copy.md#take-over) earlier.
-  It goes on here, but crewdeck cannot tell the old computer about the take over until remote access is allowed again.
+  It goes on here, and its tasks can still move to your own crewdeck on this computer, but crewdeck cannot tell the old computer about the take over until remote access is allowed again.
 - Messages that already [waited for another computer](runs-on.md#when-that-computer-is-out-of-reach).
   They are sent when remote access is allowed again, so cancel the ones that you no longer want to send.
 
@@ -104,7 +104,8 @@ A file or a registry key that does not exist is not a problem: then nothing was 
 - A computer that was connected shows the reason too, on both sides.
 - `Keep a live copy here` can only be turned off, and there is no `Take over`.
 - A message to a project on another computer stays in the message box, and crewdeck shows the reason.
-- `Move` and `Moved tasks` show the reason and send nothing.
+- `Move to a computer` shows the other computers as out of reach.
+  `Through GitHub` and `Moved tasks` show the reason and send nothing.
 - `crewdeck-cli let-computers-in` says that other computers are not let in, and also why when the setting is still on.
 
 crewdeck also follows a change while it runs, without a restart.
@@ -123,7 +124,9 @@ A request that is already being carried out is not stopped.
   Use the settings of your SSH server against that.
 - A person with administrator rights on the computer can change the policy.
 - What another computer showed here before, and its live copy, stay on this computer until you press `Remove`.
-- A move that was interrupted after it reached GitHub can only be finished when remote access is allowed again.
+- A move that was interrupted can only be finished when remote access is allowed again.
+  Until then the task stays locked where it was.
+  If this computer was sending it straight to another one, you can press `Keep it here`; first read [when to do that](move-to-a-computer.md#when-the-move-does-not-finish).
 - crewdeck before version 0.7 does not know this setting.
 - Tested by hand on Linux inside WSL, with a file in a test folder and without a policy in Windows.
   Reading the Windows policy was tested by automated tests, with a registry key of the test user.

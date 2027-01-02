@@ -37,7 +37,7 @@ impl Host for QuietHost {
     fn follow_assistant_setting(&self, _retry_if_down: bool) {}
 }
 
-const HELLO: &str = r#"echo '{"crewdeckLink":5,"version":"0.7.0"}'"#;
+const HELLO: &str = r#"echo '{"crewdeckLink":6,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {

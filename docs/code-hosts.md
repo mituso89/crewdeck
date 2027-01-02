@@ -86,7 +86,7 @@ The two other methods want every branch to be up to date, so there each merge re
 
 ### Limits
 
-- [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
+- [Shared cards](guide.md#sharing-a-card-as-a-link), [moving a task through the code host](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
 - The host name of an SSH `origin` must be the same as the host name of the server's web address.
 - If you rename or move the project on GitLab while a merge request is open, crewdeck cannot follow it.
 - Tested by hand on Linux with a local GitLab 19.7 Community Edition server and scripted agents: opening, a running, failed and passed pipeline, merge, a conflict, a moved commit, a wrong token, a certificate of a private authority, and a crash right after the merge was sent.
@@ -152,7 +152,7 @@ A pull request that is behind and still ready is no proof, because a build polic
 
 ### Limits
 
-- [Shared cards](guide.md#sharing-a-card-as-a-link), [moved tasks](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
+- [Shared cards](guide.md#sharing-a-card-as-a-link), [moving a task through the code host](guide.md#moving-a-task-to-another-computer) and [Devin cloud workers](guide.md#devin-cloud-workers) work with github.com only.
 - If you rename the organization, the project or the repository while a pull request is open, crewdeck cannot follow it.
 - Tested only with a scripted server that answers like Azure DevOps, not with a real Azure DevOps project.
   So two things are not proven until they are tried on a real project:

@@ -41,6 +41,7 @@ A project can run its Devin builder crewmates in Devin's cloud instead of on thi
 ## More than one computer
 
 You can add your other computers over SSH and see all their tasks and cards in one window; see [One window for all your computers](docs/one-window.md).
+A started task can go on at another of them; see [Move a task to a computer](docs/move-to-a-computer.md).
 Your laptop can keep a live copy of another computer and take over its work when it breaks; see [Live copy and take over](docs/live-copy.md).
 An organization can [turn remote access off](docs/remote-access.md).
 

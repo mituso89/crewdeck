@@ -143,6 +143,7 @@ Until it has heard from that computer once, it works but nothing leaves it:
 
 - The assistant, the crewmates on that computer and local merges go on.
 - No push, pull request, merge, shared card, moved task or hook goes out.
+  No task that [moves from another computer](move-to-a-computer.md#with-a-live-copy) is opened here either.
   A merge card that you answer comes back with the reason.
 - No comment, state change or new work item goes to a ticket on Azure DevOps.
   A write that is asked for in this time ends with the reason, which the assistant and the history of the task give.

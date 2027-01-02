@@ -3,11 +3,14 @@ use crewdeck_git::{Claim, TaskWorktree};
 use crewdeck_store::{AttachmentFile, BatchTask, NewMergeBatch, NewMovedTask};
 use crewdeck_types::{
     InboxMessageBody, InboxRecipient, MovePreview, MoveResult, MoveView, MovedHere, MovedTasks,
-    Project, RepoVisibility, SessionState, TaskState, WorkerLocation, moved_here, saved_start,
-    unsettled_move,
+    Project, RepoVisibility, SessionState, TaskState, ThroughGithub, WorkerLocation, moved_here,
+    saved_start, unsettled_move,
 };
 
 use super::*;
+
+#[path = "moving/direct.rs"]
+mod direct;
 
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -222,6 +225,13 @@ impl Fixture {
     }
 }
 
+fn through_github(preview: &MovePreview) -> &ThroughGithub {
+    match &preview.github {
+        Some(github) => github,
+        None => panic!("the preview does not go through GitHub"),
+    }
+}
+
 fn moved_task(result: MoveResult) -> Task {
     match result {
         MoveResult::Moved { task } => *task,
@@ -307,8 +317,8 @@ async fn a_task_moves_with_its_commits_edits_brief_report_answers_and_files() {
     let preview = fixture.ready(task.id).await;
 
     assert_eq!(fixture.moved_refs(), Vec::<String>::new());
-    assert_eq!(preview.repo, "acme/demo");
-    assert_eq!(preview.visibility, RepoVisibility::Private);
+    assert_eq!(through_github(&preview).repo, "acme/demo");
+    assert_eq!(through_github(&preview).visibility, RepoVisibility::Private);
     assert_eq!(preview.brief, "line one\n\nline two");
     assert_eq!(preview.report.as_deref(), Some("half of it works"));
     assert_eq!(preview.commits, ["feature"]);
@@ -322,7 +332,10 @@ async fn a_task_moves_with_its_commits_edits_brief_report_answers_and_files() {
     let moved = fixture.send(task.id).await;
 
     assert_eq!(moved.state, TaskState::Done);
-    assert_eq!(fixture.moved_refs(), [preview.reference]);
+    assert_eq!(
+        fixture.moved_refs(),
+        [through_github(&preview).reference.clone()]
+    );
     assert_eq!(
         git(
             &fixture.remote,
@@ -468,7 +481,7 @@ async fn a_passing_change_during_the_stop_sends_what_the_user_saw() {
     assert_eq!(
         git(
             &fixture.remote,
-            &argv!["rev-parse", format!("{}^", seen.reference)]
+            &argv!["rev-parse", format!("{}^", through_github(&seen).reference)]
         ),
         head
     );
@@ -499,7 +512,7 @@ async fn a_move_never_goes_to_another_repository_than_the_preview_names() {
 
     origin(&["--push", "--delete", "origin", "me/demo"]);
     let preview = fixture.ready(task.id).await;
-    assert_eq!(preview.repo, "acme/demo");
+    assert_eq!(through_github(&preview).repo, "acme/demo");
 
     let step = fixture.forge.lock_for_move(task.id, true).await.unwrap();
     origin(&["--push", "origin", elsewhere]);
@@ -546,7 +559,7 @@ async fn a_repository_that_changed_after_the_preview_is_shown_first() {
         .unwrap();
 
     assert!(
-        matches!(&result, MoveResult::Changed { preview } if preview.repo == "me/demo"),
+        matches!(&result, MoveResult::Changed { preview } if through_github(preview).repo == "me/demo"),
         "{result:?}"
     );
     assert_eq!(fixture.moved_refs(), Vec::<String>::new());
@@ -693,7 +706,7 @@ async fn files_that_only_earlier_commits_hold_are_shown_because_they_are_sent() 
             "--name-only",
             "--diff-filter=A",
             "--format=",
-            preview.reference
+            through_github(&preview).reference.clone()
         ],
     );
     assert!(sent.lines().any(|name| name == "customers.csv"), "{sent}");
@@ -831,7 +844,12 @@ async fn private_words_and_files_stay_on_this_computer() {
     fixture.send(task.id).await;
     let sent = git(
         &fixture.remote,
-        &argv!["log", "-p", "--format=%B", preview.reference],
+        &argv![
+            "log",
+            "-p",
+            "--format=%B",
+            through_github(&preview).reference.clone()
+        ],
     );
     assert!(!sent.contains(TOKEN) && !sent.contains(&home), "{sent}");
     assert!(sent.contains("a plan"), "{sent}");
@@ -849,11 +867,14 @@ async fn the_preview_says_who_can_read_the_repository() {
         ("NEW", RepoVisibility::Unknown),
     ] {
         fixture.set("repository", json!({ "visibility": answer }));
-        assert_eq!(fixture.ready(task.id).await.visibility, expected);
+        assert_eq!(
+            through_github(&fixture.ready(task.id).await).visibility,
+            expected
+        );
     }
     fixture.set("fail", json!({ "repo view": "not signed in" }));
     assert_eq!(
-        fixture.ready(task.id).await.visibility,
+        through_github(&fixture.ready(task.id).await).visibility,
         RepoVisibility::Unknown
     );
     fixture.set("fail", json!({}));

@@ -8,9 +8,9 @@ use crewdeck_core::{CopyAnswer, CopyAsk};
 use crewdeck_git::{DiscardUncommitted, Git};
 use crewdeck_store::{LocalMergeDetails, NewMovedTask};
 use crewdeck_types::{
-    CardId, ComputerCopy, ComputerId, ComputerView, CoreAnswer, CoreCommand, MessageSent,
-    MessageTo, MovedHere, SavedStart, SubmitText, TakenOver, TakenOverProject, Task, TaskId,
-    TaskState,
+    CardId, ComputerCopy, ComputerId, ComputerMoveResult, ComputerMoveView, ComputerView,
+    CoreAnswer, CoreCommand, MessageSent, MessageTo, MoveRoute, MoveToComputer, MovedHere,
+    SavedStart, SubmitText, TakenOver, TakenOverProject, Task, TaskId, TaskState,
 };
 
 use super::*;
@@ -481,6 +481,7 @@ impl TwoComputers {
             brief: String::new(),
             moved: MovedHere {
                 saved,
+                carried_as: None,
                 key: "HA-7".to_owned(),
                 report: None,
                 answers: Vec::new(),
@@ -612,7 +613,7 @@ fn computers_with_agents(side: &FarSide) -> Computers {
     computers_of(side, &core_with_agents(side))
 }
 
-fn computers_of(side: &FarSide, core: &Core) -> Computers {
+pub(super) fn computers_of(side: &FarSide, core: &Core) -> Computers {
     let setup = SshSetup {
         program: "ssh".into(),
         user_config: Some(side.path("ssh/config")),
@@ -1008,6 +1009,85 @@ async fn a_stopped_computer_still_takes_messages_for_work_that_it_took_over_itse
     });
     assert_eq!(sent.await.unwrap(), MessageSent::Arrived);
     assert!(two.said().await.contains(&WRITTEN.to_owned()));
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_task_moves_to_this_computer_also_without_remote_access_and_not_back() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    let taken = one_window::seen(&two.here, |view| !view.tasks.is_empty()).await;
+    let task = taken.snapshot.tasks[0].id;
+    let worktree = two.taken_worktrees().join(task.to_string());
+    two.starts_on(task, "Add more.txt\nAdd hello.txt").await;
+    let head = git_output(&worktree, &["rev-parse", "HEAD"]);
+    two.here.stop().await;
+    let core = core_with_agents(&two.side);
+    two.here = computers_of(&two.side, &core);
+    two.here.start().await.unwrap();
+    one_window::seen(&two.here, |view| !view.tasks.is_empty()).await;
+    assert!(two.here.others()[0].taken_over);
+    let folder = two.project().folder.unwrap();
+    let writer = core.store.writer();
+    let project = writer
+        .create_project("harbor", folder.clone())
+        .await
+        .unwrap();
+
+    let route = MoveRoute {
+        task_id: task,
+        from: Some(two.id),
+        to: None,
+    };
+    let policy = two.side.path("here/policy.json");
+    fs::write(policy, r#"{ "remoteAccess": false }"#).unwrap();
+    let looked = two.here.look_at_move(&core, route).await.unwrap();
+    let ComputerMoveView::Ready { preview, places } = looked else {
+        panic!("already there");
+    };
+    assert_eq!(places[0].project_id, project.id);
+    let input = MoveToComputer {
+        route,
+        version: Some(preview.version),
+        project_id: Some(project.id),
+    };
+    let moved = two.here.move_to_computer(&core, input).await.unwrap();
+
+    assert!(
+        matches!(moved, ComputerMoveResult::Moved { .. }),
+        "{moved:?}"
+    );
+    assert!(!worktree.exists());
+    let folder = PathBuf::from(folder);
+    let kept = Git::kept_ref(task);
+    run_git(&folder, &["merge-base", "--is-ancestor", &head, &kept]);
+    let arrived = core.store.reader().unwrap().all_tasks().unwrap().remove(0);
+    let saved = core.store.reader().unwrap().waiting_saved_start(arrived.id);
+    let saved = saved.unwrap().unwrap();
+    assert_eq!(saved.head, head);
+    let own = Git::new(&folder, two.side.path("here/worktrees"));
+    let started = own
+        .create_worktree_from_saved(arrived.id, &saved)
+        .await
+        .unwrap();
+    let more = fs::read_to_string(started.path.join("more.txt")).unwrap();
+    assert_eq!(more, "more\n");
+    let running = writer.transition_task(arrived.id, TaskState::Running, None);
+    running.await.unwrap();
+    let back = MoveRoute {
+        task_id: arrived.id,
+        from: None,
+        to: Some(two.id),
+    };
+    let refused = two.here.look_at_move(&core, back).await.unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("is work that this computer took over"),
+        "{refused:?}"
+    );
     two.here.stop().await;
 }
 

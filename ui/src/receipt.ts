@@ -16,6 +16,14 @@ export function movedReceipt(key: string): string {
   return `${key} is waiting on GitHub; open it from Moved tasks on the other computer`;
 }
 
+export function movedToReceipt(key: string, computer: string, newKey: string): string {
+  return `${key} goes on at ${computer}, where it is ${newKey}`;
+}
+
+export function keptReceipt(key: string, computer: string): string {
+  return `${key} is open again on ${computer}, with its crewmate stopped; ask the assistant to go on with it`;
+}
+
 export function openedReceipt(key: string, created: boolean): string {
   return created ? `${key} goes on with the moved work` : `${key} already goes on with the moved work`;
 }

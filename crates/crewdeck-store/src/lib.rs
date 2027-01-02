@@ -36,7 +36,9 @@ pub use attachments::{
 pub use batches::{BatchState, BatchTask, MergeBatch, NewMergeBatch};
 pub use checks::WaitingCheck;
 pub use computers::SavedView;
-pub use copies::{HeldCopy, KeptCopy, UnfinishedWork, put_aside, schema_version_of};
+pub use copies::{
+    HeldCopy, KeptCopy, UnfinishedWork, put_aside, record_has_moved_task, schema_version_of,
+};
 pub use directions::{DIRECTION_MAX_CHARS, DIRECTIONS_PER_SCOPE, DirectionError};
 pub use error::{Error, Result};
 pub use hooks::{

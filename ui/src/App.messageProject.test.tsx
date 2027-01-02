@@ -148,7 +148,7 @@ describe("project in the message box", () => {
   });
 
   it("says that a message waits when the computer of its project is out of reach", async () => {
-    const mini = { id: "mini", name: "mac-mini", reachable: false, seenAtMs: 1, snapshot: snap([beta]) };
+    const mini = { id: "mini", name: "mac-mini", reachable: false, takenOver: false, seenAtMs: 1, snapshot: snap([beta]) };
     vi.mocked(otherComputers).mockResolvedValue([mini]);
     vi.mocked(sendToComputer).mockResolvedValue("waits");
     await start(snap([alpha]));

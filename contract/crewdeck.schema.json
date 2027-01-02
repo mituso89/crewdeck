@@ -1097,6 +1097,100 @@
       "type": "string",
       "format": "uuid"
     },
+    "ComputerMoveResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "moved"
+            },
+            "computer": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "computer",
+            "key"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed"
+            },
+            "preview": {
+              "$ref": "#/$defs/MovePreview"
+            },
+            "places": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MovePlace"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "preview",
+            "places"
+          ]
+        }
+      ]
+    },
+    "ComputerMoveView": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            },
+            "preview": {
+              "$ref": "#/$defs/MovePreview"
+            },
+            "places": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MovePlace"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "preview",
+            "places"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "opened"
+            },
+            "computer": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "computer",
+            "key"
+          ]
+        }
+      ]
+    },
     "ComputerProblem": {
       "type": "object",
       "properties": {
@@ -1529,6 +1623,22 @@
             },
             "value": {
               "$ref": "#/$defs/MovedTasks"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "directMove"
+            },
+            "value": {
+              "$ref": "#/$defs/DirectMoveAnswer"
             }
           },
           "required": [
@@ -2172,6 +2282,22 @@
             },
             "input": {
               "$ref": "#/$defs/OpenMovedTask"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "directMove"
+            },
+            "input": {
+              "$ref": "#/$defs/DirectMoveStep"
             }
           },
           "required": [
@@ -3335,6 +3461,415 @@
         "added",
         "removed",
         "noNewline"
+      ]
+    },
+    "DirectMoveAnswer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ready"
+            },
+            "preview": {
+              "$ref": "#/$defs/MovePreview"
+            },
+            "fork": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "preview",
+            "fork"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "onItsWay"
+            },
+            "start": {
+              "$ref": "#/$defs/MoveStart"
+            }
+          },
+          "required": [
+            "kind",
+            "start"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "changed"
+            },
+            "preview": {
+              "$ref": "#/$defs/MovePreview"
+            },
+            "fork": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "preview",
+            "fork"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "packed"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "commit",
+            "size"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "part"
+            },
+            "data": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "noted"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closed"
+            },
+            "task": {
+              "$ref": "#/$defs/Task"
+            }
+          },
+          "required": [
+            "kind",
+            "task"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "places"
+            },
+            "places": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MovePlace"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "places"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "opened"
+            },
+            "task": {
+              "$ref": "#/$defs/Task"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "task",
+            "key"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notOpened"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copyIsBehind"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "DirectMoveStep": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "look"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "pack"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "version": {
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/MoveTarget"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId",
+            "version",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "readPart"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "from": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "kind",
+            "taskId",
+            "from"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "close"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId",
+            "commit",
+            "key"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "keep"
+            },
+            "taskId": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "places"
+            },
+            "base": {
+              "type": "string"
+            },
+            "fork": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "base",
+            "fork"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "writePart"
+            },
+            "id": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "from": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "data": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "from",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "open"
+            },
+            "id": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "projectId": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "commit",
+            "projectId"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "settle"
+            },
+            "id": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "commit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "commit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waitForCopy"
+            },
+            "id": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "commit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "commit"
+          ]
+        }
       ]
     },
     "Direction": {
@@ -4631,20 +5166,46 @@
         "task"
       ]
     },
+    "MovePlace": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectId",
+        "name",
+        "path"
+      ]
+    },
     "MovePreview": {
       "type": "object",
       "properties": {
         "version": {
           "type": "string"
         },
-        "repo": {
-          "type": "string"
-        },
-        "visibility": {
-          "$ref": "#/$defs/RepoVisibility"
-        },
-        "reference": {
-          "type": "string"
+        "github": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThroughGithub"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "base": {
           "type": "string"
@@ -4706,9 +5267,6 @@
       },
       "required": [
         "version",
-        "repo",
-        "visibility",
-        "reference",
         "base",
         "title",
         "brief",
@@ -4758,6 +5316,37 @@
         }
       ]
     },
+    "MoveRoute": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "taskId"
+      ]
+    },
     "MoveStart": {
       "type": "object",
       "properties": {
@@ -4772,6 +5361,17 @@
         },
         "commit": {
           "type": "string"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -4779,6 +5379,31 @@
         "head",
         "start",
         "commit"
+      ]
+    },
+    "MoveTarget": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "computerId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "window",
+        "name"
       ]
     },
     "MoveTask": {
@@ -4796,6 +5421,33 @@
       },
       "required": [
         "taskId"
+      ]
+    },
+    "MoveToComputer": {
+      "type": "object",
+      "properties": {
+        "route": {
+          "$ref": "#/$defs/MoveRoute"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "route"
       ]
     },
     "MoveView": {
@@ -4833,6 +5485,21 @@
           ]
         }
       ]
+    },
+    "MoveWaitsForCopy": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     },
     "MovedAnswer": {
       "type": "object",
@@ -4891,6 +5558,13 @@
           "items": {
             "$ref": "#/$defs/MovedAnswer"
           }
+        },
+        "carriedAs": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -5082,6 +5756,9 @@
         "reachable": {
           "type": "boolean"
         },
+        "takenOver": {
+          "type": "boolean"
+        },
         "seenAtMs": {
           "type": "integer",
           "format": "int64"
@@ -5094,6 +5771,7 @@
         "id",
         "name",
         "reachable",
+        "takenOver",
         "seenAtMs",
         "snapshot"
       ]
@@ -7256,6 +7934,13 @@
             },
             "keptRef": {
               "type": "string"
+            },
+            "computer": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
             }
           },
           "required": [
@@ -7789,6 +8474,25 @@
         "number",
         "createdAtMs",
         "updatedAtMs"
+      ]
+    },
+    "ThroughGithub": {
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "visibility": {
+          "$ref": "#/$defs/RepoVisibility"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "visibility",
+        "reference"
       ]
     },
     "TicketSettings": {

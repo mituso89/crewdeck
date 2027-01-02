@@ -1,20 +1,25 @@
+mod direct;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+
+pub use direct::DirectLook;
 
 use crewdeck_git::{Claim, Delivery, DiscardUncommitted, Git, MovingWork};
 use crewdeck_store::{AttachmentFile, NewMovedTask, check_attachment};
 use crewdeck_types::{
     AgentSession, AgentSessionId, CardPurpose, FileLeftOut, InboxMessage, InboxMessageBody,
-    MovePreview, MoveResult, MoveStart, MoveView, MovedAnswer, MovedFile, MovedHere, MovedTask,
-    MovedTasks, MovedTasksProblem, Project, ProjectId, RepoVisibility, SavedStart, SessionRole,
-    TASK_MAX_BYTES, Task, TaskEventKind, TaskId, TaskState, WorkerLocation, attachment_name,
-    builder_session, crash_point, moved_here, unsettled_move,
+    MovePreview, MoveResult, MoveStart, MoveTarget, MoveView, MovedAnswer, MovedFile, MovedHere,
+    MovedTask, MovedTasks, MovedTasksProblem, Project, ProjectId, RepoVisibility, SavedStart,
+    SessionRole, TASK_MAX_BYTES, Task, TaskEventKind, TaskId, TaskState, ThroughGithub,
+    WorkerLocation, attachment_name, builder_session, crash_point, moved_here, unsettled_move,
 };
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
 use crate::card::{escape_html, latest_pull_request};
+use crate::host::HostWords;
 use crate::text::{has_token, shorten, without_private_text};
 use crate::{Error, Forge, Result, TaskState as TaskFacts, lock_departure};
 
@@ -66,7 +71,35 @@ struct Carried {
 
 struct Built {
     preview: MovePreview,
+    fork: String,
     start: MoveStart,
+}
+
+enum Way {
+    Github {
+        repo: String,
+    },
+    Computer {
+        origin: String,
+        to: Option<MoveTarget>,
+    },
+}
+
+impl Way {
+    async fn of(git: &Git, to: Option<&MoveTarget>) -> Result<Self> {
+        match to {
+            Some(to) => Self::to_computer(git, Some(to.clone())).await,
+            None => Ok(Self::Github {
+                repo: github_repo(git).await?,
+            }),
+        }
+    }
+}
+
+struct Destination {
+    repo: String,
+    computer: Option<String>,
+    receipt: String,
 }
 
 struct Arrived {
@@ -90,6 +123,7 @@ impl Arrived {
             key: details.key.clone(),
             report: details.report.clone(),
             answers: details.answers.clone(),
+            carried_as: None,
         }
     }
 }
@@ -102,7 +136,7 @@ impl Forge {
         if self.earlier_move_arrived(&state, &git).await? {
             return Ok(MoveView::Sent { repo });
         }
-        let built = self.build_move(&state, &git, repo).await?;
+        let built = self.build_move(&state, &git, Way::Github { repo }).await?;
         Ok(MoveView::Ready {
             preview: Box::new(built.preview),
         })
@@ -120,7 +154,7 @@ impl Forge {
             return Err(Error::MoveChanged);
         }
         self.store.before_leaving().await?;
-        let built = self.build_move(&state, &git, repo).await?;
+        let built = self.build_move(&state, &git, Way::Github { repo }).await?;
         self.store.writer().start_move(task_id, built.start).await?;
         crash_point("forge.move.after-lock");
         Ok(MoveStep::Locked {
@@ -133,6 +167,12 @@ impl Forge {
             return Ok(false);
         };
         let task_id = state.task.id;
+        if let Some(to) = &start.to {
+            return Err(Error::MoveRefused(format!(
+                "this task is on its way to {}; finish that move first, in the crewdeck window where it was started",
+                to.name
+            )));
+        }
         match git
             .delivery(task_id, &start.commit)
             .await
@@ -169,18 +209,10 @@ impl Forge {
         version: Option<&str>,
     ) -> Result<MoveResult> {
         if let MoveStep::Locked { found } = step {
-            match self.look_again(task_id, &found, version).await {
-                Ok(None) => {}
-                Ok(Some(preview)) => {
-                    self.unlock_move(task_id, "the work changed after the last look at it")
-                        .await?;
-                    return Ok(MoveResult::Changed { preview });
-                }
-                Err(error) => {
-                    self.unlock_move(task_id, "the work could not be checked again")
-                        .await?;
-                    return Err(error);
-                }
+            if let Some(built) = self.changed_since(task_id, &found, version).await? {
+                return Ok(MoveResult::Changed {
+                    preview: Box::new(built.preview),
+                });
             }
             self.push_move(task_id).await?;
         }
@@ -188,6 +220,44 @@ impl Forge {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let repo = github_repo(&git).await?;
+        let receipt = format!(
+            "This task is waiting on GitHub, in {}. On the other computer, open the task board and press Moved tasks.",
+            escape_html(&repo)
+        );
+        let destination = Destination {
+            repo,
+            computer: None,
+            receipt,
+        };
+        let task = self.close_moved(&state, &git, destination).await?;
+        Ok(MoveResult::Moved {
+            task: Box::new(task),
+        })
+    }
+
+    async fn changed_since(
+        &self,
+        task_id: TaskId,
+        found: &str,
+        version: Option<&str>,
+    ) -> Result<Option<Built>> {
+        let looked = self.look_again(task_id, found, version).await;
+        let reason = match &looked {
+            Ok(None) => return looked,
+            Ok(Some(_)) => "the work changed after the last look at it",
+            Err(_) => "the work could not be checked again",
+        };
+        self.unlock_move(task_id, reason).await?;
+        looked
+    }
+
+    async fn close_moved(
+        &self,
+        state: &TaskFacts,
+        git: &Git,
+        destination: Destination,
+    ) -> Result<Task> {
+        let task_id = state.task.id;
         let start = unsettled_move(&state.events)
             .cloned()
             .ok_or(Error::MoveChanged)?;
@@ -211,7 +281,12 @@ impl Forge {
             .read_store(move |reader| reader.open_merge_batches(project_id))
             .await?;
         shared.retain(|batch| batch.joins(task_id));
-        let body = moved_receipt(&repo, &kept_ref, left_behind.as_deref());
+        let Destination {
+            repo,
+            computer,
+            receipt,
+        } = destination;
+        let body = moved_receipt(&receipt, &kept_ref, left_behind.as_deref());
         let task = self
             .store
             .writer()
@@ -219,6 +294,7 @@ impl Forge {
                 task_id,
                 repo,
                 kept_ref,
+                computer,
                 format!("Moved: {}", state.task.title),
                 body,
             )
@@ -228,9 +304,7 @@ impl Forge {
                 tracing::warn!(%error, batch_id = %batch.id, "the ref of a merge batch with a moved task could not be removed");
             }
         }
-        Ok(MoveResult::Moved {
-            task: Box::new(task),
-        })
+        Ok(task)
     }
 
     async fn look_again(
@@ -238,13 +312,14 @@ impl Forge {
         task_id: TaskId,
         found: &str,
         version: Option<&str>,
-    ) -> Result<Option<Box<MovePreview>>> {
+    ) -> Result<Option<Built>> {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
-        let repo = github_repo(&git).await?;
-        let built = self.build_move(&state, &git, repo).await?;
+        let to = unsettled_move(&state.events).and_then(|start| start.to.as_ref());
+        let way = Way::of(&git, to).await?;
+        let built = self.build_move(&state, &git, way).await?;
         if version != Some(built.preview.version.as_str()) {
-            return Ok(Some(Box::new(built.preview)));
+            return Ok(Some(built));
         }
         if found != built.preview.version {
             self.store.writer().start_move(task_id, built.start).await?;
@@ -273,7 +348,7 @@ impl Forge {
         }
     }
 
-    async fn build_move(&self, state: &TaskFacts, git: &Git, repo: String) -> Result<Built> {
+    async fn build_move(&self, state: &TaskFacts, git: &Git, way: Way) -> Result<Built> {
         let task = &state.task;
         let key = state.project.task_key(task.number);
         let task_id = task.id;
@@ -288,15 +363,13 @@ impl Forge {
         if let Some(reason) = refusal(state, &sessions) {
             return Err(Error::MoveRefused(format!("{key} cannot move: {reason}")));
         }
-        let repository = self.gh.repository(git.repo(), &repo).await.ok();
-        if repository
-            .as_ref()
-            .is_some_and(|repository| repository.read_only)
-        {
-            return Err(Error::MoveRefused(format!(
-                "{key} cannot move: your GitHub account may not push to {repo}"
-            )));
-        }
+        let (repo, github, to, words) = match way {
+            Way::Github { repo } => {
+                let github = self.through_github(git, task_id, &key, &repo).await?;
+                (repo, Some(github), None, HostWords::GITHUB)
+            }
+            Way::Computer { origin, to } => (origin, None, to, direct::ORIGIN),
+        };
         let work = git
             .moving_work(task_id)
             .await
@@ -304,9 +377,12 @@ impl Forge {
                 crewdeck_git::Error::NotFound(_) => Error::MoveRefused(format!(
                     "{key} cannot move: no crewmate has started on it yet, so there is no work to send"
                 )),
-                error => Error::from_origin(error),
+                error => Error::from_origin_on(error, words),
             })?;
         refuse_secrets(&key, git, &work).await?;
+        if github.is_none() {
+            direct::refuse_lfs_files(&key, git, &work).await?;
+        }
         let carried = self.carried(state, &sessions, &messages).await?;
         let details = Details {
             format: FORMAT,
@@ -318,7 +394,7 @@ impl Forge {
             fork: work.fork.clone(),
             head: work.head.clone(),
             tree: work.tree.clone(),
-            repo: repo.clone(),
+            repo,
             files: carried
                 .files
                 .iter()
@@ -337,17 +413,17 @@ impl Forge {
         let (attachments, contents): (Vec<_>, Vec<_>) = carried.files.into_iter().unzip();
         let written = git.write_move(&work.start, &text, &contents).await?;
         Ok(Built {
+            fork: work.fork,
             start: MoveStart {
                 base: work.base.clone(),
                 head: work.head.clone(),
                 start: work.start.clone(),
                 commit: written.commit,
+                to,
             },
             preview: MovePreview {
                 version: written.tree,
-                repo,
-                visibility: repository.map_or(RepoVisibility::Unknown, |found| found.visibility),
-                reference: Git::moved_ref(task_id),
+                github,
                 base: work.base,
                 title: details.title,
                 brief: details.brief,
@@ -369,6 +445,29 @@ impl Forge {
                 left_out: carried.left_out,
                 ignored_files: work.ignored_files,
             },
+        })
+    }
+
+    async fn through_github(
+        &self,
+        git: &Git,
+        task_id: TaskId,
+        key: &str,
+        repo: &str,
+    ) -> Result<ThroughGithub> {
+        let repository = self.gh.repository(git.repo(), repo).await.ok();
+        if repository
+            .as_ref()
+            .is_some_and(|repository| repository.read_only)
+        {
+            return Err(Error::MoveRefused(format!(
+                "{key} cannot move: your GitHub account may not push to {repo}"
+            )));
+        }
+        Ok(ThroughGithub {
+            repo: repo.to_owned(),
+            visibility: repository.map_or(RepoVisibility::Unknown, |found| found.visibility),
+            reference: Git::moved_ref(task_id),
         })
     }
 
@@ -533,17 +632,7 @@ impl Forge {
     }
 
     pub async fn open_moved(&self, project_id: ProjectId, id: TaskId) -> Result<(Task, bool)> {
-        let project = self
-            .read_store(move |reader| {
-                reader
-                    .project(project_id)?
-                    .ok_or_else(|| crewdeck_store::Error::NotFound {
-                        kind: "project",
-                        id: project_id.to_string(),
-                    })
-            })
-            .await?;
-        let git = self.git(&project);
+        let git = self.git(&self.project(project_id).await?);
         github_repo(&git).await?;
         let commit = git
             .arrived_tasks()
@@ -593,6 +682,18 @@ impl Forge {
             })
             .await?;
         Ok(opened)
+    }
+
+    async fn project(&self, project_id: ProjectId) -> Result<Project> {
+        self.read_store(move |reader| {
+            reader
+                .project(project_id)?
+                .ok_or_else(|| crewdeck_store::Error::NotFound {
+                    kind: "project",
+                    id: project_id.to_string(),
+                })
+        })
+        .await
     }
 }
 
@@ -654,7 +755,7 @@ async fn refuse_secrets(key: &str, git: &Git, work: &MovingWork) -> Result<()> {
     found.dedup();
     if !found.is_empty() {
         return Err(Error::MoveRefused(format!(
-            "{key} cannot move: crewdeck never sends secrets to GitHub, and these files of its commits or unfinished edits look like they hold one: {}. Nothing was sent; have the crewmate take them out of the work and its commits, or finish the task on this computer",
+            "{key} cannot move: crewdeck never sends secrets along with a task, and these files of its commits or unfinished edits look like they hold one: {}. Nothing was sent; have the crewmate take them out of the work and its commits, or finish the task on this computer",
             first_names(found)
         )));
     }
@@ -666,7 +767,7 @@ async fn refuse_secrets(key: &str, git: &Git, work: &MovingWork) -> Result<()> {
         .collect::<Vec<_>>();
     if !messages.is_empty() {
         return Err(Error::MoveRefused(format!(
-            "{key} cannot move: crewdeck never sends secrets to GitHub, and the messages of these commits look like they hold one: {}. Nothing was sent; have the crewmate write those commits again without it, or finish the task on this computer",
+            "{key} cannot move: crewdeck never sends secrets along with a task, and the messages of these commits look like they hold one: {}. Nothing was sent; have the crewmate write those commits again without it, or finish the task on this computer",
             first_names(messages)
         )));
     }
@@ -895,10 +996,9 @@ fn shown(project_id: ProjectId, repo: &str, id: TaskId, arrived: Arrived) -> Mov
     }
 }
 
-fn moved_receipt(repo: &str, kept_ref: &str, left_behind: Option<&str>) -> String {
+fn moved_receipt(receipt: &str, kept_ref: &str, left_behind: Option<&str>) -> String {
     let mut body = format!(
-        "<p>This task is waiting on GitHub, in {}. On the other computer, open the task board and press Moved tasks.</p><p>The work is also kept here at <code>{}</code>.</p>",
-        escape_html(repo),
+        "<p>{receipt}</p><p>The work is also kept here at <code>{}</code>.</p>",
         escape_html(kept_ref)
     );
     if let Some(problem) = left_behind {

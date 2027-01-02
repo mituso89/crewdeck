@@ -30,7 +30,7 @@ pub enum Error {
     #[error("card {0} has expired")]
     CardExpired(CardId),
     #[error(
-        "this task is on its way to another computer; open its record and press Move to finish that first"
+        "this task is on its way to another computer; open its record and press Move to a computer to finish that first"
     )]
     TaskMoving(TaskId),
     #[error("this project has open tasks; finish or cancel them first")]

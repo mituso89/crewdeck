@@ -1284,6 +1284,7 @@ mod tests {
                 answer: "TOML".to_owned(),
                 note: Some("keep comments".to_owned()),
             }],
+            carried_as: None,
         };
         let brief = crewmate_brief(
             &task,

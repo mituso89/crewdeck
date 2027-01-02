@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 mod copies;
+mod moving;
 mod one_window;
 mod runs_on;
 
@@ -291,7 +292,10 @@ impl FarSide {
     }
 
     fn core_here(&self, profiles: AgentProfiles) -> Arc<Core> {
-        let here = self.path("here");
+        Self::core_in(self.path("here"), profiles)
+    }
+
+    fn core_in(here: PathBuf, profiles: AgentProfiles) -> Arc<Core> {
         Arc::new(Core::new(CoreParts {
             store: Arc::new(Store::open(here.join("crewdeck.db")).unwrap()),
             data_dir: here.clone(),

@@ -9,7 +9,8 @@ use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, DeviceId,
-    KeyState, Keys, NotificationProblem, RequestId, SetAppSwitch, SettingsView, TaskId, UpdateView,
+    DirectMoveAnswer, DirectMoveStep, KeyState, Keys, NotificationProblem, RequestId, SetAppSwitch,
+    SettingsView, TaskId, UpdateView,
 };
 use tokio::sync::watch;
 
@@ -107,6 +108,7 @@ impl Look {
             | CoreCommand::TaskRecord { .. }
             | CoreCommand::MovePreview { .. }
             | CoreCommand::MovedTasks
+            | CoreCommand::DirectMove(_)
             | CoreCommand::Schedules
             | CoreCommand::Directions
             | CoreCommand::MergeReview { .. }
@@ -218,11 +220,13 @@ impl Core {
             host,
         } = parts;
         let service_keys = Arc::new(ServiceKeys::new(Arc::clone(&store), service_secrets));
+        let mover = TaskMover::new(Arc::clone(&store), &data_dir);
+        mover.clear_parcels();
         Self {
             code_hosts: CodeHosts::new(Arc::clone(&store), Arc::clone(&service_keys)),
             hooks: Hooks::new(Arc::clone(&store), Arc::clone(&service_keys), &data_dir),
             forge: open_forge(Arc::clone(&store), &data_dir),
-            mover: TaskMover::new(Arc::clone(&store), &data_dir),
+            mover,
             service_keys,
             copies: CopySource::start(Arc::clone(&store), &data_dir, device_id),
             device_id,
@@ -278,6 +282,56 @@ impl Core {
             Look::ServiceKeys => CoreAnswer::ServiceKeys(self.service_keys.list().await?),
             Look::Copies => CoreAnswer::Copies(self.copies.view().await?),
         })
+    }
+
+    async fn settle_move(
+        &self,
+        id: TaskId,
+        commit: String,
+    ) -> Result<DirectMoveAnswer, CommandError> {
+        let crew = self.crew.borrow().clone();
+        let step = DirectMoveStep::Settle {
+            id,
+            commit: commit.clone(),
+        };
+        let answer = self.mover.direct(crew, step).await?;
+        self.copies.refuse_arrival_when_stopped()?;
+        if answer == DirectMoveAnswer::NotOpened {
+            self.copies
+                .refuse_arrival_when_set_aside(id, commit)
+                .await?;
+        }
+        Ok(answer)
+    }
+
+    async fn direct_move(&self, step: DirectMoveStep) -> Result<DirectMoveAnswer, CommandError> {
+        let crew = self.crew.borrow().clone();
+        let answer = match step {
+            DirectMoveStep::Open { .. } => {
+                let _stopping = self.copies.hold_stopping().await;
+                self.copies.refuse_arrival_when_stopped()?;
+                self.mover.direct(crew, step).await?
+            }
+            DirectMoveStep::Settle { id, commit } => self.settle_move(id, commit).await?,
+            DirectMoveStep::WaitForCopy { id, commit } => {
+                if let Err(error) = self.copies.wait_for_copy().await {
+                    eprintln!(
+                        "crewdeck: a moved task did not wait for the copy: {}",
+                        error.message
+                    );
+                }
+                return self.settle_move(id, commit).await;
+            }
+            step => {
+                self.copies.refuse_when_stopped()?;
+                return self.mover.direct(crew, step).await;
+            }
+        };
+        let is_opened = matches!(answer, DirectMoveAnswer::Opened { .. });
+        if is_opened && matches!(self.copies.copy_is_behind().await, Ok(true)) {
+            return Ok(DirectMoveAnswer::CopyIsBehind);
+        }
+        Ok(answer)
     }
 
     pub(crate) async fn act(&self, command: CoreCommand) -> Result<Outcome, CommandError> {
@@ -338,6 +392,7 @@ impl Core {
                 CoreAnswer::MoveResult(self.mover.move_task(crew, &input).await?)
             }
             CoreCommand::MovedTasks => CoreAnswer::MovedTasks(self.mover.moved_tasks().await?),
+            CoreCommand::DirectMove(step) => CoreAnswer::DirectMove(self.direct_move(step).await?),
             CoreCommand::OpenMovedTask(input) => {
                 CoreAnswer::TaskStarted(self.mover.open(input).await?)
             }

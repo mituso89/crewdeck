@@ -395,6 +395,7 @@ crewdeck-cli --data-dir ./data move 018f3f0a-7d48-7b31-bdf0-cbc6f80f0012 --confi
 ```
 
 `move` sends a task to your other computer through the project's GitHub repository; see [Moving a task to another computer](guide.md#moving-a-task-to-another-computer).
+Only the desktop app can send a task [straight to a computer](move-to-a-computer.md).
 Without `--confirm` it prints everything that would be sent, with the full commit messages, and sends nothing; the crewmate goes on.
 Files that are only in earlier commits, because a later commit removed them or changed them back, are listed separately; they are sent too.
 The last line of that output is the command that sends exactly this content.
@@ -710,7 +711,7 @@ When session loading still fails with an RPC error and a local crewmate had not 
 Otherwise a builder crewmate that cannot be resumed is marked stopped with the reason, the assistant is told, and `run` prints the `was stopped` line.
 A builder crewmate that had acknowledged a message is never restarted fresh.
 A cloud builder crewmate is never restarted fresh either; when its session cannot be loaded, crewdeck also posts a card that asks what to do, see [Devin cloud workers](guide.md#devin-cloud-workers).
-A builder crewmate of a task that was being moved to another computer is not resumed; press `Move` again, or run `move`, to finish or stop the move.
+A builder crewmate of a task that was being moved to another computer is not resumed; press `Move to a computer` again, or run `move` for a move through GitHub, to finish or stop the move.
 Review crewmates are not resumed.
 An active review at startup is closed where possible, marked stopped with the reason, and the assistant is told to settle the task as done again for a fresh review.
 The assistant loads its stored session when the agent supports it, retrying transient load failures; if loading still fails, it starts fresh with a summary of the open tasks and cards in its first prompt, and the fresh start is recorded in the activity history.

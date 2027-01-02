@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crewdeck_types::{
     CoreAnswer, CoreCommand, MovePreview, MoveResult, MoveTask, MoveView, MovedAnswer, MovedFile,
-    MovedTasks, OpenMovedTask, ProjectId, RepoVisibility, TaskId, attachment_size,
+    MovedTasks, OpenMovedTask, ProjectId, RepoVisibility, TaskId, ThroughGithub, attachment_size,
 };
 
 use crate::{
@@ -161,9 +161,8 @@ fn moved_text(moved: &MovedTasks) -> String {
     text
 }
 
-fn preview_text(task_id: TaskId, preview: &MovePreview) -> String {
-    let mut text = String::new();
-    let warning = match preview.visibility {
+fn destination_text(github: &ThroughGithub) -> String {
+    let warning = match github.visibility {
         RepoVisibility::Public => "PUBLIC: everyone on the internet can read what is sent",
         RepoVisibility::Private => "private: people with access to the repository can read it",
         RepoVisibility::Internal => "internal: everyone in the organization can read it",
@@ -171,16 +170,18 @@ fn preview_text(task_id: TaskId, preview: &MovePreview) -> String {
             "crewdeck could not find out whether it is public; if it is, everyone can read what is sent"
         }
     };
-    let _ = writeln!(
-        text,
-        "Nothing was sent yet. Moving this task sends to GitHub:\n"
-    );
-    let _ = writeln!(
-        text,
-        "Repository: {} ({warning})",
-        clean_line(&preview.repo)
-    );
-    let _ = writeln!(text, "Ref: {}", clean_line(&preview.reference));
+    format!(
+        "Repository: {} ({warning})\nRef: {}\n",
+        clean_line(&github.repo),
+        clean_line(&github.reference)
+    )
+}
+
+fn preview_text(task_id: TaskId, preview: &MovePreview) -> String {
+    let mut text = "Nothing was sent yet. Moving this task sends to GitHub:\n\n".to_owned();
+    if let Some(github) = &preview.github {
+        text.push_str(&destination_text(github));
+    }
     let _ = writeln!(text, "Title: {}", clean_line(&preview.title));
     section(&mut text, "Brief", &preview.brief);
     if let Some(report) = &preview.report {

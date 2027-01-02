@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from "react";
 
-import type { Card, Conversation, CreateSchedule, MessageSent, MovePreview, OpenMovedTask, OtherComputer, Schedule, Snapshot, SubmitText, TaskSummary, TaskRecord } from "@contract";
+import type { Card, Conversation, CreateSchedule, MessageSent, OpenMovedTask, OtherComputer, Schedule, Snapshot, SubmitText, TaskSummary, TaskRecord } from "@contract";
 
 import { CardDeck, type EnterMotion } from "./CardDeck";
 import { CommandSearch } from "./CommandSearch";
@@ -45,7 +45,7 @@ import { chordFromEvent, isTextField } from "./keymap";
 import { isRecordOf, keyWithComputer, noOthers, OthersContext, type PlacedProject, withOtherConversations, withOthers, withPlaced } from "./others";
 import { closeOverlay, coversDeck, type Overlay, toggleOverlay } from "./overlay";
 import { projectLabel } from "./projectLabel";
-import { decisionReceipt, movedReceipt, noteReceipt, openedReceipt, startAgainReceipt, statusLine } from "./receipt";
+import { decisionReceipt, noteReceipt, openedReceipt, startAgainReceipt, statusLine } from "./receipt";
 import { isFinished, type LinkedTask, type TaskRequest, taskRequest, taskRequestReceipt } from "./record";
 import { createRefresher } from "./refresher";
 import { sendingText, stillSending, waitsText } from "./runsOn";
@@ -466,26 +466,6 @@ export function App() {
         });
     },
     [keyOfTask, others],
-  );
-
-  const previewMove = useCallback(() => {
-    const taskId = recordTaskId ?? "";
-    return coreOf(others.of(taskId)).movePreview(taskId);
-  }, [recordTaskId, others]);
-
-  const move = useCallback(
-    (task: TaskSummary, version: string | null): Promise<MovePreview | null> =>
-      coreOf(others.of(task.id))
-        .moveTask({ taskId: task.id, version })
-        .then((result) => {
-          if (result.kind === "changed") {
-            return result.preview;
-          }
-          setReceipt({ text: movedReceipt(fullKeyOfTask(task)), error: false, atMs: Date.now() });
-          return null;
-        })
-        .finally(refresh),
-    [fullKeyOfTask, others, refresh],
   );
 
   const showError = useCallback(
@@ -1031,8 +1011,9 @@ export function App() {
             linkedTask={linkedTask}
             onOpenTask={openRecord}
             onStartAgain={() => startAgain(record.task)}
-            onMovePreview={previewMove}
-            onMove={(version) => move(record.task, version)}
+            fullKey={fullKeyOfTask(record.task)}
+            onMoved={(text) => setReceipt({ text, error: false, atMs: Date.now() })}
+            onMoveTried={refresh}
             onLateMoveResult={(text) => showError(`${fullKeyOfTask(record.task)}: ${text}`)}
           />
         </CoreOf>
