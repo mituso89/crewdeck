@@ -790,7 +790,7 @@ When the work cannot land until its branch is rebased, the card starts with that
 Below its text, the card shows two lines:
 
 - The review findings: how many there are, and the first one with its place. `No findings` means the reviewer reported none, and `No review of this commit` means that nobody reviewed the exact commit on the card. Findings of an older commit are never shown.
-- The change: how many files it touches, with the lines added and removed. A file whose name suggests secrets, such as `.env` or `.npmrc`, is named here, so you notice it before landing.
+- The change: how many files it touches, with the lines added and removed. A file whose name suggests secrets, such as `.env`, `.npmrc` or `id_ed25519`, is named here, so you notice it before landing.
 
 Press `See the change`, or Ctrl+I, to make the card large.
 The large card lists every finding in the reviewer's words, and every changed file with the kind of change and its line counts.
@@ -1405,11 +1405,11 @@ When the other computer opens the task, crewdeck replaces what is stored there w
 GitHub can keep the replaced content for a while for someone who knows its exact commit id, so do not count on it being gone.
 
 **Secrets.**
-crewdeck refuses to move a task when one of its commits or unfinished edits adds a file with a well-known secret name, such as `.env`, or a token in a well-known format, and it names the files.
-It also refuses when the message of one of those commits holds such a token, and it names the commits without showing the token.
+crewdeck refuses to move a task when one of its commits or unfinished edits adds a file with a well-known secret name, such as `.env`, `id_ed25519`, `server.pem` or `server.key`, or adds a private key or a token in a well-known format, and it names the files.
+It also refuses when the message of one of those commits holds such a key or token, and it names the commits without showing it.
 A file or message that only looks like a secret is refused too; finish such a task on this computer.
-In the title, brief, report and answers, such tokens and your home folder path are replaced with `[removed]`, and the preview shows the result.
-An attached file with a well-known secret name, such as `.env`, is left out, and so is an attached text file that holds a token or a file that crewdeck no longer keeps; the preview names each one with the reason.
+In the title, brief, report and answers, tokens in a well-known format and your home folder path are replaced with `[removed]`, and the preview shows the result.
+An attached file with a well-known secret name, such as `.env`, is left out, and so is an attached text file that holds a private key or a token, or a file that crewdeck no longer keeps; the preview names each one with the reason.
 These checks know common names and formats only, so read the preview yourself.
 
 crewdeck explains why and sends nothing when:

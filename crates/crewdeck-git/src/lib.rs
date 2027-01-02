@@ -38,7 +38,9 @@ pub use check_folder::CheckFolder;
 pub use checked::{end_checked_calls, remove_unused_settings};
 pub use clone::CloneAddress;
 pub use copied::{CopiedCommits, RestoredWork, WorkMark, clone_repository};
-pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
+pub use crewdeck_types::{
+    ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name, is_private_key_file_name,
+};
 pub use error::{Error, Result};
 use fetches::RunningFetch;
 pub use fetches::{
@@ -155,6 +157,10 @@ pub async fn config_sources(dir: &Path, environment: &[(&str, &OsStr)]) -> Resul
 
 #[must_use]
 pub fn is_secret_file_name(path: &Path) -> bool {
+    is_guarded_file_name(path) || is_private_key_file_name(path)
+}
+
+fn is_guarded_file_name(path: &Path) -> bool {
     is_env_file_name(path) || is_package_credential_file_name(path)
 }
 
@@ -181,7 +187,7 @@ pub async fn sensitive_files(dir: &Path) -> Result<SensitiveFileScan> {
         while let Some(entry) = entries.next_entry().await? {
             entries_seen += 1;
             let path = entry.path();
-            if is_secret_file_name(&path) {
+            if is_guarded_file_name(&path) {
                 files.push(path.clone());
             }
             if entry.file_type().await?.is_dir() {

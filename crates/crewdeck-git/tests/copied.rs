@@ -469,11 +469,14 @@ async fn saved_commits_are_joined_with_other_ones_that_are_kept_in_the_folder() 
 
 #[tokio::test]
 async fn saved_commits_have_a_mark_and_are_checked_for_secret_files() {
+    for secret in ["id_ed25519", ".env"] {
+        let saved = Saved::with_files(&["saved.txt", secret]).await;
+        let expected = CopiedCommits::Secret {
+            file: secret.to_owned(),
+        };
+        assert_eq!(saved.bundle().await.unwrap(), expected);
+    }
     let saved = Saved::with_files(&["saved.txt", ".env"]).await;
-    let expected = CopiedCommits::Secret {
-        file: ".env".to_owned(),
-    };
-    assert_eq!(saved.bundle().await.unwrap(), expected);
 
     let there = saved.both.there.repo();
     let first = saved.marks().await;

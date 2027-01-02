@@ -37,7 +37,7 @@ Turning it off, or removing the computer, deletes the copy here.
 - Keys, access tokens and the sign-ins of agents.
 - Edits that are not committed, and files that Git ignores.
   The exception is a task that waits to start from saved work: edits that crewdeck saved in a commit of its own, when it discarded or moved that task, come along with its saved commits.
-- The commits of a task that hold a file such as `.env`, also when a later commit removed it.
+- The commits of a task that hold a file such as `.env` or a private key file such as `id_ed25519` or `server.pem`, also when a later commit removed it.
   The row names the task.
 - The newest commits of a task that Git cannot read at that moment, for example because its repository is damaged or not there.
   The row names the task or the project with the reason, the copy keeps the older commits it already has, and everything else is copied.
@@ -190,7 +190,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - A task that is based on another task that is already finished cannot be brought back when the branch of that other task is gone: create a new task with the same brief from the main branch and cancel the old one.
 - After a take over, when a second target was already merged and crewdeck refuses to push a later fix for it because the branch `crewdeck/second/<task-id>` has commits that it did not push, check that nobody else pushed there, then delete that branch on origin and try again.
 - When a target branch is rewritten or deleted on origin after the commits of a task were copied, the copy of that task can miss commits until the task gets a new commit.
-- When a task starts from commits with a file such as `.env` that were not on origin when crewdeck last fetched, its commits are not in the copy until it gets a new commit after the next fetch, and the row names the task.
+- When a task starts from commits with a file such as `.env` or `server.pem` that were not on origin when crewdeck last fetched, its commits are not in the copy until it gets a new commit after the next fetch, and the row names the task.
 - When taken over work cannot be opened, for example because the disk is full, its row stays until a start of crewdeck can open it, and its files are in the folder `taken-over` of the data folder.
 - While taken over work cannot be opened, the old computer does not hear of the take over, so do not add that computer again before a start has opened the work.
 - A taken over crewdeck does not keep this computer awake.

@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 
 use crate::card::{escape_html, latest_pull_request};
 use crate::host::HostWords;
-use crate::text::{has_token, shorten, without_private_text};
+use crate::text::{has_private_key, has_token, shorten, without_private_text};
 use crate::{Error, Forge, Result, TaskState as TaskFacts, lock_departure};
 
 const FORMAT: u32 = 1;
@@ -824,7 +824,7 @@ fn files_with_tokens(patch: impl Read) -> std::io::Result<Vec<String>> {
                 file = name.strip_prefix("b/").unwrap_or(name).to_owned();
             }
         }
-        if adds && line.split_whitespace().any(has_token) {
+        if adds && holds_secret(line) {
             adds = false;
             counted = true;
             let without = parents_without.entry(file.clone()).or_insert(0);
@@ -841,9 +841,11 @@ fn files_with_tokens(patch: impl Read) -> std::io::Result<Vec<String>> {
 }
 
 fn holds_token(content: &[u8]) -> bool {
-    String::from_utf8_lossy(content)
-        .split_whitespace()
-        .any(has_token)
+    holds_secret(&String::from_utf8_lossy(content))
+}
+
+fn holds_secret(text: &str) -> bool {
+    text.split_whitespace().any(has_token) || has_private_key(text)
 }
 
 fn last_report(
