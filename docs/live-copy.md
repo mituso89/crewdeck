@@ -128,6 +128,7 @@ Nothing there is deleted:
 The row here then shows what never reached the copy: newer commits, edits that were not committed, cards, answers, messages and tasks.
 It also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
 A message that [still waited there for another computer](runs-on.md#when-that-computer-is-out-of-reach) is named too: from the moment the old computer hears of the take over, nothing sends it any more, so write it again.
+Such a message can have arrived already when the other computer did not answer in time, so look there before you write it again.
 The same list is there on the old computer, in Settings > Computers or with [`crewdeck-cli copies list`](cli.md#copies).
 
 After that start you can add the old computer again as a new one.
@@ -175,6 +176,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - Delete the service keys of taken over work in its settings before you press `Remove`, because crewdeck does not delete them from the key store of this computer and no longer lists them afterwards.
   The keys of the old computer also stay in its key store after it begins empty.
 - When the old computer never comes back, a message that it still kept for another computer is not named here and nothing sends it, so write it again.
+- When crewdeck is closed during `Clone into...`, or the clone takes longer than 30 minutes, a half clone can stay in the chosen place, in a folder with the name of the repository: delete only that folder before you press `Clone into...` again.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
 - Right after crewdeck stops there, its last answer can still say that it runs: `Take over` comes back by itself after about 20 seconds, or press `Check again`.

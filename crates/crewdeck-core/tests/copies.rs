@@ -8,7 +8,13 @@
 mod numbered_requests;
 
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::io::Write as _;
 use std::path::Path;
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +23,8 @@ use crewdeck_core::{
     SshSetup, open_store,
 };
 use crewdeck_store::Store;
+#[cfg(unix)]
+use crewdeck_types::SubmitText;
 use crewdeck_types::{
     AddDirection, ComputerId, CoreAnswer, CoreCommand, CoreReply, DeviceId, InboxMessageBody,
     InboxRecipient, NotificationProblem, TakenOver, TaskState,
@@ -270,6 +278,58 @@ async fn only_the_changed_pages_are_sent_again() {
         .await
         .unwrap();
     assert!(matches!(unknown, CopyAnswer::SendPages { .. }));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_written_while_git_is_asked_is_named() {
+    const WRITTEN: &str = "written while Git was asked";
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("harbor");
+    let run = |program: &str, args: &[&OsStr]| {
+        assert!(Command::new(program).args(args).status().unwrap().success());
+    };
+    run("git", &["init".as_ref(), "-q".as_ref(), repo.as_os_str()]);
+    let device_id = DeviceId::new();
+    let core = open_core(dir.path(), device_id);
+    let writer = core.store.writer();
+    let path = repo.display().to_string();
+    let project_id = writer.create_project("harbor", path).await.unwrap().id;
+
+    let (config, real) = (repo.join(".git/config"), repo.join(".git/config.real"));
+    std::fs::rename(&config, &real).unwrap();
+    run("mkfifo", &[config.as_os_str()]);
+    let (asks, git_asks) = tokio::sync::oneshot::channel();
+    let pipe = config.clone();
+    std::thread::spawn(move || {
+        let held = std::fs::OpenOptions::new().write(true).open(pipe).unwrap();
+        let _ = asks.send(held);
+    });
+    let copies = Arc::clone(&core.copies);
+    let hearing = tokio::spawn(async move {
+        copies
+            .answer(DeviceId::new(), took_over(device_id, 1))
+            .await
+    });
+
+    let soon = Duration::from_secs(10);
+    let mut held = tokio::time::timeout(soon, git_asks).await.unwrap().unwrap();
+    let message = CoreCommand::SubmitText(SubmitText {
+        project_id,
+        text: WRITTEN.to_owned(),
+        attachments: Vec::new(),
+    });
+    core.answer(message).await.unwrap();
+    std::fs::rename(&real, &config).unwrap();
+    held.write_all(&std::fs::read(&config).unwrap()).unwrap();
+    drop(held);
+
+    let heard = tokio::time::timeout(soon, hearing).await.unwrap().unwrap();
+    let Ok(CopyAnswer::Stopped { there: Some(there) }) = heard else {
+        panic!("not stopped");
+    };
+    let named: Vec<_> = there.missed.iter().map(|missed| &missed.text).collect();
+    assert_eq!(named, [WRITTEN]);
 }
 
 async fn take_over_from_mac_mini(store: &Store) -> ComputerId {

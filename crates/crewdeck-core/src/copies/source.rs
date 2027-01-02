@@ -651,14 +651,11 @@ impl CopySource {
         works: &[WorkThere],
     ) -> Result<Vec<Missed>, CommandError> {
         let since = copied_at_ms.unwrap_or_default();
-        let (mut missed, unfinished, taken_over) = read(&self.store, move |reader| {
-            Ok((
-                reader.missed_since(since)?,
-                reader.unfinished_work()?,
-                reader.names_of_taken_over()?,
-            ))
+        let (unfinished, taken_over) = read(&self.store, |reader| {
+            Ok((reader.unfinished_work()?, reader.names_of_taken_over()?))
         })
         .await?;
+        let mut in_git = Vec::new();
         let at_ms = self.store.clock().now_ms();
         for work in unfinished {
             let git = self.git(&work.project.repo_path);
@@ -696,7 +693,7 @@ impl CopySource {
                         task.title
                     )
                 });
-                missed.extend(lost.into_iter().chain(unchecked).map(|text| Missed {
+                in_git.extend(lost.into_iter().chain(unchecked).map(|text| Missed {
                     at_ms,
                     kind: MissedKind::Commits,
                     task_key: Some(work.project.task_key(task.number)),
@@ -704,6 +701,8 @@ impl CopySource {
                 }));
             }
         }
+        let mut missed = read(&self.store, move |reader| reader.missed_since(since)).await?;
+        missed.extend(in_git);
         let here = name_of_this_computer();
         missed.extend(taken_over.into_iter().map(|name| Missed {
             at_ms,
