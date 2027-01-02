@@ -734,7 +734,7 @@ async fn a_cloud_builder_with_an_unknown_model_is_reviewed_and_the_card_says_so(
     )
     .await;
     make_cloud_project(&fixture).await;
-    let mut crew_script = base_script("crew-session-{pid}", &json!([cloud_work_turn(&fixture)]));
+    let mut crew_script = base_script("crew-session-{unique}", &json!([cloud_work_turn(&fixture)]));
     crew_script["initialize"]["authStatus"] = json!(true);
     crew_script["authStatus"] = json!({"state":"authenticated"});
     crew_script["cloudConfigOptions"] = cloud_options();

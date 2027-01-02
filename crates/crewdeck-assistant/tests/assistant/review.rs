@@ -120,7 +120,7 @@ fn crew_script(
     advertised: &[&str],
     signed_in: bool,
 ) -> Value {
-    let mut script = base_script("crew-session-{pid}", builder_turns);
+    let mut script = base_script("crew-session-{unique}", builder_turns);
     let state = if signed_in {
         "authenticated"
     } else {
@@ -612,7 +612,7 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
     assert_eq!(reviewers.len(), 1);
     assert_eq!(reviewers[0].model, "opus");
     assert_eq!(reviewers[0].state, SessionState::Active);
-    let aliased_pid = crew_lines
+    let aliased_acp_session = crew_lines
         .iter()
         .filter(|line| line["type"] == "start")
         .filter(|line| {
@@ -624,9 +624,8 @@ async fn automatic_selection_skips_an_alias_that_resolves_to_the_builder_model()
             })
         })
         .nth(1)
-        .and_then(|line| line["pid"].as_u64())
+        .and_then(|line| line["sessionId"].as_str())
         .expect("aliased reviewer process");
-    let aliased_acp_session = format!("crew-session-{aliased_pid}");
     assert!(crew_lines.iter().any(|line| {
         line["type"] == "received"
             && line["message"]["method"] == "session/close"

@@ -385,7 +385,7 @@ fn reviewed_script() -> Value {
             "review":{"verdict":"looksGood","findings":[]}
         }}
     ]));
-    let mut script = base_script("crew-session-{pid}", &json!([builder]));
+    let mut script = base_script("crew-session-{unique}", &json!([builder]));
     script["initialize"]["authStatus"] = json!(true);
     script["authStatus"] = json!({"state":"authenticated"});
     script["configOptions"] = json!([{
