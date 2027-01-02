@@ -176,6 +176,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - Delete the service keys of taken over work in its settings before you press `Remove`, because crewdeck does not delete them from the key store of this computer and no longer lists them afterwards.
   The keys of the old computer also stay in its key store after it begins empty.
 - When the old computer never comes back, a message that it still kept for another computer is not named here and nothing sends it, so write it again.
+- What a crewmate or the assistant still does on the old computer in the moment when it hears of the take over can be missing from the list, also when the list is empty, so look at the task folders there before you delete them.
 - When crewdeck is closed during `Clone into...`, or the clone takes longer than 30 minutes, a half clone can stay in the chosen place, in a folder with the name of the repository: delete only that folder before you press `Clone into...` again.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.

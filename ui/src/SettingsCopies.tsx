@@ -163,7 +163,12 @@ function ProjectFolder({ computerId, project, actions }: ProjectFolderProps) {
 
 export function MissedList({ report }: { report: TakenOver }) {
   if (report.missed.length === 0) {
-    return <div className="settings-status detail">Everything there had reached the copy.</div>;
+    return (
+      <div className="settings-status detail">
+        As far as crewdeck could see when it stopped, everything on the old computer had reached the copy. Look at the task folders there before you
+        delete them.
+      </div>
+    );
   }
   return (
     <details className="missed-list">

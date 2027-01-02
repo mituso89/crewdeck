@@ -232,6 +232,17 @@ describe("work that was taken over", () => {
     expect(row?.querySelectorAll("button, input")).toHaveLength(0);
   });
 
+  it("asks to look at the task folders when the list is empty, on both computers", async () => {
+    const look = "Look at the task folders there before you delete them.";
+    const nothing = { ...report, missed: [] };
+    await render(takenOver({ working: true, told: true, there: nothing }));
+    expect(text()).toContain(look);
+    await act(async () => root.render(null));
+    copies = { holders: [], takenOver: nothing };
+    await render({ kind: "off" });
+    expect(text()).toContain(look);
+  });
+
   it("does not say that the old crewdeck is gone when it stopped without a list", async () => {
     await render(takenOver({ working: true, told: true, there: null }));
     expect(text()).toContain("mac-mini knows and has stopped.");
