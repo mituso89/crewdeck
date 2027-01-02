@@ -134,6 +134,7 @@ Nothing there is deleted:
 - Its project folders and the folders of its tasks stay as they are, also with edits that were not committed.
 
 The row here then shows what never reached the copy: newer commits, edits that were not committed, cards, answers, messages and tasks.
+A task is also named with `The copy may miss commits of this task; look at it on the old computer before you delete anything` when its own commits are the same, but origin now has more or fewer of the commits below them than when the copy was made, for example after its target branch was rewritten.
 It also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
 A message that [still waited there for another computer](runs-on.md#when-that-computer-is-out-of-reach) is named too: from the moment the old computer hears of the take over, nothing sends it any more, so write it again.
 Such a message can have arrived already when the other computer did not answer in time, so look there before you write it again.
@@ -154,7 +155,7 @@ Until it has heard from that computer once, it works but nothing leaves it:
   A merge card that you answer comes back with the reason.
 - No comment, state change or new work item goes to a ticket on Azure DevOps.
   A write that is asked for in this time ends with the reason, which the assistant and the history of the task give.
-  Afterwards the assistant sends a refused comment again, and what needs your yes, such as a state change or a new work item, comes back as a new card.
+  Afterwards, when crewdeck was not restarted again in between, the assistant sends a refused comment again, and what needs your yes, such as a state change or a new work item, comes back as a new card.
   A comment that was saved before crewdeck stopped, but never tried, waits and goes out by itself afterwards.
   Reading a ticket still works, and crewdeck still looks whether an earlier write arrived.
 - No crewmate in Devin's cloud is started, resumed or sent a message, because its work goes to `origin`.
@@ -162,7 +163,7 @@ Until it has heard from that computer once, it works but nothing leaves it:
   You can still interrupt or close such a crewmate.
   A session that was already at work in the cloud keeps working there, also while crewdeck is closed, and can still push.
 
-When it hears from the other computer, this ends by itself: the tasks go on, and the assistant is told to try again.
+When it hears from the other computer, this ends by itself: the tasks go on, and the assistant is told to try again what was refused since the last start of crewdeck here.
 So open crewdeck on this computer once after the other one was restarted.
 
 If the computer with the copy is gone for good, press `Forget this copy` in Settings > Computers on the computer that waits, or run `crewdeck-cli copies forget <id>` there.
@@ -195,6 +196,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - A task that is based on another task that is already finished cannot be brought back when the branch of that other task is gone: create a new task with the same brief from the main branch and cancel the old one.
 - After a take over, when a second target was already merged and crewdeck refuses to push a later fix for it because the branch `crewdeck/second/<task-id>` has commits that it did not push, check that nobody else pushed there, then delete that branch on origin and try again.
 - When a target branch is rewritten or deleted on origin and that computer breaks before it has fetched from origin again, the copy of a task can miss the commits that were only on that branch.
+- crewdeck does not remember a refused push, pull request, merge, shared card or ticket write across another restart: after a second restart before the other computer is heard, tell the assistant again yourself.
 - When a task starts from commits with a file such as `.env` that were not on origin when crewdeck last fetched, its commits are not in the copy until the next fetch finds them on origin, and the row names the task.
 - When taken over work cannot be opened, for example because the disk is full, its row stays until a start of crewdeck can open it, and its files are in the folder `taken-over` of the data folder.
 - While taken over work cannot be opened, the old computer does not hear of the take over, so do not add that computer again before a start has opened the work.

@@ -1363,6 +1363,46 @@ async fn a_resting_task_arrives_whole_after_its_target_branch_was_rewritten_on_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_task_whose_target_branch_was_rewritten_after_the_copy_is_named_by_the_old_computer() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let (store, git, task) = two.while_it_is_off().await;
+    store.close().await;
+    let worktree = two.side.data_dir().join("worktrees");
+    let worktree = worktree.join(task.id.to_string());
+    run_git(&worktree, &["checkout", "-q", "--", "hello.txt"]);
+    fs::remove_file(worktree.join(".env")).unwrap();
+    two.start_there_again();
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+
+    let other = two.side.path("other");
+    init_repo(&other);
+    commit_all(&other, &["--amend", "-m", "Another beginning"]);
+    let origin = two.side.path("origin.git").display().to_string();
+    let rewrite = ["push", "-q", "--force", &origin, "main", "main:dev"];
+    run_git(&other, &rewrite);
+    git.fetch_for_copied_work().await;
+    two.here.take_over(two.id).await.unwrap();
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let named: Vec<_> = missed
+        .iter()
+        .filter(|missed| missed.task_key.as_deref() == Some("HA-1"))
+        .map(|missed| missed.text.as_str())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "The copy may miss commits of this task; look at it on the old computer before you delete anything"
+        ],
+        "{missed:?}"
+    );
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_committed_any_more_once_the_list_of_the_old_computer_is_made() {
     let mut two = TwoComputers::with_a_copy().await;
     two.cut_the_power();

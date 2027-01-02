@@ -34,6 +34,7 @@ const MISSED_MOST: usize = 200;
 const NAME_MAX_CHARS: usize = 60;
 const SOME_COMPUTER: &str = "another computer";
 const STILL_AT_WORK: &str = "The assistant or a crewmate there had not ended when this list was made, so look at the task folders there before you delete them";
+const MAY_MISS_COMMITS: &str = "The copy may miss commits of this task; look at it on the old computer before you delete anything";
 const NO_MARK: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug)]
@@ -784,10 +785,10 @@ impl CopySource {
                 if now.is_none() && !work.with_commits.contains(&task.id) {
                     continue;
                 }
-                let arrived = now.is_some_and(|now| {
-                    works.iter().any(|there| {
-                        there.task_id == task.id && now.names_the_same_commits(&there.mark)
-                    })
+                let there = works.iter().find(|there| there.task_id == task.id);
+                let (arrived, may_miss) = now.zip(there).map_or((false, false), |(now, there)| {
+                    let arrived = now.names_the_same_commits(&there.mark);
+                    (arrived, arrived && now.mark != there.mark)
                 });
                 let seen = async {
                     let worktree = git.open_worktree(task.id).await?;
@@ -806,13 +807,15 @@ impl CopySource {
                     (false, true) => Some("Newer commits, and edits that were not committed"),
                 };
                 let lost = what.map(|what| format!("{what} in {}", task.title));
+                let may_miss = may_miss.then(|| MAY_MISS_COMMITS.to_owned());
                 let unchecked = (!checked).then(|| {
                     format!(
                         "The task folder of {} could not be checked, look at it before removing that computer's folder",
                         task.title
                     )
                 });
-                in_git.extend(lost.into_iter().chain(unchecked).map(|text| Missed {
+                let named = lost.into_iter().chain(may_miss).chain(unchecked);
+                in_git.extend(named.map(|text| Missed {
                     at_ms,
                     kind: MissedKind::Commits,
                     task_key: Some(work.project.task_key(task.number)),
