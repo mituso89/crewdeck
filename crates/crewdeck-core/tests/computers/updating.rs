@@ -309,7 +309,7 @@ async fn an_update_that_fails_there_says_why_and_can_be_pressed_again() {
 #[tokio::test]
 async fn a_cli_older_than_the_app_that_runs_there_is_named_with_its_command() {
     let only_the_cli =
-        r#"{"crewdeckLink":4,"version":"0.6.9","running":{"crewdeckLink":6,"version":"0.7.0"}}"#;
+        r#"{"crewdeckLink":5,"version":"0.6.9","running":{"crewdeckLink":7,"version":"0.7.0"}}"#;
     let side = side_that_answers(only_the_cli, &[app(r#"{"kind":"idle"}"#)]);
     let problem = side.problem().await;
     assert!(
@@ -343,22 +343,22 @@ async fn the_three_versions_decide_together_which_side_to_update() {
     use ToUpdate::{ItsCli, Nothing, OtherComputer, ThisComputer};
 
     for (cli, running, to_update) in [
-        (5, None, OtherComputer),
-        (5, Some(5), OtherComputer),
-        (5, Some(6), ItsCli),
-        (5, Some(7), ThisComputer),
-        (6, None, Nothing),
-        (6, Some(5), OtherComputer),
-        (6, Some(6), Nothing),
-        (6, Some(7), ThisComputer),
-        (7, None, ThisComputer),
-        (7, Some(5), ThisComputer),
-        (7, Some(6), ThisComputer),
-        (7, Some(7), ThisComputer),
+        (6, None, OtherComputer),
+        (6, Some(6), OtherComputer),
+        (6, Some(7), ItsCli),
+        (6, Some(8), ThisComputer),
+        (7, None, Nothing),
+        (7, Some(6), OtherComputer),
+        (7, Some(7), Nothing),
         (7, Some(8), ThisComputer),
+        (8, None, ThisComputer),
+        (8, Some(6), ThisComputer),
         (8, Some(7), ThisComputer),
-        (4, Some(5), OtherComputer),
-        (5, Some(4), OtherComputer),
+        (8, Some(8), ThisComputer),
+        (8, Some(9), ThisComputer),
+        (9, Some(8), ThisComputer),
+        (5, Some(6), OtherComputer),
+        (6, Some(5), OtherComputer),
     ] {
         let case = format!("cli {cli}, running {running:?}, {to_update:?}");
         let running = running.map_or_else(String::new, |link| {
@@ -434,7 +434,7 @@ async fn tries_to_take_over(hello: &'static str, answer: String, what_to_do: Opt
 
 #[tokio::test]
 async fn work_is_taken_over_only_when_the_last_answer_does_not_show_a_running_crewdeck() {
-    const SAME: &str = r#"{"crewdeckLink":6,"version":"0.7.0"}"#;
+    const SAME: &str = r#"{"crewdeckLink":7,"version":"0.7.0"}"#;
     const NEWER: &str = r#"{"crewdeckLink":99,"version":"9.9.9"}"#;
     let let_in = Some("turn on Let my other computers in");
     let update_here = Some("Update crewdeck on this computer");

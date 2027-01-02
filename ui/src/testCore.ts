@@ -77,6 +77,20 @@ const answerKinds: Record<CommandKind, CoreAnswer["kind"]> = {
   copies: "copies",
   forgetCopy: "copies",
   closeTakenOver: "copies",
+  answerWithProof: "card",
+  phones: "phones",
+  addPhone: "phoneCode",
+  letPhoneIn: "phones",
+  removePhone: "phones",
+  savePushKey: "phones",
+  removePushKey: "phones",
+  sendTestNotification: "phones",
+  setCrewLimits: "settings",
+  setMergeByItself: "settings",
+  reminders: "reminders",
+  createReminder: "reminders",
+  deleteReminder: "reminders",
+  setTicketWatch: "settings",
 };
 
 interface SentRequest {

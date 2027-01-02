@@ -11,8 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crewdeck_core::Host;
 use crewdeck_store::RequestStart;
 use crewdeck_types::{
-    AddDirection, AddProject, AppSwitch, CoreAnswer, CoreCommand, CoreReply, DeviceId, MoveTask,
-    NotificationProblem, OpenMovedTask, ProjectId, ScheduleId, SetAppSwitch, SubmitText, TaskId,
+    AddDirection, AddProject, AnswerCard, AnswerWithProof, AppSwitch, CardId, CoreAnswer,
+    CoreCommand, CoreReply, CreateReminder, DeviceId, LetPhoneIn, MoveTask, NotificationProblem,
+    OpenMovedTask, PhoneProof, PhoneRights, ProjectId, PushService, ReminderId, SavePushKey,
+    ScheduleId, SecretText, SetAppSwitch, SetCrewLimits, SetMergeByItself, SetTicketWatch,
+    SubmitText, TaskId,
 };
 
 #[path = "support/core.rs"]
@@ -234,7 +237,7 @@ async fn the_let_in_switch_is_off_until_it_is_turned_on() {
 }
 
 #[tokio::test]
-async fn a_policy_stops_moves_and_the_let_in_switch_but_nothing_else() {
+async fn a_policy_stops_moves_phones_and_the_let_in_switch_but_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("policy.json"),
@@ -260,6 +263,14 @@ async fn a_policy_stops_moves_and_the_let_in_switch_but_nothing_else() {
             project_id: ProjectId::new(),
             id: task_id,
         }),
+        CoreCommand::AddPhone,
+        CoreCommand::LetPhoneIn(LetPhoneIn {
+            device_id: DeviceId::new(),
+            rights: PhoneRights::Look,
+        }),
+        CoreCommand::SendTestNotification {
+            device_id: DeviceId::new(),
+        },
         let_in(true),
     ] {
         let kind = format!("{command:?}");
@@ -320,6 +331,86 @@ async fn an_unknown_task_or_schedule_is_refused_in_plain_words() {
     ] {
         let refused = core.answer(command).await.err().unwrap();
         assert_eq!(refused.message, words);
+    }
+    core.store.close().await;
+}
+
+fn commands_without_work_behind_them() -> Vec<CoreCommand> {
+    let device_id = DeviceId::new();
+    let project_id = ProjectId::new();
+    vec![
+        CoreCommand::AnswerWithProof(AnswerWithProof {
+            answer: AnswerCard {
+                card_id: CardId::new(),
+                option_id: Some("merge".to_owned()),
+                note: None,
+            },
+            proof: PhoneProof {
+                signed_at_ms: 1,
+                signature: "c2lnbmVk".to_owned(),
+            },
+        }),
+        CoreCommand::Phones,
+        CoreCommand::AddPhone,
+        CoreCommand::LetPhoneIn(LetPhoneIn {
+            device_id,
+            rights: PhoneRights::Act,
+        }),
+        CoreCommand::RemovePhone { device_id },
+        CoreCommand::SavePushKey(SavePushKey::Google {
+            service_account: SecretText::new("{}".to_owned()),
+        }),
+        CoreCommand::RemovePushKey {
+            push_service: PushService::Apple,
+        },
+        CoreCommand::SendTestNotification { device_id },
+        CoreCommand::SetAppSwitch(SetAppSwitch {
+            switch: AppSwitch::HideTitlesOnPhones,
+            on: true,
+        }),
+        CoreCommand::SetCrewLimits(SetCrewLimits {
+            crewmates: 2,
+            memory_floor_mb: 1024,
+        }),
+        CoreCommand::SetMergeByItself(SetMergeByItself {
+            project_id,
+            on: true,
+        }),
+        CoreCommand::Reminders,
+        CoreCommand::CreateReminder(CreateReminder {
+            project_id,
+            text: "call them".to_owned(),
+            remind_at_ms: 1,
+        }),
+        CoreCommand::DeleteReminder {
+            reminder_id: ReminderId::new(),
+        },
+        CoreCommand::SetTicketWatch(SetTicketWatch {
+            project_id,
+            on: true,
+        }),
+    ]
+}
+
+#[tokio::test]
+async fn a_request_without_work_behind_it_is_refused_in_plain_words_and_keeps_no_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open_core(dir.path(), Arc::<CountingHost>::default());
+    for command in commands_without_work_behind_them() {
+        let kind = format!("{command:?}");
+        let request = numbered(DeviceId::new(), command);
+        let refused = core.carry_out(request.clone()).await.err().unwrap();
+        assert_eq!(
+            refused.message, "this version of crewdeck cannot do this yet",
+            "{kind}"
+        );
+        let start = core
+            .store
+            .writer()
+            .start_request(request.device_id, request.id)
+            .await
+            .unwrap();
+        assert_eq!(start, RequestStart::New, "{kind}");
     }
     core.store.close().await;
 }

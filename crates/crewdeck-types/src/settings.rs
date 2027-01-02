@@ -58,6 +58,7 @@ pub enum AppSwitch {
     NotifyCards,
     StayAwake,
     LetComputersIn,
+    HideTitlesOnPhones,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -141,6 +142,20 @@ pub struct SetWorkerLocation {
 pub struct SetFinishMode {
     pub project_id: ProjectId,
     pub finish_mode: FinishMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetCrewLimits {
+    pub crewmates: u32,
+    pub memory_floor_mb: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMergeByItself {
+    pub project_id: ProjectId,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

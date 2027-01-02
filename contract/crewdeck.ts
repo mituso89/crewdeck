@@ -109,7 +109,12 @@ export interface AnswerCard {
   note?: string | null;
 }
 
-export type AppSwitch = "notifyCards" | "stayAwake" | "letComputersIn";
+export interface AnswerWithProof {
+  answer: AnswerCard;
+  proof: PhoneProof;
+}
+
+export type AppSwitch = "notifyCards" | "stayAwake" | "letComputersIn" | "hideTitlesOnPhones";
 
 export interface Attachment {
   id: AttachmentId;
@@ -314,7 +319,10 @@ export type CoreAnswer =
   | { kind: "hooks"; value: Hook[] }
   | { kind: "addedHook"; value: AddedHook }
   | { kind: "serviceKeys"; value: ServiceKey[] }
-  | { kind: "copies"; value: CopiesView };
+  | { kind: "copies"; value: CopiesView }
+  | { kind: "phones"; value: PhonesView }
+  | { kind: "phoneCode"; value: PhoneCode }
+  | { kind: "reminders"; value: Reminder[] };
 
 export type CoreCommand =
   | { kind: "snapshot" }
@@ -390,7 +398,21 @@ export type CoreCommand =
   | { kind: "deleteServiceKey"; input: { serviceKeyId: ServiceKeyId } }
   | { kind: "copies" }
   | { kind: "forgetCopy"; input: { deviceId: DeviceId } }
-  | { kind: "closeTakenOver" };
+  | { kind: "closeTakenOver" }
+  | { kind: "answerWithProof"; input: AnswerWithProof }
+  | { kind: "phones" }
+  | { kind: "addPhone" }
+  | { kind: "letPhoneIn"; input: LetPhoneIn }
+  | { kind: "removePhone"; input: { deviceId: DeviceId } }
+  | { kind: "savePushKey"; input: SavePushKey }
+  | { kind: "removePushKey"; input: { pushService: PushService } }
+  | { kind: "sendTestNotification"; input: { deviceId: DeviceId } }
+  | { kind: "setCrewLimits"; input: SetCrewLimits }
+  | { kind: "setMergeByItself"; input: SetMergeByItself }
+  | { kind: "reminders" }
+  | { kind: "createReminder"; input: CreateReminder }
+  | { kind: "deleteReminder"; input: { reminderId: ReminderId } }
+  | { kind: "setTicketWatch"; input: SetTicketWatch };
 
 export type CoreReply =
   | { kind: "done"; answer: CoreAnswer }
@@ -401,6 +423,12 @@ export interface CoreRequest {
   id: RequestId;
   deviceId: DeviceId;
   command: CoreCommand;
+}
+
+export interface CreateReminder {
+  projectId: ProjectId;
+  text: string;
+  remindAtMs: number;
 }
 
 export interface CreateSchedule {
@@ -634,6 +662,11 @@ export interface LeavingProject {
   schedules: number;
 }
 
+export interface LetPhoneIn {
+  deviceId: DeviceId;
+  rights: PhoneRights;
+}
+
 export type LocalMergeAction = "land" | "discard";
 
 export interface MergeFile {
@@ -835,6 +868,39 @@ export interface OtherConversation {
   conversation: Conversation;
 }
 
+export interface Phone {
+  deviceId: DeviceId;
+  name: string;
+  rights: PhoneRights;
+  joinedAtMs: number;
+  lastSeenAtMs: number;
+  notifications?: PhoneNotifications | null;
+}
+
+export interface PhoneCode {
+  address: string;
+  code: string;
+  expiresAtMs: number;
+}
+
+export interface PhoneNotifications {
+  pushService: PushService;
+  lastShownAtMs?: number | null;
+}
+
+export interface PhoneProof {
+  signedAtMs: number;
+  signature: string;
+}
+
+export type PhoneRights = "look" | "act";
+
+export interface PhonesView {
+  phones: Phone[];
+  waiting: WaitingPhone[];
+  pushKeys: PushService[];
+}
+
 export type PictureSupport =
   | { type: "accepted" }
   | { type: "refused"; reason: string }
@@ -897,11 +963,23 @@ export type PullRequestEnd = "closed" | "merged";
 
 export type PullRequestNeed = "merge" | "failedCheck" | "conflict" | "review" | "closed" | "finish" | "attention";
 
+export type PushService = "apple" | "google";
+
 export interface RememberedCommand {
   projectId: ProjectId;
   command: string;
   createdAtMs: number;
 }
+
+export interface Reminder {
+  id: ReminderId;
+  projectId: ProjectId;
+  text: string;
+  remindAtMs: number;
+  createdAtMs: number;
+}
+
+export type ReminderId = string;
 
 export interface RemoveProject {
   projectId: ProjectId;
@@ -946,6 +1024,10 @@ export interface SaveCodeHost {
   address: string;
   token: string;
 }
+
+export type SavePushKey =
+  | { kind: "apple"; teamId: string; keyId: string; privateKey: string }
+  | { kind: "google"; serviceAccount: string };
 
 export interface SavedStart {
   fromTaskId: TaskId;
@@ -1012,6 +1094,11 @@ export interface SetCheckMinutes {
   minutes: number;
 }
 
+export interface SetCrewLimits {
+  crewmates: number;
+  memoryFloorMb: number;
+}
+
 export interface SetFinishMode {
   projectId: ProjectId;
   finishMode: FinishMode;
@@ -1025,6 +1112,11 @@ export interface SetHookEnabled {
 export interface SetKeyBindings {
   bindings: KeyBinding[];
   reset: string[];
+}
+
+export interface SetMergeByItself {
+  projectId: ProjectId;
+  on: boolean;
 }
 
 export interface SetProjectAgent {
@@ -1065,6 +1157,11 @@ export interface SetTicketSettings {
   projectId: ProjectId;
   address: string;
   sendComments: boolean;
+}
+
+export interface SetTicketWatch {
+  projectId: ProjectId;
+  on: boolean;
 }
 
 export interface SetWorkerLocation {
@@ -1353,6 +1450,11 @@ export interface WaitingMessage {
   problem?: string | null;
   mayHaveArrived: boolean;
   createdAtMs: number;
+}
+
+export interface WaitingPhone {
+  deviceId: DeviceId;
+  name: string;
 }
 
 export type Weekday = "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday";

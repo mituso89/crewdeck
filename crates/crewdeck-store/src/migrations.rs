@@ -2,7 +2,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{Error, Result};
 
-const MIGRATIONS: [&str; 41] = [
+const MIGRATIONS: [&str; 46] = [
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_inbox.sql"),
     include_str!("../migrations/0003_ui.sql"),
@@ -44,6 +44,11 @@ const MIGRATIONS: [&str; 41] = [
     include_str!("../migrations/0039_copies.sql"),
     include_str!("../migrations/0040_second_target.sql"),
     include_str!("../migrations/0041_tickets.sql"),
+    include_str!("../migrations/0042_phones.sql"),
+    include_str!("../migrations/0043_phone_notifications.sql"),
+    include_str!("../migrations/0044_limits_and_merging.sql"),
+    include_str!("../migrations/0045_reports_and_comments.sql"),
+    include_str!("../migrations/0046_reminders_and_ticket_watch.sql"),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;

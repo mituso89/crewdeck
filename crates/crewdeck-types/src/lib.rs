@@ -17,9 +17,11 @@ mod inbox;
 mod ipc;
 mod keyboard;
 mod moving;
+mod phone;
 mod program_env;
 mod project;
 mod remembered;
+mod reminder;
 mod request;
 mod review;
 mod runs_on;
@@ -78,8 +80,8 @@ pub use hook::{
 };
 pub use ids::{
     AgentSessionId, AttachmentId, CardId, CheckId, CodeHostId, ComputerId, DeviceId, DirectionId,
-    HookId, HookMessageId, InboxMessageId, ProjectId, RequestId, ScheduleId, ServiceKeyId, TaskId,
-    TicketWriteId, TimerId,
+    HookId, HookMessageId, InboxMessageId, ProjectId, ReminderId, RequestId, ScheduleId,
+    ServiceKeyId, TaskId, TicketWriteId, TimerId,
 };
 pub use inbox::{FiredTimer, InboxMessage, InboxMessageBody, InboxRecipient, Timer};
 pub use ipc::{
@@ -92,13 +94,18 @@ pub use moving::{
     MovedHere, MovedTask, MovedTasks, MovedTasksProblem, OpenMovedTask, RepoVisibility,
     ThroughGithub, moved_here, unsettled_move,
 };
+pub use phone::{
+    AnswerWithProof, LetPhoneIn, Phone, PhoneCode, PhoneNotifications, PhoneProof, PhoneRights,
+    PhonesView, PushService, SavePushKey, WaitingPhone,
+};
 pub use program_env::{EnvChange, clean_program_env, program_env};
 pub use project::{CareLevel, FinishMode, Project, WorkerLocation, project_key};
 pub use remembered::{
     AllowAndRemember, CommandRefusal, ProjectCommand, RememberedCommand, check_rememberable,
     command_path_parts,
 };
-pub use request::{CoreCommand, CoreRequest};
+pub use reminder::{CreateReminder, Reminder};
+pub use request::{CoreCommand, CoreRequest, PhoneRequest};
 pub use review::{
     BuilderModel, Review, ReviewFinding, ReviewRequest, ReviewVerdict, SessionModels,
     builder_model_identity, builder_models, builder_session, built_with_model, can_run_limited,
@@ -127,15 +134,15 @@ pub use service_key::{
 pub use session::{AgentKind, AgentSession, SessionRole, SessionState, UNKNOWN_MODEL};
 pub use settings::{
     AddProject, AgentModel, AgentModelOption, AgentStatus, AgentStatusView, AppSwitch, KeyState,
-    NotificationProblem, RemoveProject, SetAppSwitch, SetAssistantAgent, SetFinishMode,
-    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
-    SetReviewerAgent, SetWorkerLocation, SettingsView,
+    NotificationProblem, RemoveProject, SetAppSwitch, SetAssistantAgent, SetCrewLimits,
+    SetFinishMode, SetMergeByItself, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetWorkerLocation, SettingsView,
 };
 pub use share::{CardSharing, SetShareCards, ShareCard, SharePreview, SharedCard};
 pub use task::{Task, TaskState, TaskSummary, UnknownVariant};
 pub use ticket::{
     ITERATION_OPTION_PREFIX, KEEP_FROM_TICKET_OPTION, SEND_TO_TICKET_OPTION, SetTicketSettings,
-    TicketSettings, TicketWriteKind, TicketWriteResult,
+    SetTicketWatch, TicketSettings, TicketWriteKind, TicketWriteResult,
 };
 pub use update::{UpdateBlock, UpdateStep, UpdateView};
 

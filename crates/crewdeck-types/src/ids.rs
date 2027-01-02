@@ -69,3 +69,4 @@ id_type!(RequestId);
 id_type!(DeviceId);
 id_type!(ComputerId);
 id_type!(TicketWriteId);
+id_type!(ReminderId);

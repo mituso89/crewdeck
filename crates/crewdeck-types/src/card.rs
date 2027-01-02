@@ -44,6 +44,11 @@ impl CardPurpose {
         matches!(self, Self::Decision | Self::Note)
     }
 
+    #[must_use]
+    pub fn needs_proof(self) -> bool {
+        matches!(self, Self::Permission | Self::Merge)
+    }
+
     pub fn from_db_str(value: &str) -> Option<Self> {
         match value {
             "decision" => Some(Self::Decision),
@@ -87,4 +92,17 @@ pub struct DecisionOption {
     pub label: String,
     #[serde(default)]
     pub recommended: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CardPurpose;
+
+    #[test]
+    fn only_merges_and_permissions_need_proof_from_a_phone() {
+        assert!(CardPurpose::Merge.needs_proof());
+        assert!(CardPurpose::Permission.needs_proof());
+        assert!(!CardPurpose::Decision.needs_proof());
+        assert!(!CardPurpose::Note.needs_proof());
+    }
 }
