@@ -217,6 +217,53 @@ async fn more_than_thirty_runs_in_ten_minutes_pause_a_hook() {
 }
 
 #[tokio::test]
+async fn ten_failures_stop_what_a_hook_paused_for_too_many_runs_still_has_waiting() {
+    let fixture = Fixture::new().await;
+    let hook = fixture.hook(HookKind::Script).await;
+    fixture.queue(&hook, HOOK_RUNS_BEFORE_PAUSE + 1).await;
+    let waiting = || {
+        let runs = fixture.runs();
+        runs.iter().filter(|run| run.succeeded.is_none()).count()
+    };
+    for left in
+        (HOOK_RUNS_BEFORE_PAUSE - HOOK_FAILURES_BEFORE_PAUSE + 1..HOOK_RUNS_BEFORE_PAUSE).rev()
+    {
+        fixture.fail_next().await;
+        assert_eq!(waiting(), left);
+    }
+    assert_eq!(
+        fixture.stored()[0].paused_reason.as_deref(),
+        Some("it ran more than 30 times in 10 minutes")
+    );
+    fixture.fail_next().await;
+    assert_eq!(waiting(), 0);
+    assert_eq!(
+        fixture.stored()[0].paused_reason.as_deref(),
+        Some("it failed 10 times in a row")
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_fails_after_the_user_turned_the_hook_off_does_not_count_as_a_pause() {
+    let fixture = Fixture::new().await;
+    let hook = fixture.hook(HookKind::Script).await;
+    fixture.queue(&hook, HOOK_FAILURES_BEFORE_PAUSE).await;
+    for _ in 1..HOOK_FAILURES_BEFORE_PAUSE {
+        fixture.fail_next().await;
+    }
+    let writer = fixture.store.writer();
+    let last = fixture.runs().remove(0).id;
+    writer.start_hook_run(last).await.unwrap().unwrap();
+    writer.set_hook_enabled(hook.id, false).await.unwrap();
+    let detail = "no".to_owned();
+    writer
+        .finish_hook_run(last, HookOutcome::Failed { detail })
+        .await
+        .unwrap();
+    assert_eq!(fixture.stored()[0].paused_reason, None);
+}
+
+#[tokio::test]
 async fn turning_a_hook_off_ends_what_was_still_waiting() {
     let fixture = Fixture::new().await;
     let hook = fixture.hook(HookKind::Webhook).await;
