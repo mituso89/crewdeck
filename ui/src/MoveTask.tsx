@@ -16,6 +16,7 @@ import {
 } from "./moving";
 import { OthersContext, seenText } from "./others";
 import { keptReceipt, movedReceipt, movedToReceipt } from "./receipt";
+import { useWaitsForCopy } from "./useWaitsForCopy";
 
 interface ChoiceRowProps {
   title: string;
@@ -95,6 +96,7 @@ export function MoveTask({ record, taskKey, computer, now, onMoved, onTried, onL
   );
   const taskId = record.task.id;
   const from = computer?.id ?? null;
+  const waitsForCopy = useWaitsForCopy(taskId);
 
   const load = useCallback(async (): Promise<LookedMove> => {
     if (chosen?.kind !== "computer") {
@@ -146,6 +148,7 @@ export function MoveTask({ record, taskKey, computer, now, onMoved, onTried, onL
       destination={chosen}
       here={computer?.name ?? null}
       crewStopped={record.sessions.every((session) => session.state === "closed")}
+      waitsForCopy={waitsForCopy}
       load={load}
       onMove={move}
       keeping={unfinished?.kind === "computer" ? { target: unfinished.name, keep } : null}

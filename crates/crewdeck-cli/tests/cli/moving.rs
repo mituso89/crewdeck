@@ -1,8 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
+use crewdeck_core::{CopyAnswer, CopyAsk};
 use crewdeck_types::{
-    CommandError, ComputerId, ComputerMoveResult, ComputerMoveView, MoveRoute, MoveToComputer,
-    TaskEventKind, TaskId, TaskRecord, TaskState, moved_here, unsettled_move,
+    CommandError, ComputerCopy, ComputerId, ComputerMoveResult, ComputerMoveView, MoveRoute,
+    MoveToComputer, TaskEventKind, TaskId, TaskRecord, TaskState, moved_here, unsettled_move,
 };
 
 use super::copies::computers_of;
@@ -621,4 +622,88 @@ async fn git_lfs_files_that_would_stay_behind_leave_the_task_open() {
     assert_eq!(lab.near.record(lab.task).task.state, TaskState::Running);
     assert!(lab.near.work_of(lab.task).join("model.bin").exists());
     assert_eq!(lab.far.tasks(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_live_copy_has_the_task_before_the_source_closes_it() {
+    let lab = Lab::open().await;
+    lab.computers.set_copy(lab.far_id, true).await.unwrap();
+    let mut changes = lab.computers.subscribe();
+    let copied = async {
+        while !lab
+            .computers
+            .list()
+            .iter()
+            .any(|one| one.id == lab.far_id && matches!(one.copy, ComputerCopy::InSync { .. }))
+        {
+            changes.changed().await.unwrap();
+        }
+    };
+    tokio::time::timeout(WAIT, copied).await.unwrap();
+    let waits = lab.computers.subscribe_waits_for_copy();
+
+    lab.press(lab.route(Some(lab.near_id), Some(lab.far_id)))
+        .await
+        .unwrap();
+
+    let copies = lab.near.path("here/copies").join(lab.far_id.to_string());
+    let list: Value = serde_json::from_slice(&fs::read(copies.join("copy.json")).unwrap()).unwrap();
+    let copy = copies.join(format!("{}.db", list["copy"].as_str().unwrap()));
+    let copied = crewdeck_store::Reader::open(copy).unwrap();
+    let copied: Vec<_> = copied.all_tasks().unwrap();
+    assert_eq!(
+        copied.iter().map(|task| task.id).collect::<Vec<_>>(),
+        lab.far.tasks()
+    );
+    lab.assert_moved();
+    assert!(waits.has_changed().unwrap());
+    assert_eq!(*waits.borrow(), None);
+    lab.computers.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_over_while_the_copy_catches_up_leaves_the_source_locked() {
+    let lab = Lab::open().await;
+    let mine = lab.near.path("mine").display().to_string();
+    let remote = lab.near.path("harbor.git").display().to_string();
+    run_git(lab.near.dir.path(), &["clone", "-q", &remote, "mine"]);
+    let writer = lab.here.store.writer();
+    writer.create_project("harbor", mine).await.unwrap();
+    let laptop = DeviceId::new();
+    let start = CopyAsk::Start {
+        name: "laptop".to_owned(),
+        have: None,
+    };
+    let Ok(CopyAnswer::Plan { plan }) = lab.here.copies.answer(laptop, start).await else {
+        panic!("no plan");
+    };
+    let took_over = CopyAsk::TookOver {
+        of: plan.device_id,
+        name: "laptop".to_owned(),
+        number: 1,
+        copied_at_ms: None,
+        works: Vec::new(),
+    };
+    let route = lab.route(Some(lab.near_id), None);
+    let mut waits = lab.computers.subscribe_waits_for_copy();
+
+    let (moved, ()) = tokio::join!(lab.press(route), async {
+        let waiting = waits.wait_for(|task| *task == Some(lab.task));
+        tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
+        assert!(lab.is_locked());
+        let heard = lab.here.copies.answer(laptop, took_over).await;
+        assert!(matches!(heard, Ok(CopyAnswer::Stopped { .. })));
+        lab.here.copies.forget_holder(laptop).await.unwrap();
+    });
+
+    for said in [message(moved), message(lab.look(route).await)] {
+        assert!(said.starts_with("laptop took over the work of"), "{said}");
+        assert!(said.contains("keep the task where it was"), "{said}");
+    }
+    assert!(lab.is_locked());
+    assert!(lab.near.work_of(lab.task).exists());
+    assert_eq!(
+        lab.here.store.reader().unwrap().all_tasks().unwrap().len(),
+        1
+    );
 }

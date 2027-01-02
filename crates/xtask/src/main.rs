@@ -12,15 +12,15 @@ use crewdeck_types::{
     ComputerMoveView, ComputerSignIns, ComputerView, Conversation, CoreReply, CoreRequest,
     CreateSchedule, Direction, DroppedFiles, FileDrag, HookMessage, InboxMessage, KeyBinding,
     KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MessageSent, MessageTo,
-    MoveResult, MoveTask, MoveToComputer, MoveView, MovedTasks, NotificationsChanged,
-    OpenMovedTask, OtherComputer, OtherConversation, PictureSupport, Project, ProjectCheck,
-    ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey, SaveCodeHost, Schedule,
-    ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
-    SetKeyBindings, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
-    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetWorkerLocation,
-    SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged, SubmitText, Task,
-    TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateComputer, UpdateDirection, UpdateView,
-    UpdatedComputer, WaitingMessage,
+    MoveResult, MoveTask, MoveToComputer, MoveView, MoveWaitsForCopy, MovedTasks,
+    NotificationsChanged, OpenMovedTask, OtherComputer, OtherConversation, PictureSupport, Project,
+    ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey,
+    SaveCodeHost, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
+    SetFinishMode, SetHookEnabled, SetKeyBindings, SetProjectAgent, SetProjectBuilderModel,
+    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards,
+    SetWorkerLocation, SettingsView, ShareCard, Snapshot, StartupView, SteerTask, StoreChanged,
+    SubmitText, Task, TaskEvent, TaskRecord, TaskStartedAgain, Timer, UpdateComputer,
+    UpdateDirection, UpdateView, UpdatedComputer, WaitingMessage,
 };
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -113,6 +113,7 @@ fn schema_document() -> Value {
     generator.subschema_for::<ComputerMoveView>();
     generator.subschema_for::<MoveToComputer>();
     generator.subschema_for::<ComputerMoveResult>();
+    generator.subschema_for::<MoveWaitsForCopy>();
     generator.subschema_for::<StartupView>();
     generator.subschema_for::<StoreChanged>();
     generator.subschema_for::<NotificationsChanged>();

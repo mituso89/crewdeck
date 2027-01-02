@@ -173,14 +173,27 @@ impl CopySource {
         Err(refused(self.why_stopped()))
     }
 
+    pub(crate) fn refuse_arrival_when_stopped(&self) -> Result<(), CommandError> {
+        if !*self.stopped.borrow() {
+            return Ok(());
+        }
+        let (by, here) = (self.stopped_by(), name_of_this_computer());
+        Err(refused(format!(
+            "{by} took over the work of {here}, so crewdeck stopped there and cannot say who has this task now. Look for the task in the work that {by} took over. If it is there, go on with it there and leave this one locked. If it is not there, keep the task where it was."
+        )))
+    }
+
     pub(crate) async fn hold_stopping(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.stopping.lock().await
     }
 
+    fn stopped_by(&self) -> String {
+        self.report()
+            .map_or_else(|| SOME_COMPUTER.to_owned(), |report| report.by)
+    }
+
     fn why_stopped(&self) -> String {
-        let by = self
-            .report()
-            .map_or_else(|| SOME_COMPUTER.to_owned(), |report| report.by);
+        let by = self.stopped_by();
         format!(
             "{by} took over the work of this computer, so crewdeck stopped here. Go on with the work there."
         )
@@ -231,29 +244,40 @@ impl CopySource {
                 .store(!*self.stopped.borrow(), Ordering::Release);
             return Err(stays);
         }
-        let asked = Instant::now();
-        let holders = self
-            .holders()
+        self.wait_for_copy()
             .await
             .map_err(|error| StaysHere(error.message))?;
-        let is_behind = || {
-            let heard = self.heard();
-            holders
-                .iter()
-                .filter_map(|holder| heard.get(&holder.device_id))
-                .any(|heard| {
-                    heard.at.elapsed() < REACHED_WITHIN
-                        && heard.has_all_until.is_none_or(|until| until < asked)
-                })
-        };
-        if !is_behind() {
+        self.may_leave().await
+    }
+
+    fn are_behind(&self, holders: &[HeldCopy], since: Instant) -> bool {
+        let heard = self.heard();
+        holders
+            .iter()
+            .filter_map(|holder| heard.get(&holder.device_id))
+            .any(|heard| {
+                heard.at.elapsed() < REACHED_WITHIN
+                    && heard.has_all_until.is_none_or(|until| until < since)
+            })
+    }
+
+    pub(crate) async fn copy_is_behind(&self) -> Result<bool, CommandError> {
+        let now = Instant::now();
+        Ok(self.are_behind(&self.holders().await?, now))
+    }
+
+    pub(crate) async fn wait_for_copy(&self) -> Result<(), CommandError> {
+        let asked = Instant::now();
+        let holders = self.holders().await?;
+        if !self.are_behind(&holders, asked) {
             return Ok(());
         }
         let mut kept = self.kept.subscribe();
         self.wanted.send_modify(|times| *times += 1);
-        let newer_copy = async { while is_behind() && kept.changed().await.is_ok() {} };
+        let newer_copy =
+            async { while self.are_behind(&holders, asked) && kept.changed().await.is_ok() {} };
         let _ = tokio::time::timeout(COPY_WAIT, newer_copy).await;
-        self.may_leave().await
+        Ok(())
     }
 
     async fn note_heard(&self, device_id: DeviceId) -> Result<(), CommandError> {

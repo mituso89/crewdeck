@@ -9,8 +9,8 @@ use crewdeck_forge::Forge;
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
     AddProject, AgentKind, AppSwitch, CardId, CommandError, CoreAnswer, CoreCommand, DeviceId,
-    DirectMoveStep, KeyState, Keys, NotificationProblem, RequestId, SetAppSwitch, SettingsView,
-    TaskId, UpdateView,
+    DirectMoveAnswer, DirectMoveStep, KeyState, Keys, NotificationProblem, RequestId, SetAppSwitch,
+    SettingsView, TaskId, UpdateView,
 };
 use tokio::sync::watch;
 
@@ -266,6 +266,42 @@ impl Core {
         })
     }
 
+    async fn direct_move(&self, step: DirectMoveStep) -> Result<DirectMoveAnswer, CommandError> {
+        let crew = self.crew.borrow().clone();
+        let answer = match step {
+            DirectMoveStep::Open { .. } => {
+                let _stopping = self.copies.hold_stopping().await;
+                self.copies.refuse_arrival_when_stopped()?;
+                self.mover.direct(crew, step).await?
+            }
+            DirectMoveStep::Settle { .. } => {
+                let answer = self.mover.direct(crew, step).await?;
+                self.copies.refuse_arrival_when_stopped()?;
+                answer
+            }
+            DirectMoveStep::WaitForCopy { .. } => {
+                if let Err(error) = self.copies.wait_for_copy().await {
+                    eprintln!(
+                        "crewdeck: a moved task did not wait for the copy: {}",
+                        error.message
+                    );
+                }
+                let answer = self.mover.direct(crew, step).await?;
+                self.copies.refuse_arrival_when_stopped()?;
+                return Ok(answer);
+            }
+            step => {
+                self.copies.refuse_when_stopped()?;
+                return self.mover.direct(crew, step).await;
+            }
+        };
+        let is_opened = matches!(answer, DirectMoveAnswer::Opened { .. });
+        if is_opened && matches!(self.copies.copy_is_behind().await, Ok(true)) {
+            return Ok(DirectMoveAnswer::CopyIsBehind);
+        }
+        Ok(answer)
+    }
+
     pub(crate) async fn act(&self, command: CoreCommand) -> Result<Outcome, CommandError> {
         if Look::after(&command).is_some() {
             self.copies.refuse_when_stopped()?;
@@ -321,17 +357,7 @@ impl Core {
                 CoreAnswer::MoveResult(self.mover.move_task(crew, &input).await?)
             }
             CoreCommand::MovedTasks => CoreAnswer::MovedTasks(self.mover.moved_tasks().await?),
-            CoreCommand::DirectMove(step) => {
-                let _stopping = match &step {
-                    DirectMoveStep::Open { .. } => Some(self.copies.hold_stopping().await),
-                    _ => None,
-                };
-                if !matches!(step, DirectMoveStep::Settle { .. }) {
-                    self.copies.refuse_when_stopped()?;
-                }
-                let crew = self.crew.borrow().clone();
-                CoreAnswer::DirectMove(self.mover.direct(crew, step).await?)
-            }
+            CoreCommand::DirectMove(step) => CoreAnswer::DirectMove(self.direct_move(step).await?),
             CoreCommand::OpenMovedTask(input) => {
                 CoreAnswer::TaskStarted(self.mover.open(input).await?)
             }

@@ -7,6 +7,7 @@ use crewdeck_types::{
     DeviceId, DirectMoveAnswer, DirectMoveStep, MovePlace, MovePreview, MoveRoute, MoveStart,
     MoveTarget, MoveToComputer, ProjectId, TaskId,
 };
+use tokio::sync::watch;
 
 use super::Computers;
 use super::place::Place;
@@ -35,7 +36,16 @@ enum Work {
     },
 }
 
+struct WaitShown<'a>(&'a watch::Sender<Option<TaskId>>);
+
+impl Drop for WaitShown<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
+}
+
 struct Sent<'a> {
+    waits_for_copy: &'a watch::Sender<Option<TaskId>>,
     source: &'a End<'a>,
     target: &'a End<'a>,
     task_id: TaskId,
@@ -111,16 +121,41 @@ impl End<'_> {
         }
     }
 
-    async fn settle(&self, id: TaskId, commit: &str) -> Result<Option<String>, CommandError> {
-        let step = DirectMoveStep::Settle {
-            id,
-            commit: commit.to_owned(),
-        };
-        match self.ask(step).await? {
+    async fn arrived(
+        &self,
+        waits_for_copy: &watch::Sender<Option<TaskId>>,
+        id: TaskId,
+        commit: &str,
+        step: DirectMoveStep,
+    ) -> Result<Option<String>, CommandError> {
+        let mut answer = self.ask(step).await?;
+        if answer == DirectMoveAnswer::CopyIsBehind {
+            waits_for_copy.send_replace(Some(id));
+            let _shown = WaitShown(waits_for_copy);
+            let step = DirectMoveStep::WaitForCopy {
+                id,
+                commit: commit.to_owned(),
+            };
+            answer = self.ask(step).await?;
+        }
+        match answer {
             DirectMoveAnswer::Opened { key, .. } => Ok(Some(plain(&key))),
             DirectMoveAnswer::NotOpened => Ok(None),
             _ => Err(self.odd_answer()),
         }
+    }
+
+    async fn settle(
+        &self,
+        waits_for_copy: &watch::Sender<Option<TaskId>>,
+        id: TaskId,
+        commit: &str,
+    ) -> Result<Option<String>, CommandError> {
+        let step = DirectMoveStep::Settle {
+            id,
+            commit: commit.to_owned(),
+        };
+        self.arrived(waits_for_copy, id, commit, step).await
     }
 
     async fn forget_what_arrived(&self, id: TaskId, commit: &str) {
@@ -204,10 +239,10 @@ impl Sent<'_> {
             commit: self.commit.to_owned(),
             project_id,
         };
-        match self.target.ask(step).await? {
-            DirectMoveAnswer::Opened { key, .. } => Ok(plain(&key)),
-            _ => Err(self.target.odd_answer()),
-        }
+        self.target
+            .arrived(self.waits_for_copy, self.task_id, self.commit, step)
+            .await?
+            .ok_or_else(|| self.target.odd_answer())
     }
 
     async fn hand_over(&self, size: u64, project_id: ProjectId) -> Result<String, Failed> {
@@ -225,12 +260,16 @@ impl Sent<'_> {
                 error
             }
             Failed::WhileOpening(error) => {
-                match self.target.settle(self.task_id, self.commit).await {
+                let settled = self
+                    .target
+                    .settle(self.waits_for_copy, self.task_id, self.commit)
+                    .await;
+                match settled {
                     Ok(Some(key)) => return Ok(key),
                     Ok(None) => error,
                     Err(_) => {
                         return Err(refused(format!(
-                            "{} crewdeck could not find out whether {name} opened the task, so it stays locked. Press Move to a computer again when {name} can be reached.",
+                            "{} crewdeck could not find out whether {name} opened the task, so it stays locked. Press Move to a computer again to ask {name} once more.",
                             sentence(&error.message)
                         )));
                     }
@@ -258,6 +297,11 @@ fn sentence(text: &str) -> String {
 }
 
 impl Computers {
+    #[must_use]
+    pub fn subscribe_waits_for_copy(&self) -> watch::Receiver<Option<TaskId>> {
+        self.waits_for_copy.subscribe()
+    }
+
     pub async fn look_at_move(
         &self,
         core: &Core,
@@ -332,6 +376,7 @@ impl Computers {
             _ => return Err(source.odd_answer()),
         };
         let sent = Sent {
+            waits_for_copy: &self.waits_for_copy,
             source: &source,
             target: &target,
             task_id,
@@ -379,7 +424,9 @@ impl Computers {
                 }
                 DirectMoveAnswer::OnItsWay { start } => {
                     let target = self.target_of(core, &start)?;
-                    let settled = target.settle(task_id, &start.commit).await;
+                    let settled = target
+                        .settle(&self.waits_for_copy, task_id, &start.commit)
+                        .await;
                     let opened = settled.map_err(|error| {
                         refused(format!(
                             "{} This task was being moved to {}, and crewdeck does not know whether it arrived.",

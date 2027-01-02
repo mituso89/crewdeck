@@ -22,15 +22,17 @@ use crewdeck_core::{
     AgentProfiles, Computers, CopyAnswer, CopyAsk, Core, CoreParts, Host, MemorySecretStore,
     SshSetup, open_store,
 };
-use crewdeck_store::Store;
+use crewdeck_store::{NewMovedTask, Store};
 #[cfg(unix)]
 use crewdeck_types::SubmitText;
 use crewdeck_types::{
     AddDirection, ComputerId, CoreAnswer, CoreCommand, CoreReply, DeviceId, DirectMoveAnswer,
-    DirectMoveStep, InboxMessageBody, InboxRecipient, NotificationProblem, ProjectId, TakenOver,
-    TaskId, TaskState,
+    DirectMoveStep, InboxMessageBody, InboxRecipient, MovedHere, NotificationProblem, ProjectId,
+    SavedStart, TakenOver, TaskId, TaskState, moved_here,
 };
 use numbered_requests::numbered;
+
+const CARRIED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn direction(text: &str) -> CoreCommand {
     CoreCommand::AddDirection(AddDirection {
@@ -333,6 +335,100 @@ async fn a_message_written_while_git_is_asked_is_named() {
     assert_eq!(named, [WRITTEN]);
 }
 
+async fn with_a_moved_task_after_the_copy(dir: &Path, laptop: DeviceId) -> (Arc<Core>, String) {
+    let core = open_core(dir, DeviceId::new());
+    let writer = core.store.writer();
+    let project = writer.create_project("harbor", "/harbor").await.unwrap();
+    let (copy, _, _) = pages_to_send(&core, laptop, None).await;
+    keep(&core, laptop, &copy).await;
+    let moved = NewMovedTask {
+        project_id: project.id,
+        title: "Lamp".to_owned(),
+        brief: String::new(),
+        moved: MovedHere {
+            saved: SavedStart {
+                from_task_id: TaskId::new(),
+                base: "main".to_owned(),
+                head: CARRIED.to_owned(),
+                start: CARRIED.to_owned(),
+            },
+            carried_as: Some(CARRIED.to_owned()),
+            key: "HA-7".to_owned(),
+            report: None,
+            answers: Vec::new(),
+        },
+        files: Vec::new(),
+    };
+    writer.open_moved_task(moved).await.unwrap();
+    (core, copy)
+}
+
+fn came_from(core: &Core) -> TaskId {
+    let reader = core.store.reader().unwrap();
+    let task = reader.all_tasks().unwrap()[0].id;
+    let events = reader.task_record(task).unwrap().unwrap().events;
+    moved_here(&events).unwrap().saved.from_task_id
+}
+
+async fn asked(core: &Core, step: DirectMoveStep) -> DirectMoveAnswer {
+    match core.answer(CoreCommand::DirectMove(step)).await.unwrap() {
+        CoreAnswer::DirectMove(answer) => answer,
+        _ => panic!("another answer"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_task_counts_as_opened_only_after_the_copy_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let (core, first) = with_a_moved_task_after_the_copy(dir.path(), laptop).await;
+    let (id, commit) = (came_from(&core), CARRIED.to_owned());
+
+    for step in [
+        DirectMoveStep::Open {
+            id,
+            commit: commit.clone(),
+            project_id: ProjectId::new(),
+        },
+        DirectMoveStep::Settle {
+            id,
+            commit: commit.clone(),
+        },
+    ] {
+        assert_eq!(asked(&core, step).await, DirectMoveAnswer::CopyIsBehind);
+    }
+    let waiting = Arc::clone(&core);
+    let opened =
+        tokio::spawn(
+            async move { asked(&waiting, DirectMoveStep::WaitForCopy { id, commit }).await },
+        );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!opened.is_finished());
+    let (second, _, _) = pages_to_send(&core, laptop, Some(&first)).await;
+    assert!(!opened.is_finished());
+    keep(&core, laptop, &second).await;
+
+    let opened = tokio::time::timeout(Duration::from_secs(5), opened).await;
+    let opened = opened.unwrap().unwrap();
+    assert!(matches!(&opened, DirectMoveAnswer::Opened { key, .. } if key == "HA-1"));
+}
+
+#[tokio::test]
+async fn a_moved_task_counts_as_opened_also_when_the_copy_does_not_catch_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let laptop = DeviceId::new();
+    let (core, _) = with_a_moved_task_after_the_copy(dir.path(), laptop).await;
+    let wait = DirectMoveStep::WaitForCopy {
+        id: came_from(&core),
+        commit: CARRIED.to_owned(),
+    };
+    tokio::time::pause();
+
+    let opened = asked(&core, wait).await;
+
+    assert!(matches!(opened, DirectMoveAnswer::Opened { .. }));
+}
+
 async fn take_over_from_mac_mini(store: &Store) -> ComputerId {
     let writer = store.writer();
     let name = "mac-mini".to_owned();
@@ -462,11 +558,20 @@ async fn a_higher_number_stops_this_computer_and_its_record_is_kept_aside() {
         let refused = refused.err().unwrap().message;
         assert!(refused.contains("laptop took over"), "{refused}");
     }
-    let settle = CoreCommand::DirectMove(DirectMoveStep::Settle { id, commit });
-    assert!(matches!(
-        core.answer(settle).await,
-        Ok(CoreAnswer::DirectMove(DirectMoveAnswer::NotOpened))
-    ));
+    for step in [
+        DirectMoveStep::Settle {
+            id,
+            commit: commit.clone(),
+        },
+        DirectMoveStep::WaitForCopy { id, commit },
+    ] {
+        let refused = core.answer(CoreCommand::DirectMove(step)).await;
+        let refused = refused.err().unwrap().message;
+        assert!(
+            refused.contains("cannot say who has this task"),
+            "{refused}"
+        );
+    }
     core.store.close().await;
     drop(core);
 

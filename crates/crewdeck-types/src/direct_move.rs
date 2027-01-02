@@ -66,6 +66,10 @@ pub enum DirectMoveStep {
         id: TaskId,
         commit: String,
     },
+    WaitForCopy {
+        id: TaskId,
+        commit: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -105,6 +109,13 @@ pub enum DirectMoveAnswer {
         key: String,
     },
     NotOpened,
+    CopyIsBehind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveWaitsForCopy {
+    pub task_id: Option<TaskId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

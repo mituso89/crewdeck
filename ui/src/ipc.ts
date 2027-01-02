@@ -48,6 +48,7 @@ import type {
   MoveTask,
   MoveToComputer,
   MoveView,
+  MoveWaitsForCopy,
   MovedTasks,
   NotificationsChanged,
   OpenMovedTask,
@@ -347,6 +348,10 @@ export function moveToComputer(input: MoveToComputer): Promise<ComputerMoveResul
 
 export function keepMovingTask(route: MoveRoute): Promise<void> {
   return invoke<void>("keep_moving_task", { route });
+}
+
+export function onMoveWaitsForCopy(handler: (event: MoveWaitsForCopy) => void): Promise<() => void> {
+  return listen<MoveWaitsForCopy>("move-waits-for-copy", (event) => handler(event.payload));
 }
 
 export function setComputerCopy(computerId: string, on: boolean): Promise<ComputerView[]> {

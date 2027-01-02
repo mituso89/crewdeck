@@ -64,7 +64,7 @@ pub use copies::{
 };
 pub use direct_move::{
     ComputerMoveResult, ComputerMoveView, DirectMoveAnswer, DirectMoveStep, MovePlace, MoveRoute,
-    MoveTarget, MoveToComputer,
+    MoveTarget, MoveToComputer, MoveWaitsForCopy,
 };
 pub use direction::{AddDirection, Direction, UpdateDirection};
 pub use event::{

@@ -1,6 +1,9 @@
 use crewdeck_types::{
     CommandError, ComputerMoveResult, ComputerMoveView, MoveRoute, MoveToComputer,
+    MoveWaitsForCopy, TaskId,
 };
+use tauri::{AppHandle, Emitter};
+use tokio::sync::watch;
 
 use crate::AppState;
 
@@ -20,6 +23,18 @@ pub async fn move_to_computer(
 
 pub async fn keep_moving_task(state: &AppState, route: MoveRoute) -> Result<(), CommandError> {
     state.computers.keep_moving_task(&state.core, route).await
+}
+
+pub(crate) async fn forward_waits_for_copy(
+    app: AppHandle,
+    mut waits: watch::Receiver<Option<TaskId>>,
+) {
+    while waits.changed().await.is_ok() {
+        let task_id = *waits.borrow_and_update();
+        if let Err(error) = app.emit("move-waits-for-copy", MoveWaitsForCopy { task_id }) {
+            eprintln!("failed to emit move-waits-for-copy: {error}");
+        }
+    }
 }
 
 #[tauri::command(rename = "look_at_move")]

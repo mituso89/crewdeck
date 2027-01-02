@@ -436,7 +436,8 @@ export type DirectMoveAnswer =
   | { kind: "closed"; task: Task }
   | { kind: "places"; places: MovePlace[] }
   | { kind: "opened"; task: Task; key: string }
-  | { kind: "notOpened" };
+  | { kind: "notOpened" }
+  | { kind: "copyIsBehind" };
 
 export type DirectMoveStep =
   | { kind: "look"; taskId: TaskId }
@@ -447,7 +448,8 @@ export type DirectMoveStep =
   | { kind: "places"; base: string; fork: string }
   | { kind: "writePart"; id: TaskId; from: number; data: string }
   | { kind: "open"; id: TaskId; commit: string; projectId: ProjectId }
-  | { kind: "settle"; id: TaskId; commit: string };
+  | { kind: "settle"; id: TaskId; commit: string }
+  | { kind: "waitForCopy"; id: TaskId; commit: string };
 
 export interface Direction {
   id: DirectionId;
@@ -749,6 +751,10 @@ export interface MoveToComputer {
 export type MoveView =
   | { kind: "ready"; preview: MovePreview }
   | { kind: "sent"; repo: string };
+
+export interface MoveWaitsForCopy {
+  taskId?: TaskId | null;
+}
 
 export interface MovedAnswer {
   question: string;

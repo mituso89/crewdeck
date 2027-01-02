@@ -49,6 +49,7 @@ windows = { version = "0.62.2", features = ["System_Power"] }
 crewdeck-forge = { workspace = true, features = ["scripted-azure"] }
 reqwest = { workspace = true, features = ["json"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

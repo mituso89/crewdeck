@@ -20,10 +20,18 @@ import type {
 import { App } from "./App";
 import { answering } from "./testCore";
 
-const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  handlers: new Map<string, (event: { payload: unknown }) => void>(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (name: string, handler: (event: { payload: unknown }) => void) => {
+    tauri.handlers.set(name, handler);
+    return Promise.resolve(() => {});
+  },
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -180,6 +188,10 @@ async function openMoveOf(title: string) {
   await press("Move to a computer");
 }
 
+async function copyWaitsFor(taskId: string | null) {
+  await act(async () => tauri.handlers.get("move-waits-for-copy")?.({ payload: { taskId } }));
+}
+
 const sentTo = (name: string) => calls.filter((call) => call.name === name).map(({ sent }) => sent);
 const panel = () => container.querySelector(".record-body.move")?.textContent ?? "";
 
@@ -229,6 +241,35 @@ describe("moving a task straight to a computer", () => {
       { input: { route: { taskId: "t-here", from: null, to: "c-mini" }, version: "tree-1", projectId: "p-mini" } },
     ]);
     expect(container.querySelector(".receipt")?.textContent).toContain("HA-4 goes on at mac-mini, where it is HA-8");
+  });
+
+  it("says that the copy is waited for only while this task waits for it", async () => {
+    let arrive: (result: ComputerMoveResult) => void = () => {};
+    move = () => new Promise((resolve) => (arrive = resolve));
+    await openMoveOf("t-here");
+    await press("mac-mini");
+    await press("Move to mac-mini");
+    expect(button("Moving…")?.disabled).toBe(true);
+
+    await copyWaitsFor("t-mini");
+    expect(button("Moving…")).toBeDefined();
+    await copyWaitsFor("t-here");
+    expect(button("Making sure the copy has it…")?.disabled).toBe(true);
+    await copyWaitsFor(null);
+    expect(button("Moving…")).toBeDefined();
+
+    await act(async () => arrive({ kind: "moved", computer: "mac-mini", key: "HA-8" }));
+    await flush();
+    expect(container.querySelector(".receipt")?.textContent).toContain("HA-4 goes on at mac-mini");
+  });
+
+  it("says that the copy is waited for while an unfinished move is looked at", async () => {
+    events = [started({ window: "w", computerId: "c-mini", name: "mac-mini" })];
+    look = () => new Promise(() => {});
+    await openMoveOf("t-here");
+    expect(panel()).toBe("Looking at what would be sent…");
+    await copyWaitsFor("t-here");
+    expect(panel()).toBe("Making sure the copy has it…");
   });
 
   it("moves a task of another computer here and never offers its own computer", async () => {

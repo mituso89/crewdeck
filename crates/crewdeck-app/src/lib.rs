@@ -532,6 +532,10 @@ fn install_ready_state(
         "waiting-messages-changed",
         computers.subscribe_messages(),
     ));
+    tauri::async_runtime::spawn(moving::forward_waits_for_copy(
+        app.clone(),
+        computers.subscribe_waits_for_copy(),
+    ));
     let other_cards = OtherCardWatch::new(
         Arc::clone(&computers),
         Arc::clone(&store),

@@ -3637,6 +3637,18 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copyIsBehind"
+            }
+          },
+          "required": [
+            "kind"
+          ]
         }
       ]
     },
@@ -3824,6 +3836,26 @@
             "kind": {
               "type": "string",
               "const": "settle"
+            },
+            "id": {
+              "$ref": "#/$defs/TaskId"
+            },
+            "commit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "commit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waitForCopy"
             },
             "id": {
               "$ref": "#/$defs/TaskId"
@@ -5453,6 +5485,21 @@
           ]
         }
       ]
+    },
+    "MoveWaitsForCopy": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     },
     "MovedAnswer": {
       "type": "object",

@@ -21,6 +21,8 @@ const VISIBILITY: Record<RepoVisibility, { text: string; warns: boolean }> = {
 const WORK_CHANGED =
   "The work changed after you looked at it. Nothing was sent, and the crewmate is now stopped.";
 
+const WAITS_FOR_COPY = "Making sure the copy has it…";
+
 export function fileSize(bytes: number): string {
   if (bytes < 1000) {
     return `${bytes} B`;
@@ -214,6 +216,7 @@ interface MovePanelProps {
   destination: MoveDestination;
   here: string | null;
   crewStopped: boolean;
+  waitsForCopy: boolean;
   load: () => Promise<LookedMove>;
   onMove: (version: string | null, projectId: string | null) => Promise<ReadyMove | null>;
   keeping: { target: string; keep: () => Promise<void> } | null;
@@ -229,6 +232,7 @@ export function MovePanel({
   destination,
   here,
   crewStopped,
+  waitsForCopy,
   load,
   onMove,
   keeping,
@@ -336,7 +340,9 @@ export function MovePanel({
             would work on it.
           </p>
         )}
-        {!error && !view && <div className="record-empty">Looking at what would be sent…</div>}
+        {!error && !view && (
+          <div className="record-empty">{waitsForCopy ? WAITS_FOR_COPY : "Looking at what would be sent…"}</div>
+        )}
         {view?.kind === "arrived" && (
           <p className="move-lead">
             This task already reached <span className={view.key === null ? "mono" : undefined}>{view.where}</span>
@@ -391,7 +397,7 @@ export function MovePanel({
         )}
         {view && fits && (
           <button type="button" className="btn primary" disabled={moving} onClick={move}>
-            {moving ? "Moving…" : view.kind === "arrived" ? "Finish the move" : `Move to ${name}`}
+            {moving ? (waitsForCopy ? WAITS_FOR_COPY : "Moving…") : view.kind === "arrived" ? "Finish the move" : `Move to ${name}`}
           </button>
         )}
       </div>

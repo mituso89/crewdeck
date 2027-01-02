@@ -194,7 +194,7 @@ impl TaskMover {
                 commit,
                 project_id,
             } => self.open_parcel(id, &commit, project_id).await,
-            DirectMoveStep::Settle { id, commit } => {
+            DirectMoveStep::Settle { id, commit } | DirectMoveStep::WaitForCopy { id, commit } => {
                 let opened = self.forge.opened_direct_move(id, &commit).await;
                 self.parcels.forget(id, Going::In);
                 Ok(match opened.map_err(|error| shown(&error))? {

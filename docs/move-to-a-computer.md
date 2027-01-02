@@ -46,7 +46,8 @@ These do not move:
 - keys, sign-ins, settings and remembered commands
 
 The closed task keeps a card that names the computer and the new number.
-Its work is also kept in the repository there, at `refs/crewdeck/kept/<task-id>`.
+Its work also stays in the repository on the computer that sent it, at `refs/crewdeck/kept/<task-id>`, both the commits and the edits that were not committed.
+If the task is ever missing on the other computer, [look for the work there](guide.md#reaching-saved-work-with-git).
 
 crewdeck on the computer that takes the task does not trust what arrives.
 It checks the package before it opens a task, runs nothing from it, and opens nothing when a check fails.
@@ -73,7 +74,17 @@ A computer whose work may have been [taken over](live-copy.md#before-it-has-hear
 crewdeck gives the reason, and the task stays where it is.
 When the copy is only a few seconds behind, crewdeck first waits for a newer one, for at most 20 seconds each time.
 
-A crewdeck that stopped because its work was taken over sends and opens no task either.
+When the computer that takes the task has a live copy, the task is closed on the first computer only after the copy has it too.
+Meanwhile the window shows `Making sure the copy has it…`, for at most 20 seconds.
+When the copy does not catch up in that time, the move finishes anyway.
+If the computer that took the task is then lost before its next copy, the work is still on the first computer, at `refs/crewdeck/kept/<task-id>`.
+
+A crewdeck that stopped because its work was taken over sends and opens no task either, and it does not say whether a task arrived before that.
+The task then stays locked where it was, and crewdeck names the computer that took over.
+Look for the task in the work that was taken over:
+
+- If it is there, go on with it there, and leave the first one locked.
+- If it is not there, press `Keep it here` on the first one.
 
 You can move a task out of work that you took over, to this computer or to another one.
 Work that you took over is not in the list of computers to move to, because that list is for your own crewdecks.
