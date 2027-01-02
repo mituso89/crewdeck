@@ -3,13 +3,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AgentKind, AllowAndRemember,
-    AnswerCard, AttachmentId, CardId, CheckId, CodeHostId, CreateSchedule, DeviceId,
-    DirectMoveStep, DirectionId, HookId, MergeFileRequest, MoveTask, OpenMovedTask, PlaceProject,
-    ProjectCommand, ProjectId, RemoveProject, ReplaceServiceKey, RequestId, SaveCodeHost,
-    ScheduleId, SecondTarget, ServiceKeyId, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
-    SetFinishMode, SetHookEnabled, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
-    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetTicketSettings,
-    SetWorkerLocation, ShareCard, SteerTask, SubmitText, TaskId, UpdateDirection,
+    AnswerCard, AnswerWithProof, AttachmentId, CardId, CheckId, CodeHostId, CreateReminder,
+    CreateSchedule, DeviceId, DirectMoveStep, DirectionId, HookId, LetPhoneIn, MergeFileRequest,
+    MoveTask, OpenMovedTask, PlaceProject, ProjectCommand, ProjectId, PushService, ReminderId,
+    RemoveProject, ReplaceServiceKey, RequestId, SaveCodeHost, SavePushKey, ScheduleId,
+    SecondTarget, ServiceKeyId, SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetCrewLimits,
+    SetFinishMode, SetHookEnabled, SetMergeByItself, SetProjectAgent, SetProjectBuilderModel,
+    SetProjectCare, SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards,
+    SetTicketSettings, SetTicketWatch, SetWorkerLocation, ShareCard, SteerTask, SubmitText, TaskId,
+    UpdateDirection,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -102,6 +104,47 @@ pub enum CoreCommand {
     Copies,
     ForgetCopy { device_id: DeviceId },
     CloseTakenOver,
+    AnswerWithProof(AnswerWithProof),
+    Phones,
+    AddPhone,
+    LetPhoneIn(LetPhoneIn),
+    RemovePhone { device_id: DeviceId },
+    SavePushKey(SavePushKey),
+    RemovePushKey { push_service: PushService },
+    SendTestNotification { device_id: DeviceId },
+    SetCrewLimits(SetCrewLimits),
+    SetMergeByItself(SetMergeByItself),
+    Reminders,
+    CreateReminder(CreateReminder),
+    DeleteReminder { reminder_id: ReminderId },
+    SetTicketWatch(SetTicketWatch),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneRequest {
+    Reads,
+    Acts,
+    ActsWithProof,
+}
+
+impl PhoneRequest {
+    #[must_use]
+    pub fn of(command: &CoreCommand) -> Option<Self> {
+        match command {
+            CoreCommand::Snapshot
+            | CoreCommand::Conversation
+            | CoreCommand::TaskRecord { .. }
+            | CoreCommand::AttachmentContent { .. }
+            | CoreCommand::MergeReview { .. }
+            | CoreCommand::MergeFiles { .. }
+            | CoreCommand::MergeFileDiff(_) => Some(Self::Reads),
+            CoreCommand::AnswerCard(_) | CoreCommand::SubmitText(_) | CoreCommand::SteerTask(_) => {
+                Some(Self::Acts)
+            }
+            CoreCommand::AnswerWithProof(_) => Some(Self::ActsWithProof),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -111,7 +154,7 @@ mod tests {
     use schemars::schema_for;
     use serde_json::{Value, json};
 
-    use super::{CoreCommand, CoreRequest};
+    use super::{CoreCommand, CoreRequest, PhoneRequest};
 
     const ID: &str = "018f3f3c-7f42-7000-8000-000000000001";
     const OTHER: &str = "018f3f3c-7f42-7000-8000-000000000002";
@@ -136,6 +179,9 @@ mod tests {
             "copies",
             "closeTakenOver",
             "signIns",
+            "phones",
+            "addPhone",
+            "reminders",
         ]
         .map(|kind| json!({ "kind": kind }))
         .to_vec();
@@ -163,6 +209,9 @@ mod tests {
                 ("removeCodeHost", "codeHostId"),
                 ("deleteHook", "hookId"),
                 ("deleteServiceKey", "serviceKeyId"),
+                ("removePhone", "deviceId"),
+                ("sendTestNotification", "deviceId"),
+                ("deleteReminder", "reminderId"),
             ]
             .map(|(kind, field)| with_input(kind, json!({ field: ID }))),
         );
@@ -322,6 +371,34 @@ mod tests {
                     "replaceServiceKey",
                     json!({ "serviceKeyId": ID, "value": "secret-4" }),
                 ),
+                (
+                    "answerWithProof",
+                    json!({
+                        "answer": { "cardId": ID, "optionId": "land", "note": null },
+                        "proof": { "signedAtMs": 1, "signature": "c2lnbmVk" }
+                    }),
+                ),
+                ("letPhoneIn", json!({ "deviceId": ID, "rights": "look" })),
+                (
+                    "savePushKey",
+                    json!({
+                        "kind": "apple",
+                        "teamId": "TEAM",
+                        "keyId": "KEY",
+                        "privateKey": "secret-5"
+                    }),
+                ),
+                ("removePushKey", json!({ "pushService": "google" })),
+                (
+                    "setCrewLimits",
+                    json!({ "crewmates": 4, "memoryFloorMb": 2048 }),
+                ),
+                ("setMergeByItself", project("on", json!(true))),
+                (
+                    "createReminder",
+                    json!({ "projectId": ID, "text": "call them", "remindAtMs": 1 }),
+                ),
+                ("setTicketWatch", project("on", json!(true))),
             ]
             .map(|(kind, input)| with_input(kind, input)),
         );
@@ -370,6 +447,46 @@ mod tests {
             let error = serde_json::from_value::<CoreRequest>(part).unwrap_err();
             assert!(error.to_string().contains(field), "{error}");
         }
+    }
+
+    #[test]
+    fn a_phone_may_send_only_these_requests() {
+        let mut allowed = commands()
+            .into_iter()
+            .filter_map(|command| {
+                let kind = command["kind"].as_str().unwrap().to_owned();
+                let command = serde_json::from_value(command).unwrap();
+                PhoneRequest::of(&command).map(|class| (kind, class))
+            })
+            .collect::<Vec<_>>();
+        allowed.sort_by(|a, b| a.0.cmp(&b.0));
+        let wanted = [
+            ("answerCard", PhoneRequest::Acts),
+            ("answerWithProof", PhoneRequest::ActsWithProof),
+            ("attachmentContent", PhoneRequest::Reads),
+            ("conversation", PhoneRequest::Reads),
+            ("mergeFileDiff", PhoneRequest::Reads),
+            ("mergeFiles", PhoneRequest::Reads),
+            ("mergeReview", PhoneRequest::Reads),
+            ("snapshot", PhoneRequest::Reads),
+            ("steerTask", PhoneRequest::Acts),
+            ("submitText", PhoneRequest::Acts),
+            ("taskRecord", PhoneRequest::Reads),
+        ]
+        .map(|(kind, class)| (kind.to_owned(), class));
+        assert_eq!(allowed, wanted);
+    }
+
+    #[test]
+    fn a_google_push_key_keeps_its_wire_form_and_hides_its_secret() {
+        let command = json!({
+            "kind": "savePushKey",
+            "input": { "kind": "google", "serviceAccount": "secret-6" }
+        });
+        let read: CoreCommand = serde_json::from_value(command.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), command);
+        let shown = format!("{read:?}");
+        assert!(!shown.contains("secret-6"), "{shown}");
     }
 
     #[test]

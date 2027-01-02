@@ -30,6 +30,8 @@ use crate::{
     share_card, snapshot, start_task_again, steer_task, submit_text, task_record,
 };
 
+const NOT_YET: &str = "this version of crewdeck cannot do this yet";
+
 pub type Crew = CrewSupervisor<AcpRuntime>;
 
 pub trait Host: Send + Sync {
@@ -90,6 +92,8 @@ pub(crate) enum Look {
     Hooks,
     ServiceKeys,
     Copies,
+    Phones,
+    Reminders,
 }
 
 pub(crate) enum Outcome {
@@ -124,12 +128,15 @@ impl Look {
             | CoreCommand::CodeHosts
             | CoreCommand::Hooks
             | CoreCommand::ServiceKeys
-            | CoreCommand::Copies => None,
+            | CoreCommand::Copies
+            | CoreCommand::Phones
+            | CoreCommand::Reminders => None,
             CoreCommand::SubmitText(_) => Some(Self::Conversation),
             CoreCommand::StartTaskAgain { .. } | CoreCommand::OpenMovedTask(_) => {
                 Some(Self::Snapshot)
             }
             CoreCommand::AnswerCard(input) => Some(Self::Card(input.card_id)),
+            CoreCommand::AnswerWithProof(input) => Some(Self::Card(input.answer.card_id)),
             CoreCommand::AllowAndRemember(input) => Some(Self::Card(input.card_id)),
             CoreCommand::SteerTask(input) => Some(Self::TaskRecord(input.task_id)),
             CoreCommand::MoveTask(input) => Some(Self::TaskRecord(input.task_id)),
@@ -164,7 +171,10 @@ impl Look {
             | CoreCommand::AddProjectCheck(_)
             | CoreCommand::SetCheckMinutes(_)
             | CoreCommand::DeleteProjectCheck { .. }
-            | CoreCommand::CleanCheckFolder { .. } => Some(Self::Settings),
+            | CoreCommand::CleanCheckFolder { .. }
+            | CoreCommand::SetCrewLimits(_)
+            | CoreCommand::SetMergeByItself(_)
+            | CoreCommand::SetTicketWatch(_) => Some(Self::Settings),
             CoreCommand::SaveCodeHost(_) | CoreCommand::RemoveCodeHost { .. } => {
                 Some(Self::CodeHosts)
             }
@@ -175,6 +185,15 @@ impl Look {
             | CoreCommand::ReplaceServiceKey(_)
             | CoreCommand::DeleteServiceKey { .. } => Some(Self::ServiceKeys),
             CoreCommand::ForgetCopy { .. } | CoreCommand::CloseTakenOver => Some(Self::Copies),
+            CoreCommand::AddPhone
+            | CoreCommand::LetPhoneIn(_)
+            | CoreCommand::RemovePhone { .. }
+            | CoreCommand::SavePushKey(_)
+            | CoreCommand::RemovePushKey { .. }
+            | CoreCommand::SendTestNotification { .. } => Some(Self::Phones),
+            CoreCommand::CreateReminder(_) | CoreCommand::DeleteReminder { .. } => {
+                Some(Self::Reminders)
+            }
         }
     }
 }
@@ -186,6 +205,9 @@ const fn needs_remote_access(command: &CoreCommand) -> bool {
             | CoreCommand::MoveTask(_)
             | CoreCommand::MovedTasks
             | CoreCommand::OpenMovedTask(_)
+            | CoreCommand::AddPhone
+            | CoreCommand::LetPhoneIn(_)
+            | CoreCommand::SendTestNotification { .. }
             | CoreCommand::SetAppSwitch(SetAppSwitch {
                 switch: AppSwitch::LetComputersIn,
                 on: true,
@@ -281,6 +303,7 @@ impl Core {
             Look::Hooks => CoreAnswer::Hooks(self.hooks.list().await?),
             Look::ServiceKeys => CoreAnswer::ServiceKeys(self.service_keys.list().await?),
             Look::Copies => CoreAnswer::Copies(self.copies.view().await?),
+            Look::Phones | Look::Reminders => return Err(refused(NOT_YET)),
         })
     }
 
@@ -598,6 +621,20 @@ impl Core {
                 delete_project_check(store, check_id).await?;
                 return Ok(Outcome::Look(Look::Settings));
             }
+            CoreCommand::AnswerWithProof(_)
+            | CoreCommand::Phones
+            | CoreCommand::AddPhone
+            | CoreCommand::LetPhoneIn(_)
+            | CoreCommand::RemovePhone { .. }
+            | CoreCommand::SavePushKey(_)
+            | CoreCommand::RemovePushKey { .. }
+            | CoreCommand::SendTestNotification { .. }
+            | CoreCommand::SetCrewLimits(_)
+            | CoreCommand::SetMergeByItself(_)
+            | CoreCommand::Reminders
+            | CoreCommand::CreateReminder(_)
+            | CoreCommand::DeleteReminder { .. }
+            | CoreCommand::SetTicketWatch(_) => return Err(refused(NOT_YET)),
         };
         Ok(Outcome::Answer(Box::new(answer)))
     }
@@ -616,6 +653,7 @@ impl Core {
             AppSwitch::NotifyCards => writer.set_notify_cards(input.on).await,
             AppSwitch::StayAwake => writer.set_stay_awake(input.on).await,
             AppSwitch::LetComputersIn => writer.set_let_computers_in(input.on).await,
+            AppSwitch::HideTitlesOnPhones => return Err(refused(NOT_YET)),
         })
     }
 
@@ -679,5 +717,55 @@ impl Core {
             notification_problem: self.host.notification_problem(),
             inside_wsl: self.inside_wsl,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crewdeck_types::{
+        AnswerCard, AnswerWithProof, AttachmentId, CardId, CoreCommand, MergeFileRequest,
+        PhoneProof, PhoneRequest, ProjectId, SteerTask, SubmitText, TaskId,
+    };
+
+    use super::Look;
+
+    #[test]
+    fn what_a_phone_only_reads_changes_nothing_and_what_it_acts_on_does() {
+        let card_id = CardId::new();
+        let task_id = TaskId::new();
+        let answer = AnswerCard {
+            card_id,
+            option_id: None,
+            note: None,
+        };
+        let text = "go on".to_owned();
+        for command in [
+            CoreCommand::Snapshot,
+            CoreCommand::Conversation,
+            CoreCommand::TaskRecord { task_id },
+            CoreCommand::AttachmentContent {
+                attachment_id: AttachmentId::new(),
+            },
+            CoreCommand::MergeReview { card_id },
+            CoreCommand::MergeFiles { card_id },
+            CoreCommand::MergeFileDiff(MergeFileRequest { card_id, index: 0 }),
+            CoreCommand::AnswerCard(answer.clone()),
+            CoreCommand::SubmitText(SubmitText {
+                project_id: ProjectId::new(),
+                text: text.clone(),
+                attachments: Vec::new(),
+            }),
+            CoreCommand::SteerTask(SteerTask { task_id, text }),
+            CoreCommand::AnswerWithProof(AnswerWithProof {
+                answer,
+                proof: PhoneProof {
+                    signed_at_ms: 1,
+                    signature: "c2lnbmVk".to_owned(),
+                },
+            }),
+        ] {
+            let only_reads = PhoneRequest::of(&command) == Some(PhoneRequest::Reads);
+            assert_eq!(only_reads, Look::after(&command).is_none(), "{command:?}");
+        }
     }
 }

@@ -464,12 +464,28 @@
         "cardId"
       ]
     },
+    "AnswerWithProof": {
+      "type": "object",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/AnswerCard"
+        },
+        "proof": {
+          "$ref": "#/$defs/PhoneProof"
+        }
+      },
+      "required": [
+        "answer",
+        "proof"
+      ]
+    },
     "AppSwitch": {
       "type": "string",
       "enum": [
         "notifyCards",
         "stayAwake",
-        "letComputersIn"
+        "letComputersIn",
+        "hideTitlesOnPhones"
       ]
     },
     "Attachment": {
@@ -2020,6 +2036,57 @@
             "kind",
             "value"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "phones"
+            },
+            "value": {
+              "$ref": "#/$defs/PhonesView"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "phoneCode"
+            },
+            "value": {
+              "$ref": "#/$defs/PhoneCode"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reminders"
+            },
+            "value": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Reminder"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
         }
       ]
     },
@@ -3312,6 +3379,250 @@
           "required": [
             "kind"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "answerWithProof"
+            },
+            "input": {
+              "$ref": "#/$defs/AnswerWithProof"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "phones"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "addPhone"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "letPhoneIn"
+            },
+            "input": {
+              "$ref": "#/$defs/LetPhoneIn"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removePhone"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "deviceId": {
+                  "$ref": "#/$defs/DeviceId"
+                }
+              },
+              "required": [
+                "deviceId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "savePushKey"
+            },
+            "input": {
+              "$ref": "#/$defs/SavePushKey"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "removePushKey"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "pushService": {
+                  "$ref": "#/$defs/PushService"
+                }
+              },
+              "required": [
+                "pushService"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sendTestNotification"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "deviceId": {
+                  "$ref": "#/$defs/DeviceId"
+                }
+              },
+              "required": [
+                "deviceId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setCrewLimits"
+            },
+            "input": {
+              "$ref": "#/$defs/SetCrewLimits"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setMergeByItself"
+            },
+            "input": {
+              "$ref": "#/$defs/SetMergeByItself"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "reminders"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "createReminder"
+            },
+            "input": {
+              "$ref": "#/$defs/CreateReminder"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "deleteReminder"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "reminderId": {
+                  "$ref": "#/$defs/ReminderId"
+                }
+              },
+              "required": [
+                "reminderId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "setTicketWatch"
+            },
+            "input": {
+              "$ref": "#/$defs/SetTicketWatch"
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
         }
       ]
     },
@@ -3384,6 +3695,26 @@
         "id",
         "deviceId",
         "command"
+      ]
+    },
+    "CreateReminder": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "remindAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "projectId",
+        "text",
+        "remindAtMs"
       ]
     },
     "CreateSchedule": {
@@ -4942,6 +5273,21 @@
         "schedules"
       ]
     },
+    "LetPhoneIn": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "rights": {
+          "$ref": "#/$defs/PhoneRights"
+        }
+      },
+      "required": [
+        "deviceId",
+        "rights"
+      ]
+    },
     "LocalMergeAction": {
       "type": "string",
       "enum": [
@@ -5791,6 +6137,134 @@
         "conversation"
       ]
     },
+    "Phone": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "rights": {
+          "$ref": "#/$defs/PhoneRights"
+        },
+        "joinedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "lastSeenAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "notifications": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PhoneNotifications"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "deviceId",
+        "name",
+        "rights",
+        "joinedAtMs",
+        "lastSeenAtMs"
+      ]
+    },
+    "PhoneCode": {
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "address",
+        "code",
+        "expiresAtMs"
+      ]
+    },
+    "PhoneNotifications": {
+      "type": "object",
+      "properties": {
+        "pushService": {
+          "$ref": "#/$defs/PushService"
+        },
+        "lastShownAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "pushService"
+      ]
+    },
+    "PhoneProof": {
+      "type": "object",
+      "properties": {
+        "signedAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "signedAtMs",
+        "signature"
+      ]
+    },
+    "PhoneRights": {
+      "type": "string",
+      "enum": [
+        "look",
+        "act"
+      ]
+    },
+    "PhonesView": {
+      "type": "object",
+      "properties": {
+        "phones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Phone"
+          }
+        },
+        "waiting": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WaitingPhone"
+          }
+        },
+        "pushKeys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PushService"
+          }
+        }
+      },
+      "required": [
+        "phones",
+        "waiting",
+        "pushKeys"
+      ]
+    },
     "PictureSupport": {
       "oneOf": [
         {
@@ -6105,6 +6579,13 @@
         "attention"
       ]
     },
+    "PushService": {
+      "type": "string",
+      "enum": [
+        "apple",
+        "google"
+      ]
+    },
     "RememberedCommand": {
       "type": "object",
       "properties": {
@@ -6124,6 +6605,39 @@
         "command",
         "createdAtMs"
       ]
+    },
+    "Reminder": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ReminderId"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "text": {
+          "type": "string"
+        },
+        "remindAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "text",
+        "remindAtMs",
+        "createdAtMs"
+      ]
+    },
+    "ReminderId": {
+      "type": "string",
+      "format": "uuid"
     },
     "RemoveProject": {
       "type": "object",
@@ -6276,6 +6790,50 @@
         "kind",
         "address",
         "token"
+      ]
+    },
+    "SavePushKey": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "apple"
+            },
+            "teamId": {
+              "type": "string"
+            },
+            "keyId": {
+              "type": "string"
+            },
+            "privateKey": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "teamId",
+            "keyId",
+            "privateKey"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "google"
+            },
+            "serviceAccount": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "serviceAccount"
+          ]
+        }
       ]
     },
     "SavedStart": {
@@ -6515,6 +7073,25 @@
         "minutes"
       ]
     },
+    "SetCrewLimits": {
+      "type": "object",
+      "properties": {
+        "crewmates": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "memoryFloorMb": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "crewmates",
+        "memoryFloorMb"
+      ]
+    },
     "SetFinishMode": {
       "type": "object",
       "properties": {
@@ -6564,6 +7141,21 @@
       "required": [
         "bindings",
         "reset"
+      ]
+    },
+    "SetMergeByItself": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "on"
       ]
     },
     "SetProjectAgent": {
@@ -6692,6 +7284,21 @@
         "projectId",
         "address",
         "sendComments"
+      ]
+    },
+    "SetTicketWatch": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "projectId",
+        "on"
       ]
     },
     "SetWorkerLocation": {
@@ -8888,6 +9495,21 @@
         "files",
         "mayHaveArrived",
         "createdAtMs"
+      ]
+    },
+    "WaitingPhone": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "deviceId",
+        "name"
       ]
     },
     "Weekday": {
