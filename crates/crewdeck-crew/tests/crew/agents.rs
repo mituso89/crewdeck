@@ -299,7 +299,7 @@ async fn a_task_keeps_its_first_builders_agent_for_later_builders() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let turns = json!([immediate_turn()]);
     let mut script = script_with_model_choices(&turns, "opus", &["opus", "gpt-6-luna"]);
-    script["sessionNew"]["sessionId"] = json!("fake-session-{pid}");
+    script["sessionNew"]["sessionId"] = json!("fake-session-{unique}");
     fixture.rewrite_script(&script);
     set_crew_agent(&fixture, AgentKind::Claude).await;
     let supervisor = fixture.supervisor();
@@ -348,7 +348,7 @@ async fn a_task_keeps_its_first_builders_agent_for_later_builders() {
 async fn a_claude_task_stays_local_after_the_project_moves_to_devin_cloud() {
     let fixture = crate::support::Fixture::new(&json!([immediate_turn()])).await;
     let mut script = script_with_model(&json!([immediate_turn()]), "opus");
-    script["sessionNew"]["sessionId"] = json!("fake-session-{pid}");
+    script["sessionNew"]["sessionId"] = json!("fake-session-{unique}");
     fixture.rewrite_script(&script);
     set_crew_agent(&fixture, AgentKind::Claude).await;
     let supervisor = fixture.supervisor();

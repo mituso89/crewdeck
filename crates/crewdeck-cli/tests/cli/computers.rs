@@ -15,7 +15,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crewdeck_core::{AgentProfiles, Computers, Core, CoreParts, Host, MemorySecretStore, SshSetup};
+use crewdeck_core::{
+    AgentProfiles, Computers, Core, CoreParts, Host, MemorySecretStore, RemoteAccess, SshSetup,
+};
 use crewdeck_store::Store;
 use crewdeck_types::{
     AboutComputer, AddComputer, AddedComputer, AgentKind, ComputerConnection, ComputerProblem,
@@ -284,6 +286,7 @@ impl FarSide {
             user_config: Some(self.path("ssh/config")),
             system_config: None,
             folder: here.join("computers"),
+            remote_access: RemoteAccess::only_from(here.join("policy.json")),
         };
         Computers::new(&core, setup)
     }
@@ -297,6 +300,7 @@ impl FarSide {
             store: Arc::new(Store::open(here.join("crewdeck.db")).unwrap()),
             data_dir: here.clone(),
             device_id: DeviceId::new(),
+            remote_access: RemoteAccess::only_from(here.join("policy.json")),
             check_root: here,
             secrets: Arc::new(MemorySecretStore::default()),
             service_secrets: Arc::new(MemorySecretStore::default()),
@@ -745,6 +749,39 @@ async fn a_running_crewdeck_that_is_older_than_its_cli_does_not_fit_until_it_sta
     drop(core);
     let _core = side.start_crewdeck_that_lets_computers_in();
     add(&computers, "box").await;
+    about(&computers).await;
+    computers.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_there_ends_the_connection_and_names_the_reason_here() {
+    let side = FarSide::start();
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    let computers = side.computers();
+    add(&computers, "box").await;
+    about(&computers).await;
+    let policy = side.data_dir().join("policy.json");
+    fs::write(&policy, r#"{ "remoteAccess": false }"#).unwrap();
+    until(&computers, |connection| {
+        matches!(connection, ComputerConnection::NotConnected { problem, .. } if problem.still_runs && problem.message.starts_with("crewdeck on box lets no other computer in. It says: remote access is turned off on this computer by "))
+    })
+    .await;
+    assert_eq!(side.reasons_of_refusals(), ["offByPolicy", "offByPolicy"]);
+
+    let shown = run_cli(&side.data_dir(), &["let-computers-in"]);
+    let error = String::from_utf8_lossy(&shown.stderr);
+    assert!(
+        !shown.status.success() && error.contains("other computers are not let in"),
+        "{shown:?}"
+    );
+    let on = run_cli(&side.data_dir(), &["let-computers-in", "on"]);
+    let error = String::from_utf8_lossy(&on.stderr);
+    assert!(
+        !on.status.success() && error.contains("remote access is turned off"),
+        "{on:?}"
+    );
+
+    fs::remove_file(policy).unwrap();
     about(&computers).await;
     computers.stop().await;
 }

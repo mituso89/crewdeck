@@ -46,7 +46,7 @@ pub fn cloud_script(turns: &Value, repo_id: &str) -> Value {
             "authMethods": [],
             "agentInfo": {"name":"fake-acp","title":"Fake ACP","version":"1.0"}
         },
-        "sessionNew": {"sessionId":"fake-cloud-session-{pid}"},
+        "sessionNew": {"sessionId":"fake-cloud-session-{unique}"},
         "configOptions": cloud_config_options(repo_id),
         "sessionLoad": {"requirePrompt": true},
         "turns": turns

@@ -18,9 +18,15 @@ const TOOLS: [(ComputerTool, &str); 2] = [(ComputerTool::Git, "git"), (ComputerT
 pub(super) const CHANGE_WAIT: Duration = Duration::from_secs(20);
 
 async fn turned_off(core: &Core) -> Option<LinkResult> {
-    let error = computers_are_let_in(core).await.err()?;
+    let (reason, error) = match core.remote_access.require().await {
+        Err(error) => (LinkRefusal::OffByPolicy, error),
+        Ok(()) => (
+            LinkRefusal::TurnedOff,
+            computers_are_let_in(core).await.err()?,
+        ),
+    };
     Some(LinkResult::Refused {
-        reason: LinkRefusal::TurnedOff,
+        reason,
         message: error.message,
     })
 }

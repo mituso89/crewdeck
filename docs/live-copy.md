@@ -61,8 +61,9 @@ A computer that keeps no copy never makes it wait.
 ## Take over
 
 The `Take over` button is there when the computer is not connected and there is a whole copy.
-It is not there while the last answer of that computer shows that its crewdeck still runs: the two connection versions differ, or it does not let other computers in.
-The row then says so, and names what to do: update the crewdeck that is too old, or turn on `Let my other computers in` there.
+It is not there while the last answer of that computer shows that its crewdeck still runs: the two connection versions differ, it does not let other computers in, or [an administrator turned remote access off](remote-access.md) there.
+The row then says so, and names what to do, for example to update the crewdeck that is too old, or to turn on `Let my other computers in` there.
+It is also not there while remote access is off on this computer.
 When the computer stops answering, or crewdeck no longer runs there, the button is there again.
 
 1. Press `Take over`, read the sentence, and press it again.

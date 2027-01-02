@@ -51,7 +51,7 @@ function row(problem: ComputerProblem): ComputerView {
 }
 
 function Section() {
-  return <ComputersSection view={{ letComputersIn: false }} onSwitch={() => undefined} actions={useComputers()} />;
+  return <ComputersSection view={{ letComputersIn: false }} offReason={null} onSwitch={() => undefined} actions={useComputers()} />;
 }
 
 const text = () => container.textContent ?? "";

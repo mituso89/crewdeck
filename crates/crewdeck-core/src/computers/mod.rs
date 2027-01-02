@@ -216,7 +216,7 @@ impl Computers {
         id: ComputerId,
         command: CoreCommand,
     ) -> Result<CoreAnswer, CommandError> {
-        let place = self.place(id)?;
+        let place = self.reachable_place(id).await?;
         place.request(self.device_id, command).await
     }
 
@@ -225,7 +225,7 @@ impl Computers {
     }
 
     pub async fn send_message(&self, input: MessageTo) -> Result<MessageSent, CommandError> {
-        let place = self.place(input.computer_id)?;
+        let place = self.reachable_place(input.computer_id).await?;
         self.messages.send(&place, input.message).await
     }
 
@@ -398,6 +398,9 @@ impl Computers {
         if place.taken.is_some() {
             return Err(refused("the work of this computer was taken over"));
         }
+        if on {
+            self.setup.remote_access.require().await?;
+        }
         self.saved.set_copy(id, on).await?;
         if on != place.copy.keeps() {
             place.copy.switch(on);
@@ -410,6 +413,7 @@ impl Computers {
     }
 
     pub async fn take_over(&self, id: ComputerId) -> Result<Vec<ComputerView>, CommandError> {
+        self.setup.remote_access.require().await?;
         let _changing = self.changing.lock().await;
         let place = self.place(id)?;
         let name = place.computer.name.clone();
@@ -642,6 +646,14 @@ impl Computers {
             .ok_or_else(|| CommandError {
                 message: format!("computer {id} is not in the list"),
             })
+    }
+
+    async fn reachable_place(&self, id: ComputerId) -> Result<Arc<Place>, CommandError> {
+        let place = self.place(id)?;
+        if !place.works_here() {
+            self.setup.remote_access.require().await?;
+        }
+        Ok(place)
     }
 
     fn kept(&self) -> MutexGuard<'_, Vec<Kept>> {

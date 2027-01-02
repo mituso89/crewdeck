@@ -1,4 +1,4 @@
-use crewdeck_types::{ComputerProblem, UpdateThere};
+use crewdeck_types::{CommandError, ComputerProblem, UpdateThere};
 
 use super::ssh::terminal_command;
 use super::wire::{LinkRefusal, Outdated};
@@ -23,13 +23,14 @@ pub(crate) enum ProblemKind {
     NoCli,
     Versions,
     Refused,
+    OffByPolicy,
     TurnedAway,
     Lost,
 }
 
 impl ProblemKind {
-    fn comes_from_a_running_crewdeck(self) -> bool {
-        matches!(self, Self::Versions | Self::TurnedAway)
+    fn may_hide_a_running_crewdeck(self) -> bool {
+        matches!(self, Self::Versions | Self::TurnedAway | Self::OffByPolicy)
     }
 }
 
@@ -63,6 +64,7 @@ impl LinkProblem {
                 | ProblemKind::UnknownHostKey
                 | ProblemKind::ChangedHostKey
                 | ProblemKind::SignInRefused
+                | ProblemKind::OffByPolicy
         )
     }
 
@@ -77,7 +79,7 @@ impl LinkProblem {
             command,
             update: self.update.clone(),
             versions_differ: self.kind == ProblemKind::Versions,
-            still_runs: self.kind.comes_from_a_running_crewdeck(),
+            still_runs: self.kind.may_hide_a_running_crewdeck(),
         }
     }
 
@@ -181,6 +183,13 @@ impl LinkProblem {
         )
     }
 
+    pub fn off_by_policy(address: &str, why: &CommandError) -> Self {
+        Self::new(
+            ProblemKind::OffByPolicy,
+            format!("crewdeck does not connect to {address}: {}.", why.message),
+        )
+    }
+
     pub fn lost(address: &str) -> Self {
         Self::new(
             ProblemKind::Lost,
@@ -239,12 +248,18 @@ impl LinkProblem {
             LinkRefusal::TurnedOff => format!(
                 "crewdeck on {address} does not let other computers in; {HOW_TO_LET_COMPUTERS_IN}."
             ),
+            LinkRefusal::OffByPolicy => format!(
+                "crewdeck on {address} lets no other computer in. It says: {}.",
+                plain(message)
+            ),
             LinkRefusal::Failed => {
                 format!("crewdeck on {address} could not answer: {}", plain(message))
             }
         };
         let kind = match reason {
-            LinkRefusal::CannotAnswerOthers | LinkRefusal::TurnedOff => ProblemKind::TurnedAway,
+            LinkRefusal::CannotAnswerOthers | LinkRefusal::TurnedOff | LinkRefusal::OffByPolicy => {
+                ProblemKind::TurnedAway
+            }
             LinkRefusal::NotRunning | LinkRefusal::Failed => ProblemKind::Refused,
         };
         Self::new(kind, text)

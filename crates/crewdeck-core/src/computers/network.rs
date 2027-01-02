@@ -16,7 +16,7 @@ pub(super) async fn public_host(setup: &SshSetup, address: &str) -> Option<Strin
 }
 
 async fn resolved_public(setup: &SshSetup, address: &str) -> Option<String> {
-    let settings = setup.ready().await.ok()?.resolved(address).await?;
+    let settings = setup.ready(address).await.ok()?.resolved(address).await?;
     let host = host_name(&settings)?;
     looks_public(host).await.then(|| host.to_owned())
 }
@@ -108,6 +108,7 @@ mod tests {
             user_config: Some(config),
             system_config: None,
             folder: dir.path().join("computers"),
+            remote_access: crate::RemoteAccess::only_from(dir.path().join("policy.json")),
         };
         for (address, public) in [
             ("open", Some("203.0.113.7")),

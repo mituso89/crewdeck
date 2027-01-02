@@ -313,6 +313,7 @@ mod tests {
             user_config: None,
             system_config: None,
             folder: dir.path().join("computers"),
+            remote_access: crate::RemoteAccess::only_from(dir.path().join("policy.json")),
         };
         let store = Arc::new(Store::open(dir.path().join("crewdeck.db")).unwrap());
         let writer = store.writer();

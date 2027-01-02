@@ -404,7 +404,7 @@ mod first_start {
         );
         write_script(
             &script,
-            "claude-session-{pid}",
+            "claude-session-{unique}",
             &["default", "fable", "opus", "sonnet", "haiku"],
             &json!([crate::crew_commit_turn(), immediate_turn()]),
         );

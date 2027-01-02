@@ -318,6 +318,10 @@ export function computers(): Promise<ComputerView[]> {
   return invoke<ComputerView[]>("computers");
 }
 
+export function remoteAccessProblem(): Promise<string | null> {
+  return invoke<string | null>("remote_access_problem");
+}
+
 export function computerSuggestions(): Promise<string[]> {
   return invoke<string[]>("computer_suggestions");
 }

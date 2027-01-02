@@ -26,7 +26,7 @@ const connected: ComputerConnection = {
   about: { version: "0.7.0", agents: [], freeDiskBytes: null, missing: [] },
   publicHost: null,
 };
-const away: ComputerConnection = {
+const away: Extract<ComputerConnection, { kind: "notConnected" }> = {
   kind: "notConnected",
   problem: { message: "mac-mini cannot be reached.", command: null, update: null, versionsDiffer: false, stillRuns: false },
   tryingAgain: true,
@@ -56,6 +56,7 @@ const report: TakenOver = {
 let list: ComputerView[];
 let copies: CopiesView;
 let folder: string | null;
+let offReason: string | null;
 let container: HTMLElement;
 let root: Root;
 
@@ -83,7 +84,7 @@ function backend(command: string) {
 }
 
 function Section() {
-  return <ComputersSection view={{ letComputersIn: false }} onSwitch={() => undefined} actions={useComputers()} />;
+  return <ComputersSection view={{ letComputersIn: false }} offReason={offReason} onSwitch={() => undefined} actions={useComputers()} />;
 }
 
 function button(name: string): HTMLButtonElement | undefined {
@@ -110,6 +111,7 @@ const text = () => container.textContent ?? "";
 beforeEach(() => {
   copies = { holders: [] };
   folder = "/work/harbor";
+  offReason = null;
   invokeMock.mockImplementation(answering(backend));
   listenMock.mockResolvedValue(() => undefined);
   container = document.createElement("div");
@@ -125,6 +127,25 @@ afterEach(() => {
 });
 
 describe("a live copy of another computer", () => {
+  it("can only be switched off and not taken over while remote access is off", async () => {
+    offReason = "remote access is turned off on this computer by a policy";
+    for (const stillRuns of [false, true]) {
+      await render({ kind: "from", copiedAtMs: at("14:05"), leftOut: [] }, { ...away, problem: { ...away.problem, stillRuns } });
+      expect(text()).toContain("Copy from 14:05");
+      expect(text()).not.toContain("still runs");
+      expect(button("Take over mac-mini")).toBeUndefined();
+      act(() => root.unmount());
+      root = createRoot(container);
+    }
+    await render({ kind: "from", copiedAtMs: at("14:05"), leftOut: [] }, away);
+    await click("Keep a live copy here: mac-mini");
+    expect(invokeMock).toHaveBeenLastCalledWith("set_computer_copy", { computerId: "c1", on: false });
+    act(() => root.unmount());
+    root = createRoot(container);
+    await render({ kind: "off" }, away);
+    expect(button("Keep a live copy here: mac-mini")?.disabled).toBe(true);
+  });
+
   it("is off until it is switched on for that computer", async () => {
     await render({ kind: "off" });
     expect(text()).not.toContain("Copy in sync");

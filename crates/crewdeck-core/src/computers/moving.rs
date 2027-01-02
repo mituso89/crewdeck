@@ -307,12 +307,12 @@ impl Computers {
         core: &Core,
         route: MoveRoute,
     ) -> Result<ComputerMoveView, CommandError> {
-        let source = self.end(core, route.from)?;
+        let source = self.end(core, route.from).await?;
         let _moving = self.moving.lock().await;
         match self.work_of(core, &source, route.task_id).await? {
             Work::Opened { computer, key, .. } => Ok(ComputerMoveView::Opened { computer, key }),
             Work::Ready { preview, fork } => {
-                let target = self.end(core, route.to)?;
+                let target = self.end(core, route.to).await?;
                 refuse_target(&source, &target)?;
                 let places = target.places(&preview.base, &fork).await?;
                 Ok(ComputerMoveView::Ready { preview, places })
@@ -331,7 +331,7 @@ impl Computers {
             project_id,
         } = input;
         let task_id = route.task_id;
-        let source = self.end(core, route.from)?;
+        let source = self.end(core, route.from).await?;
         let _moving = self.moving.lock().await;
         let (preview, fork) = match self.work_of(core, &source, task_id).await? {
             Work::Opened {
@@ -345,7 +345,7 @@ impl Computers {
             }
             Work::Ready { preview, fork } => (preview, fork),
         };
-        let target = self.end(core, route.to)?;
+        let target = self.end(core, route.to).await?;
         refuse_target(&source, &target)?;
         let (Some(version), Some(project_id)) = (version, project_id) else {
             let places = target.places(&preview.base, &fork).await?;
@@ -404,7 +404,7 @@ impl Computers {
         core: &Core,
         route: MoveRoute,
     ) -> Result<(), CommandError> {
-        let source = self.end(core, route.from)?;
+        let source = self.end(core, route.from).await?;
         let _moving = self.moving.lock().await;
         source.keep(route.task_id, KEPT_BY_THE_USER).await?;
         source.look_again();
@@ -423,7 +423,7 @@ impl Computers {
                     return Ok(Work::Ready { preview, fork });
                 }
                 DirectMoveAnswer::OnItsWay { start } => {
-                    let target = self.target_of(core, &start)?;
+                    let target = self.target_of(core, &start).await?;
                     let settled = target
                         .settle(&self.waits_for_copy, task_id, &start.commit)
                         .await;
@@ -454,7 +454,11 @@ impl Computers {
         ))
     }
 
-    fn target_of<'a>(&self, core: &'a Core, start: &MoveStart) -> Result<End<'a>, CommandError> {
+    async fn target_of<'a>(
+        &self,
+        core: &'a Core,
+        start: &MoveStart,
+    ) -> Result<End<'a>, CommandError> {
         let Some(to) = &start.to else {
             return Err(refused(
                 "This task is on its way through GitHub. Finish that move first.",
@@ -466,17 +470,21 @@ impl Computers {
                 "This task was being moved to {name} from the crewdeck window of another computer. Finish the move there."
             )));
         }
-        let Ok(end) = self.end(core, to.computer_id) else {
+        if to.computer_id.is_some_and(|id| self.place(id).is_err()) {
             return Err(refused(format!(
                 "This task was being moved to {name}, which is no longer in Settings > Computers, so crewdeck cannot ask whether it arrived."
             )));
-        };
-        Ok(end)
+        }
+        self.end(core, to.computer_id).await
     }
 
-    fn end<'a>(&self, core: &'a Core, id: Option<ComputerId>) -> Result<End<'a>, CommandError> {
+    async fn end<'a>(
+        &self,
+        core: &'a Core,
+        id: Option<ComputerId>,
+    ) -> Result<End<'a>, CommandError> {
         Ok(match id {
-            Some(id) => End::There(self.place(id)?, self.device_id),
+            Some(id) => End::There(self.reachable_place(id).await?, self.device_id),
             None => End::Here(core),
         })
     }

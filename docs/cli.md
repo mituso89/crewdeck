@@ -546,6 +546,7 @@ crewdeck-cli --data-dir ./data let-computers-in on
 `let-computers-in on` lets your other computers use this crewdeck over SSH, and `off` stops that; see [Your other computers](computers.md#let-your-other-computers-in).
 The desktop app has the same setting in Settings > Computers.
 Without a value it prints `other computers that can sign in here over SSH as you are let in` or `other computers are not let in`.
+When an administrator [turned remote access off](remote-access.md), `on` is refused, and a setting that is still on is reported as an error with the reason.
 
 ### `copies`
 
@@ -624,7 +625,7 @@ You do not run this command yourself.
 Another computer's crewdeck starts it here through SSH; see [Your other computers](computers.md).
 It reads one JSON request per line from standard input, passes each one to the running [core](#process-model), and prints one JSON answer per line.
 It can work on several requests at once, so answers can come in another order; each one carries the number of its request.
-While [`let-computers-in`](#let-computers-in-onoff) is off, every answer is a refusal.
+While [`let-computers-in`](#let-computers-in-onoff) is off, or [remote access is turned off](remote-access.md), every answer is a refusal.
 When no core is running, the answer says so and the command does not fail.
 Before the first answer it prints one line with its own connection version and that of the running core; see [Versions and updates](computers.md#versions-and-updates).
 When these two differ, it answers only the question about an update; any other request ends it with an error.
@@ -650,7 +651,8 @@ Each of them sends typed requests with their own numbers to the core, the same r
 Those control commands never write to the database themselves; some read it, for example to find the project of a folder.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.
 The desktop app has a control API only while `Let my other computers in` is on; see [Your other computers](computers.md#let-your-other-computers-in).
-While that is off and the app holds the data folder, they fail with a one-line error that says so.
+It has none while [remote access is turned off](remote-access.md), also when that switch is on.
+When the app holds the data folder without a control API, they fail with a one-line error that says why.
 The control API refuses a program that the assistant or a crewmate started, as far as crewdeck can see.
 `move`, `moved` and `open-moved` wait up to 15 minutes for the answer, because they talk to GitHub.
 `service-key` and `hook` wait up to 60 seconds, because a key store can be slow, and `code-host` and `tickets` up to 2 minutes, because they can also ask the server.
@@ -696,6 +698,9 @@ When it is set, to any value, service keys, code host tokens and hook secrets st
 `crewdeck-cli run` and the app say so once on stderr when they start.
 Set it on the process that runs the core: the other commands only talk to that core.
 See [the rule for trials](development.md#trials-that-add-a-key).
+
+`CREWDECK_TEST_POLICY_FILE` names one more policy file for [remote access](remote-access.md), for tests and trials.
+crewdeck reads it in addition to the real policy, so it can turn remote access off but never on.
 
 ## Restart recovery
 

@@ -71,7 +71,7 @@ async function backend(command: string, args: { input: { address: string }; comp
 }
 
 function Section() {
-  return <ComputersSection view={{ letComputersIn: false }} onSwitch={() => undefined} actions={useComputers()} />;
+  return <ComputersSection view={{ letComputersIn: false }} offReason={null} onSwitch={() => undefined} actions={useComputers()} />;
 }
 
 function field(): HTMLInputElement {

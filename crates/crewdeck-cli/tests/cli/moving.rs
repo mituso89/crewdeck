@@ -1,6 +1,7 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail fast on setup errors")]
 
 use crewdeck_core::{CopyAnswer, CopyAsk, LinkAsk};
+use crewdeck_git::Git;
 use crewdeck_types::{
     CommandError, ComputerCopy, ComputerId, ComputerMoveResult, ComputerMoveView, MoveRoute,
     MoveToComputer, TaskEventKind, TaskId, TaskRecord, TaskState, moved_here, unsettled_move,
@@ -135,6 +136,8 @@ impl FarSide {
         self.data_dir().join("worktrees").join(task.to_string())
     }
 }
+
+const OFF: &str = r#"{ "remoteAccess": false }"#;
 
 fn same_address(config: &str, name: &str) -> String {
     let start = config.find("Host box\n").unwrap();
@@ -272,6 +275,22 @@ impl Lab {
             self.computers.check_again(id).unwrap();
         }
         self.both_in_reach().await;
+    }
+
+    async fn when_far_says(&self, reason: &str) {
+        let mut changes = self.computers.subscribe_views();
+        let said = async {
+            loop {
+                let list = self.computers.list();
+                let far = list.iter().find(|one| one.id == self.far_id).unwrap();
+                if matches!(&far.connection, ComputerConnection::NotConnected { problem, .. } if problem.message.contains(reason))
+                {
+                    return;
+                }
+                changes.changed().await.unwrap();
+            }
+        };
+        tokio::time::timeout(WAIT, said).await.unwrap();
     }
 
     fn assert_moved(&self) {
@@ -496,6 +515,129 @@ async fn a_move_to_a_computer_that_is_gone_can_be_ended_here() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_policy_here_stops_a_move_before_the_task_is_touched() {
+    let lab = Lab::open().await;
+    let between = lab.route(Some(lab.near_id), Some(lab.far_id));
+    let ComputerMoveView::Ready { preview, places } = lab.look(between).await.unwrap() else {
+        panic!("already there");
+    };
+    let press = MoveToComputer {
+        route: between,
+        version: Some(preview.version),
+        project_id: Some(places[0].project_id),
+    };
+    let before = lab.near.record(lab.task);
+    let policy = lab.near.path("here/policy.json");
+    fs::write(&policy, OFF).unwrap();
+
+    let pressed = lab.computers.move_to_computer(&lab.here, press).await;
+    for said in [
+        message(pressed),
+        message(lab.look(between).await),
+        message(lab.finish(between).await),
+        message(lab.look(lab.route(Some(lab.near_id), None)).await),
+        message(lab.computers.keep_moving_task(&lab.here, between).await),
+    ] {
+        assert!(
+            said.starts_with("remote access is turned off on this computer by "),
+            "{said}"
+        );
+    }
+
+    let after = lab.near.record(lab.task);
+    assert_eq!(after.events, before.events);
+    assert_eq!(after.sessions, before.sessions);
+    assert_eq!(lab.far.tasks(), []);
+    fs::remove_file(policy).unwrap();
+    lab.both_in_reach().await;
+    lab.press(between).await.unwrap();
+    lab.assert_moved();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_here_keeps_a_task_of_this_computer_here() {
+    let lab = Lab::open().await;
+    let mine = lab.near.path("mine");
+    let remote = lab.near.path("harbor.git").display().to_string();
+    run_git(lab.near.dir.path(), &["clone", "-q", &remote, "mine"]);
+    let writer = lab.here.store.writer();
+    writer
+        .create_project("harbor", mine.display().to_string())
+        .await
+        .unwrap();
+    lab.press(lab.route(Some(lab.near_id), None)).await.unwrap();
+    let reader = lab.here.store.reader().unwrap();
+    let task = reader.all_tasks().unwrap()[0].id;
+    let saved = reader.waiting_saved_start(task).unwrap().unwrap();
+    Git::new(&mine, lab.near.path("here/worktrees"))
+        .create_worktree_from_saved(task, &saved)
+        .await
+        .unwrap();
+    writer
+        .transition_task(task, TaskState::Running, None)
+        .await
+        .unwrap();
+    let route = MoveRoute {
+        task_id: task,
+        from: None,
+        to: Some(lab.far_id),
+    };
+    let ComputerMoveView::Ready { preview, places } = lab.look(route).await.unwrap() else {
+        panic!("already there");
+    };
+    let press = MoveToComputer {
+        route,
+        version: Some(preview.version),
+        project_id: Some(places[0].project_id),
+    };
+    let before = reader.events(task).unwrap();
+    fs::write(lab.near.path("here/policy.json"), OFF).unwrap();
+
+    for said in [
+        message(lab.computers.move_to_computer(&lab.here, press).await),
+        message(lab.look(route).await),
+    ] {
+        assert!(
+            said.starts_with("remote access is turned off on this computer by "),
+            "{said}"
+        );
+    }
+
+    assert_eq!(reader.events(task).unwrap(), before);
+    assert_eq!(lab.far.tasks(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_there_stops_a_move_and_the_task_stays_usable_where_it_was() {
+    let lab = Lab::open().await;
+    let route = lab.route(Some(lab.near_id), Some(lab.far_id));
+    let ComputerMoveView::Ready { preview, places } = lab.look(route).await.unwrap() else {
+        panic!("already there");
+    };
+    let press = MoveToComputer {
+        route,
+        version: Some(preview.version),
+        project_id: Some(places[0].project_id),
+    };
+    let policy = lab.far.data_dir().join("policy.json");
+    fs::write(&policy, OFF).unwrap();
+
+    let said = message(lab.computers.move_to_computer(&lab.here, press).await);
+
+    assert!(said.contains("mac-mini"), "{said}");
+    assert!(said.contains("The task stays where it was"), "{said}");
+    assert!(!lab.is_locked());
+    assert_eq!(lab.near.record(lab.task).task.state, TaskState::Running);
+    assert_eq!(lab.far.tasks(), []);
+    lab.when_far_says("It says: remote access is turned off on this computer by ")
+        .await;
+    fs::remove_file(policy).unwrap();
+    lab.reconnect().await;
+    lab.press(route).await.unwrap();
+    lab.assert_moved();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_move_that_another_window_started_is_explained_and_not_finished_here() {
     let lab = Lab::with_answers_lost(None, Some("opened")).await;
     let route = lab.route(Some(lab.near_id), Some(lab.far_id));
@@ -510,6 +652,7 @@ async fn a_move_that_another_window_started_is_explained_and_not_finished_here()
             user_config: Some(lab.near.path("ssh/config")),
             system_config: None,
             folder: data.join("computers"),
+            remote_access: RemoteAccess::only_from(data.join("policy.json")),
         },
     );
     add(&others, "box").await;

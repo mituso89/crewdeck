@@ -190,6 +190,62 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
 }
 
 #[tokio::test]
+async fn a_policy_keeps_other_computers_out_also_while_the_switch_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = open_core(dir.path(), Arc::new(QuietHost));
+    let here = DeviceId::new();
+    let door = open_door(&core, here).await;
+    let control = control(dir.path());
+    core.store
+        .writer()
+        .set_let_computers_in(true)
+        .await
+        .unwrap();
+    let theirs = numbered(DeviceId::new(), CoreCommand::Snapshot);
+    for (policy, allowed) in [
+        (r#"{ "remoteAccess": false }"#, false),
+        ("not a policy", false),
+        (r#"{ "remoteAccess": true }"#, true),
+    ] {
+        std::fs::write(dir.path().join("policy.json"), policy).unwrap();
+        let response = send(&control, &control.token, &theirs).await;
+        assert_eq!(response.status() == StatusCode::OK, allowed, "{policy}");
+        if !allowed {
+            let (status, message) = refusal(response).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert!(message.contains("turned off on this computer"), "{message}");
+        }
+        for ask in [
+            LinkAsk::About,
+            LinkAsk::Changed { after: None },
+            LinkAsk::Request {
+                request: Box::new(theirs.clone()),
+            },
+            LinkAsk::Update { start: true },
+        ] {
+            let answer: LinkResult = post(&control, "/link", &control.token, &ask)
+                .await
+                .json()
+                .await
+                .unwrap();
+            let refused = matches!(
+                answer,
+                LinkResult::Refused {
+                    reason: LinkRefusal::OffByPolicy,
+                    ..
+                }
+            );
+            assert_eq!(refused, !allowed, "{policy}");
+        }
+        let own = numbered(here, CoreCommand::Snapshot);
+        let answered = send(&control, &control.token, &own).await;
+        assert_eq!(answered.status(), StatusCode::OK);
+    }
+    door.close().await;
+    core.store.close().await;
+}
+
+#[tokio::test]
 async fn only_a_connected_computer_that_is_let_in_starts_the_update_of_the_app() {
     let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(HostWithUpdater(AtomicBool::new(false)));
@@ -308,5 +364,37 @@ async fn the_app_door_follows_the_switch() {
     assert_ne!(control(dir.path()).token, opened.token);
     keeper.stop().await;
     assert!(!file.exists());
+    core.store.close().await;
+}
+
+#[tokio::test]
+async fn the_app_door_follows_the_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(CONTROL_FILE);
+    let policy = dir.path().join("policy.json");
+    std::fs::write(&policy, r#"{ "remoteAccess": false }"#).unwrap();
+    let core = open_core(dir.path(), Arc::new(QuietHost));
+    core.store
+        .writer()
+        .set_let_computers_in(true)
+        .await
+        .unwrap();
+    let keeper = DoorKeeper::start(Arc::clone(&core), DeviceId::new());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!file.exists());
+    let is_open = async |open: bool| {
+        tokio::time::timeout(PATIENCE, async {
+            while file.exists() != open {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    std::fs::remove_file(&policy).unwrap();
+    is_open(true).await;
+    std::fs::write(&policy, r#"{ "remoteAccess": false }"#).unwrap();
+    is_open(false).await;
+    keeper.stop().await;
     core.store.close().await;
 }

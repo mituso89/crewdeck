@@ -11,6 +11,7 @@ mod legacy_key;
 mod merge_change;
 mod moving;
 mod numbered;
+mod remote_access;
 mod requests;
 mod runs_on;
 mod second_targets;
@@ -68,6 +69,7 @@ pub use door::{
 pub use hooks::{HookServiceError, Hooks};
 pub use merge_change::{merge_file_diff, merge_files, merge_review};
 pub use moving::TaskMover;
+pub use remote_access::RemoteAccess;
 pub use requests::{Core, CoreParts, Crew, Host};
 pub use runs_on::{AllComputers, command_there};
 pub use second_targets::{remove_second_target, set_second_target};

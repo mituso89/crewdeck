@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crewdeck_core::{AgentProfiles, Core, CoreParts, Host, MemorySecretStore, SecretStore};
+use crewdeck_core::{
+    AgentProfiles, Core, CoreParts, Host, MemorySecretStore, RemoteAccess, SecretStore,
+};
 use crewdeck_store::Store;
 use crewdeck_types::DeviceId;
 
@@ -25,6 +27,7 @@ pub(crate) fn open_core_with_secrets(
         profiles: AgentProfiles::default(),
         check_profiles: HashMap::new(),
         inside_wsl: false,
+        remote_access: RemoteAccess::only_from(data_dir.join("policy.json")),
         host,
     }))
 }

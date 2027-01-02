@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use crewdeck_core::{
     AgentProfiles, Computers, CopyAnswer, CopyAsk, Core, CoreParts, Host, MemorySecretStore,
-    SshSetup, open_store,
+    RemoteAccess, SshSetup, open_store,
 };
 use crewdeck_store::{NewMovedTask, Store};
 #[cfg(unix)]
@@ -62,6 +62,7 @@ fn open_core(dir: &Path, device_id: DeviceId) -> Arc<Core> {
         profiles: AgentProfiles::default(),
         check_profiles: HashMap::new(),
         inside_wsl: false,
+        remote_access: RemoteAccess::only_from(dir.join("policy.json")),
         host: Arc::new(QuietHost),
     }))
 }
@@ -568,7 +569,9 @@ async fn a_stopped_computer_says_what_happens_to_work_that_it_took_over_itself()
             && closed.contains("folder taken-over"),
         "{closed}"
     );
-    let _computers = Computers::new(&core, SshSetup::of_this_computer(dir.path()));
+    let remote_access = RemoteAccess::only_from(dir.path().join("policy.json"));
+    let setup = SshSetup::of_this_computer(dir.path(), remote_access);
+    let _computers = Computers::new(&core, setup);
     let open = earlier_work(&core).await.unwrap();
     assert!(
         open.starts_with("Finish the work of mac-mini (taken over) before you start crewdeck")

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crewdeck_app::{AppState, Notice, NoticeError, NoticeService, Notices, OtherCardWatch};
-use crewdeck_core::{Computers, MemorySecretStore, SshSetup};
+use crewdeck_core::{Computers, MemorySecretStore, RemoteAccess, SshSetup};
 use crewdeck_store::{PullRequestCardDetails, Store};
 use crewdeck_types::{
     AddComputer, AddedComputer, Card, CardShape, Conversation, DecisionOption, PullRequestNeed,
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
-const FAR_CLI: &str = r#"echo '{"crewdeckLink":5,"version":"0.7.0"}'
+const FAR_CLI: &str = r#"echo '{"crewdeckLink":6,"version":"0.7.0"}'
 while read -r line; do
   id=${line#*:}; id=${id%%,*}
   case "$line" in
@@ -222,6 +222,7 @@ impl Fixture {
             user_config: None,
             system_config: None,
             folder: self.dir.path().join("computers"),
+            remote_access: RemoteAccess::only_from(self.dir.path().join("policy.json")),
         };
         let computers = Arc::new(Computers::new(&core, setup));
         let service: Arc<dyn NoticeService> = Arc::<RecordingService>::clone(&self.service);

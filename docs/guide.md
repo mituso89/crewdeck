@@ -470,6 +470,7 @@ It lets anyone who can sign in to this computer over SSH as you use this crewdec
 A project can run on one of them.
 [The computer a project runs on](runs-on.md) explains how to add a project there, what happens to messages while that computer is out of reach, how to change the computer of a project, and how to sign in there.
 [Live copy and take over](live-copy.md) explains how this computer keeps a copy of another one and goes on with its work when that one breaks.
+An administrator can turn all of this off for a computer, and moving tasks too; see [Turning remote access off for an organization](remote-access.md).
 
 ## Required checks
 

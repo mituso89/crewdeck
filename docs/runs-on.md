@@ -54,6 +54,8 @@ Press that line to see the messages.
 - When you [take over the work](live-copy.md#take-over) of that computer, the messages that wait for it go to that work on this computer.
 - When another computer takes over the work of this one, the messages that still wait here are [not sent any more](live-copy.md#when-the-old-computer-comes-back).
 
+When an administrator [turned remote access off](remote-access.md) on this computer, crewdeck refuses a new message with the reason, and the ones that wait already stay in the list.
+
 Only messages to the assistant wait.
 An answer to a card, a note to a crewmate and a change in Settings never wait: crewdeck says that the computer is out of reach, and nothing is sent.
 What you saw when you answered may no longer be true later.

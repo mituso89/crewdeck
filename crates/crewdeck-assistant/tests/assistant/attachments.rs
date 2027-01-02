@@ -389,7 +389,7 @@ async fn files_with(
 async fn files_chosen_for_one_task_never_reach_another() {
     let fixture = Fixture::new(&json!([]), &json!([])).await;
     fixture.replace_crew_script(&base_script(
-        "crew-session-{pid}",
+        "crew-session-{unique}",
         &json!([immediate_turn(), immediate_turn()]),
     ));
     let files = post(
@@ -512,7 +512,7 @@ fn steer_with(task: &str, text: &str, attachments: &Value) -> Value {
 
 async fn older_task(fixture: &Fixture) -> TaskId {
     fixture.replace_crew_script(&base_script(
-        "crew-session-{pid}",
+        "crew-session-{unique}",
         &json!([immediate_turn(), immediate_turn(), immediate_turn()]),
     ));
     let message = fixture.post_user("start the older job").await;

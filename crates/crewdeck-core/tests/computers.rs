@@ -14,10 +14,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crewdeck_core::{Computers, Host, SshSetup};
+use crewdeck_core::{Computers, Host, RemoteAccess, SshSetup};
 use crewdeck_types::{
     AddComputer, AddedComputer, AnswerCard, CardId, ComputerConnection, ComputerProblem,
-    ComputerView, CoreCommand, NotificationProblem, OtherComputer,
+    ComputerView, CoreCommand, MessageTo, NotificationProblem, OtherComputer, ProjectId,
+    SubmitText, UpdateComputer, UpdatedComputer,
 };
 use tempfile::TempDir;
 
@@ -36,7 +37,7 @@ impl Host for QuietHost {
     fn follow_assistant_setting(&self, _retry_if_down: bool) {}
 }
 
-const HELLO: &str = r#"echo '{"crewdeckLink":5,"version":"0.7.0"}'"#;
+const HELLO: &str = r#"echo '{"crewdeckLink":6,"version":"0.7.0"}'"#;
 const ABOUT: &str = r#"{"kind":"about","about":{"version":"0.7.0","agents":[{"agent":"devin","status":"signedIn"}],"freeDiskBytes":5000,"missing":["gh"]}}"#;
 
 fn script(path: &Path, text: &str) {
@@ -70,6 +71,7 @@ impl OtherSide {
             user_config: None,
             system_config: None,
             folder: dir.path().join("computers"),
+            remote_access: RemoteAccess::only_from(dir.path().join("policy.json")),
         };
         let core = open_core(dir.path(), Arc::new(QuietHost));
         Self {
@@ -87,6 +89,14 @@ impl OtherSide {
     fn set_cli(&self, text: &str) {
         let cli = "home/Applications/crewdeck.app/Contents/MacOS/crewdeck-cli";
         script(&self.dir.path().join(cli), text);
+    }
+
+    fn set_policy(&self, text: Option<&str>) {
+        let path = self.dir.path().join("policy.json");
+        match text {
+            Some(text) => fs::write(path, text).unwrap(),
+            None => fs::remove_file(path).unwrap(),
+        }
     }
 
     fn set_resolve(&self, text: &str) {
@@ -260,6 +270,93 @@ async fn a_saved_computer_that_does_not_connect_still_warns_about_a_public_addre
             assert_eq!(public_host.as_deref(), expected, "{says}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_policy_stops_every_connection_to_another_computer_before_ssh_starts() {
+    let side = OtherSide::with_cli(&format!("{HELLO}\n{}\ncat > /dev/null", answers(ABOUT)));
+    side.set_policy(Some(r#"{ "remoteAccess": false }"#));
+    let problem = side.problem().await;
+    assert!(
+        problem.message.starts_with(
+            "crewdeck does not connect to mac-mini: remote access is turned off on this computer by "
+        ),
+        "{problem:?}"
+    );
+    let input = UpdateComputer {
+        address: "mac-mini".to_owned(),
+    };
+    let updated = side.computers.update_there(&input).await.unwrap();
+    assert!(
+        matches!(&updated, UpdatedComputer::NotUpdated { problem } if problem.message.contains("turned off")),
+        "{updated:?}"
+    );
+    assert!(!side.dir.path().join("args").exists());
+}
+
+#[tokio::test]
+async fn an_open_connection_ends_with_the_policy_and_comes_back_without_it() {
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 0"));
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    side.set_policy(Some("broken"));
+    let view = side
+        .until(|connection| matches!(connection, ComputerConnection::NotConnected { .. }))
+        .await;
+    let ComputerConnection::NotConnected {
+        problem,
+        trying_again,
+        ..
+    } = view.connection
+    else {
+        panic!("connected");
+    };
+    assert!(!trying_again);
+    assert!(
+        problem.still_runs && problem.message.contains("counts as turned off"),
+        "{problem:?}"
+    );
+    side.when(|other| !other.reachable).await;
+    side.set_policy(None);
+    side.when(|other| other.reachable).await;
+    side.computers.stop().await;
+}
+
+#[tokio::test]
+async fn a_policy_stops_messages_requests_copies_and_a_take_over_with_its_reason() {
+    let side = OtherSide::with_cli(&a_side_with_a_view("exit 0"));
+    side.add().await;
+    side.when(|other| other.reachable).await;
+    let id = side.computers.list()[0].id;
+    side.set_policy(Some(r#"{ "remoteAccess": false }"#));
+    let message = MessageTo {
+        computer_id: id,
+        message: SubmitText {
+            project_id: ProjectId::new(),
+            text: "go on".to_owned(),
+            attachments: Vec::new(),
+        },
+    };
+    let refused = [
+        side.computers
+            .request(id, CoreCommand::Snapshot)
+            .await
+            .err(),
+        side.computers.send_message(message).await.err(),
+        side.computers.set_copy(id, true).await.err(),
+        side.computers.take_over(id).await.err(),
+    ];
+    for error in refused {
+        let message = error.unwrap().message;
+        assert!(
+            message.starts_with("remote access is turned off on this computer by "),
+            "{message}"
+        );
+    }
+    let waiting = side.computers.waiting_messages().await.unwrap();
+    assert!(waiting.is_empty(), "{waiting:?}");
+    side.computers.set_copy(id, false).await.unwrap();
+    side.computers.stop().await;
 }
 
 #[tokio::test]

@@ -17,8 +17,8 @@ use tokio::task::JoinHandle;
 use super::folder::{CopyFolder, CopyList, KeptCommits, KeptWork, TakenFolder, Told};
 use crate::requests::{CoreParts, Host};
 use crate::{
-    AgentProfiles, AssistantSeat, Core, SecretStore, command_error, read, settle_assistant_agent,
-    start_assistant_unless_quit, start_timers, worktrees_dir,
+    AgentProfiles, AssistantSeat, Core, RemoteAccess, SecretStore, command_error, read,
+    settle_assistant_agent, start_assistant_unless_quit, start_timers, worktrees_dir,
 };
 
 fn failed(error: impl std::fmt::Display) -> CommandError {
@@ -123,6 +123,7 @@ pub(crate) struct TakenParts {
     profiles: AgentProfiles,
     check_profiles: HashMap<AgentKind, AgentProfile>,
     inside_wsl: bool,
+    remote_access: RemoteAccess,
 }
 
 impl TakenParts {
@@ -136,6 +137,7 @@ impl TakenParts {
             profiles: core.profiles.clone(),
             check_profiles: core.check_profiles.clone(),
             inside_wsl: core.inside_wsl,
+            remote_access: core.remote_access.clone(),
         }
     }
 }
@@ -180,6 +182,7 @@ impl Taken {
             profiles: parts.profiles,
             check_profiles: parts.check_profiles,
             inside_wsl: parts.inside_wsl,
+            remote_access: parts.remote_access.clone(),
             host: Arc::new(TakenHost(ask_to_follow)),
         });
         let taken = Arc::new(Self {

@@ -18,6 +18,7 @@ use super::wire::{
     LinkHello, LinkRequest, LinkResult,
 };
 use super::{Taken, locked};
+use crate::RemoteAccess;
 
 const OPEN_WAIT: Duration = Duration::from_secs(60);
 const END_WAIT: Duration = Duration::from_secs(5);
@@ -74,7 +75,7 @@ impl Link {
         setup: &SshSetup,
         address: &str,
     ) -> Result<(Self, LinkHello), LinkProblem> {
-        let ssh = setup.ready().await?;
+        let ssh = setup.ready(address).await?;
         let mut tree = ssh.start(address)?;
         let (Some(input), Some(output), Some(errors)) =
             (tree.stdin(), tree.stdout(), tree.stderr())
@@ -91,7 +92,8 @@ impl Link {
             .await
             .unwrap_or_else(|_| Err(LinkProblem::too_slow(address)))?;
         let Opening { tree, output, .. } = opening;
-        Ok((Self::running(address, tree, input, output), hello))
+        let access = setup.remote_access.clone();
+        Ok((Self::running(address, tree, input, output, access), hello))
     }
 
     fn running(
@@ -99,6 +101,7 @@ impl Link {
         tree: ProcessTree,
         input: ChildStdin,
         output: BufReader<ChildStdout>,
+        access: RemoteAccess,
     ) -> Self {
         let asked = Arc::new(Mutex::new(Asked::default()));
         let (lines, to_send) = mpsc::channel(LINES_ON_THE_WAY);
@@ -111,6 +114,7 @@ impl Link {
             let problem = tokio::select! {
                 () = send_lines(input, to_send, &moved) => LinkProblem::lost(&name),
                 problem = take_answers(&name, output, &answered) => problem,
+                why = access.until_turned_off() => LinkProblem::off_by_policy(&name, &why),
             };
             end.send_replace(Some(problem));
             locked(&answered).waiting.clear();
@@ -389,6 +393,7 @@ mod tests {
             user_config: None,
             system_config: None,
             folder: dir.path().join("computers"),
+            remote_access: RemoteAccess::only_from(dir.path().join("policy.json")),
         };
         let link = Link::open(&setup, "box").await.unwrap();
         (dir, link)

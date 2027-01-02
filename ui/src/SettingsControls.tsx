@@ -48,10 +48,11 @@ export function SettingsRow({ title, sentence, control, children, below, error, 
 interface SwitchProps {
   label: string;
   on: boolean;
+  disabled?: boolean;
   onChange: (on: boolean) => void;
 }
 
-export function SwitchControl({ label, on, onChange }: SwitchProps) {
+export function SwitchControl({ label, on, disabled, onChange }: SwitchProps) {
   return (
     <button
       type="button"
@@ -59,6 +60,7 @@ export function SwitchControl({ label, on, onChange }: SwitchProps) {
       className="settings-switch"
       aria-checked={on}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!on)}
     >
       <span className="settings-switch-text">{on ? "On" : "Off"}</span>

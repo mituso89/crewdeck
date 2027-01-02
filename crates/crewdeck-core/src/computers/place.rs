@@ -171,6 +171,10 @@ impl Place {
         }
     }
 
+    pub fn works_here(&self) -> bool {
+        self.taken.is_some() || self.not_opened.is_some()
+    }
+
     pub fn refuse_not_opened(&self) -> Result<(), CommandError> {
         match &self.not_opened {
             Some(why) => Err(CommandError {
@@ -405,7 +409,8 @@ impl Place {
                     LinkRefusal::Failed => AskProblem::NoAnswer(error),
                     LinkRefusal::NotRunning
                     | LinkRefusal::CannotAnswerOthers
-                    | LinkRefusal::TurnedOff => AskProblem::OutOfReach(error),
+                    | LinkRefusal::TurnedOff
+                    | LinkRefusal::OffByPolicy => AskProblem::OutOfReach(error),
                 })
             }
             Ok(

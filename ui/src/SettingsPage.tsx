@@ -12,6 +12,7 @@ import { UpdatesRow } from "./SettingsUpdates";
 import { ProjectRow, ProjectsSection } from "./SettingsProjects";
 import { AddHookRow, HookRow, HooksSection } from "./SettingsHooks";
 import { AddServiceKeyRow, ServiceKeyRow, ServiceKeysSection } from "./SettingsServiceKeys";
+import { RemoteAccessOff } from "./SettingsRemoteAccess";
 import { AddProjectRow, type PlaceProjectAt, PlacingNotice, type PlacingResult } from "./SettingsRunsOn";
 import { placeInText } from "./runsOn";
 import { SettingsPlace, SettingsPlaceNote } from "./SettingsPlace";
@@ -45,6 +46,7 @@ import { useCodeHosts } from "./useCodeHosts";
 import { useComputers } from "./useComputers";
 import { useDirections } from "./useDirections";
 import { useHooks } from "./useHooks";
+import { useRemoteAccess } from "./useRemoteAccess";
 import { useServiceKeys } from "./useServiceKeys";
 import { useSettingsActions } from "./useSettingsActions";
 
@@ -120,6 +122,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
 
   const directions = useDirections();
   const computers = useComputers();
+  const offReason = useRemoteAccess();
   const codeHosts = useCodeHosts();
   const hooks = useHooks();
   const serviceKeys = useServiceKeys();
@@ -247,12 +250,12 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
         assistantAgent: view?.assistantAgent ?? null,
       }),
       ...directionRowSpecs(directions.list ?? [], view?.projects ?? []),
-      ...computerRowSpecs(computers.list ?? []),
+      ...computerRowSpecs(computers.list ?? [], offReason),
       ...codeHostRowSpecs(codeHosts.list ?? []),
       ...hookRowSpecs(hooks.list ?? [], view?.projects ?? []),
       ...serviceKeyRowSpecs(serviceKeys.list ?? []),
     ].filter((row) => isHere || !belongsToTheWindow(row)),
-    [isHere, view, statuses, checking, directions.list, computers.list, codeHosts.list, hooks.list, serviceKeys.list],
+    [isHere, view, statuses, checking, directions.list, computers.list, offReason, codeHosts.list, hooks.list, serviceKeys.list],
   );
   const searchActive = query.trim().length > 0;
   const groups = useMemo(() => filterSettings(rowSpecs, query), [rowSpecs, query]);
@@ -369,8 +372,11 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     if (id === "stay-awake") {
       return <StayAwakeRow key={id} view={view} onSwitch={changeSwitch} />;
     }
+    if (id === "remote-access-off") {
+      return offReason === null ? null : <RemoteAccessOff key={id} reason={offReason} />;
+    }
     if (id === "let-computers-in") {
-      return <LetComputersInRow key={id} view={view} onSwitch={changeSwitch} />;
+      return <LetComputersInRow key={id} view={view} offReason={offReason} onSwitch={changeSwitch} />;
     }
     if (id === "updates") {
       return <UpdatesRow key={id} />;
@@ -394,7 +400,7 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
     }
     if (id.startsWith("computer-")) {
       const computer = computers.list?.find((candidate) => `computer-${candidate.id}` === id);
-      return computer ? <ComputerRow key={id} computer={computer} actions={computers} /> : null;
+      return computer ? <ComputerRow key={id} computer={computer} offReason={offReason} actions={computers} /> : null;
     }
     const newHostKind = codeHostKindList.find((kind) => addCodeHostRowId(kind) === id);
     if (newHostKind) {
@@ -552,7 +558,9 @@ function SettingsOf({ initialSection, onClose, onProjectAdded, onProjectPlaced, 
               )}
               {section === "directions" && <DirectionsSection projects={view.projects} actions={directions} />}
               {section === "agents" && <AgentsSection {...agentsProps} />}
-              {section === "computers" && <ComputersSection view={view} onSwitch={changeSwitch} actions={computers} />}
+              {section === "computers" && (
+                <ComputersSection view={view} offReason={offReason} onSwitch={changeSwitch} actions={computers} />
+              )}
               {section === "codeHosts" && <CodeHostsSection actions={codeHosts} />}
               {section === "hooks" && <HooksSection projects={view.projects} actions={hooks} />}
               {section === "serviceKeys" && <ServiceKeysSection actions={serviceKeys} />}

@@ -6,6 +6,7 @@ crewdeck sends it through the SSH connection between [your computers](computers.
 This works with every code host, and nothing is stored there.
 Both computers must be on and connected.
 For a computer that is off, move the task [through GitHub](guide.md#moving-a-task-to-another-computer) instead.
+An administrator can [turn both ways off](remote-access.md).
 
 ## What you need
 

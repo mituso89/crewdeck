@@ -562,6 +562,20 @@ impl TwoComputers {
         assert_eq!(self.project().problems, Vec::<String>::new());
     }
 
+    async fn takes_a_message(&self, text: &str) {
+        one_window::seen(&self.here, |view| !view.tasks.is_empty()).await;
+        let sent = self.here.send_message(MessageTo {
+            computer_id: self.id,
+            message: SubmitText {
+                project_id: self.project().id,
+                text: text.to_owned(),
+                attachments: Vec::new(),
+            },
+        });
+        assert_eq!(sent.await.unwrap(), MessageSent::Arrived);
+        assert!(self.said().await.contains(&text.to_owned()));
+    }
+
     async fn said(&self) -> Vec<String> {
         one_window::seen(&self.here, |view| !view.tasks.is_empty()).await;
         let conversation = self.here.request(self.id, CoreCommand::Conversation).await;
@@ -605,6 +619,7 @@ pub(super) fn computers_of(side: &FarSide, core: &Core) -> Computers {
         user_config: Some(side.path("ssh/config")),
         system_config: None,
         folder: side.path("here/computers"),
+        remote_access: RemoteAccess::only_from(side.path("here/policy.json")),
     };
     Computers::new(core, setup)
 }
@@ -998,7 +1013,7 @@ async fn a_stopped_computer_still_takes_messages_for_work_that_it_took_over_itse
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_taken_over_task_moves_to_this_computer_also_within_one_folder_and_not_back() {
+async fn a_taken_over_task_moves_to_this_computer_also_without_remote_access_and_not_back() {
     let mut two = TwoComputers::with_a_copy().await;
     two.cut_the_power();
     two.when_out_of_reach().await;
@@ -1026,6 +1041,8 @@ async fn a_taken_over_task_moves_to_this_computer_also_within_one_folder_and_not
         from: Some(two.id),
         to: None,
     };
+    let policy = two.side.path("here/policy.json");
+    fs::write(policy, r#"{ "remoteAccess": false }"#).unwrap();
     let looked = two.here.look_at_move(&core, route).await.unwrap();
     let ComputerMoveView::Ready { preview, places } = looked else {
         panic!("already there");
@@ -1800,5 +1817,42 @@ async fn the_reason_on_a_taken_over_row_points_to_nothing_that_the_row_does_not_
         on_an_ordinary_row.ends_with("Then crewdeck shows here how to update crewdeck-cli on box."),
         "{on_an_ordinary_row}"
     );
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_stops_the_copy_and_the_take_over_but_not_the_work_that_was_taken_over() {
+    const OFF: &str = r#"{ "remoteAccess": false }"#;
+    let mut two = TwoComputers::with_a_copy().await;
+    let policy = two.side.path("here/policy.json");
+    fs::write(&policy, OFF).unwrap();
+    two.when(|computer| matches!(computer.copy, ComputerCopy::From { .. }))
+        .await;
+    let stopped_at = fs::read(two.copy_folder().join("copy.json")).unwrap();
+    two.say_there("one more wish");
+    two.cut_the_power();
+    let refused = two.here.take_over(two.id).await.unwrap_err().message;
+    assert!(
+        refused.starts_with("remote access is turned off on this computer by "),
+        "{refused}"
+    );
+    let now = fs::read(two.copy_folder().join("copy.json")).unwrap();
+    assert!(now == stopped_at, "the copy went on");
+
+    fs::remove_file(&policy).unwrap();
+    two.when(|computer| {
+        matches!(&computer.connection, ComputerConnection::NotConnected { problem, .. } if problem.message.contains("not running"))
+    })
+    .await;
+    two.take_over_and_clone().await;
+    fs::write(&policy, OFF).unwrap();
+    two.start_there_again();
+    two.when_not_told_because("remote access is turned off on this computer by ")
+        .await;
+    two.takes_a_message("go on without the other computer")
+        .await;
+
+    fs::remove_file(&policy).unwrap();
+    assert_eq!(two.when_told().await.unwrap().number, 1);
     two.here.stop().await;
 }

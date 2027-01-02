@@ -35,11 +35,13 @@ async fn this_computer(side: &FarSide, device_id: DeviceId) -> AllComputers {
         .settle_assistant_agent(AgentKind::Devin)
         .await
         .unwrap();
+    let remote_access = RemoteAccess::only_from(data_dir.join("policy.json"));
     let setup = SshSetup {
         program: "ssh".into(),
         user_config: Some(side.path("ssh/config")),
         system_config: None,
         folder: data_dir.join("computers"),
+        remote_access: remote_access.clone(),
     };
     let core = Arc::new(Core::new(CoreParts {
         store: Arc::clone(&store),
@@ -51,6 +53,7 @@ async fn this_computer(side: &FarSide, device_id: DeviceId) -> AllComputers {
         profiles: AgentProfiles::default(),
         check_profiles: HashMap::new(),
         inside_wsl: false,
+        remote_access,
         host: Arc::new(Quiet),
     }));
     AllComputers {
@@ -921,4 +924,60 @@ async fn a_message_whose_answer_was_lost_is_sent_again_and_arrives_once() {
     waiting_until(computers, <[_]>::is_empty).await;
     assert_eq!(arrived(computers, id).await, [("once".to_owned(), 0)]);
     computers.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_policy_keeps_projects_and_messages_on_this_computer_until_it_ends() {
+    let side = FarSide::start();
+    let core = side.start_crewdeck_that_lets_computers_in();
+    let (all, id) = joined(&side).await;
+    let there = project_on(&all, id, &side.path("harbor")).await.id;
+    drop(core);
+    out_of_reach(&all.computers, id).await;
+    let early = message(id, there, "before the policy");
+    let sent = all.computers.send_message(early).await.unwrap();
+    assert_eq!(sent, MessageSent::Waits);
+
+    let policy = side.path("here/policy.json");
+    fs::write(&policy, r#"{ "remoteAccess": false }"#).unwrap();
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    init_repo(&side.path("local"));
+    let here = AddProjectOn {
+        computer_id: None,
+        source: folder(&side.path("local")),
+    };
+    let here = all.add_project(here).await.unwrap().id;
+    let leave = ChangeComputer {
+        project_id: here,
+        from: None,
+        to: Some(id),
+        source: folder(&side.path("harbor")),
+    };
+    let add = AddProjectOn {
+        computer_id: Some(id),
+        source: folder(&side.path("local")),
+    };
+    let late = message(id, there, "while it is off");
+    let refused = [
+        all.change_computer(leave).await.err(),
+        all.add_project(add).await.err(),
+        all.sign_ins(id).await.err(),
+        all.computers.send_message(late).await.err(),
+    ];
+    for error in refused {
+        let message = error.unwrap().message;
+        assert!(
+            message.starts_with("remote access is turned off on this computer by "),
+            "{message}"
+        );
+    }
+    let projects = all.core.store.reader().unwrap().projects().unwrap();
+    assert!(projects.iter().any(|project| project.id == here));
+    assert_eq!(all.computers.waiting_messages().await.unwrap().len(), 1);
+
+    fs::remove_file(policy).unwrap();
+    waiting_until(&all.computers, <[_]>::is_empty).await;
+    let arrived = arrived(&all.computers, id).await;
+    assert_eq!(arrived, [("before the policy".to_owned(), 0)]);
+    all.computers.stop().await;
 }

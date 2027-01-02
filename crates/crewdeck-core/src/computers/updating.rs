@@ -122,7 +122,7 @@ async fn update(setup: &SshSetup, address: &str) -> Result<UpdatedComputer, Link
             Ok(updater) => updater,
             Err(no_answer) => {
                 let closed = match no_answer.refusal {
-                    Some(LinkRefusal::TurnedOff) => false,
+                    Some(LinkRefusal::TurnedOff | LinkRefusal::OffByPolicy) => false,
                     Some(_) => true,
                     None => installing,
                 };
@@ -324,6 +324,7 @@ mod tests {
             user_config: None,
             system_config: None,
             folder: dir.path().join("computers"),
+            remote_access: crate::RemoteAccess::only_from(dir.path().join("policy.json")),
         };
         let updated = update_there(&setup, "mac-mini", Duration::from_millis(50)).await;
         let UpdatedComputer::NotUpdated { problem } = updated else {

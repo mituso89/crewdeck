@@ -8,8 +8,23 @@ export const letComputersInCopy = {
     "Anyone who can sign in to this computer over SSH as you can then use this crewdeck from there: send messages, answer cards and change settings.",
 };
 
-export const letComputersInNote =
+const letComputersInNote =
   "crewdeck opens nothing to the network. While this is on, crewdeck-cli on this computer can also control this app. Programs that the assistant or a crewmate started are refused, as far as crewdeck can see.";
+
+export function letComputersInNoteFor(isOn: boolean, offReason: string | null): string {
+  if (offReason === null) {
+    return letComputersInNote;
+  }
+  return isOn
+    ? "Remote access is off, so no other computer is let in now. You can turn this off, but not on again until remote access is allowed."
+    : `This cannot be turned on: ${offReason}.`;
+}
+
+export const remoteAccessOffCopy: RowCopy = {
+  title: "Remote access is off",
+  sentence:
+    "crewdeck on this computer connects to no other computer and lets none in. It moves no task to or from one, updates no live copy and takes over no work.",
+};
 
 export function removeComputerText({ connection, copy }: ComputerView): string {
   const text =
@@ -106,9 +121,17 @@ export function matchingNames(names: string[], typed: string): string[] {
     .slice(0, suggestionsShown);
 }
 
-export function computerRowSpecs(computers: ComputerView[]): SettingRowSpec[] {
+export function computerRowSpecs(computers: ComputerView[], offReason: string | null): SettingRowSpec[] {
   const keywords = ["computer", "ssh", "remote", "connect", "tailscale", "disk space", "copy", "take over", "backup"];
+  const notice: SettingRowSpec = {
+    id: "remote-access-off",
+    section: "computers",
+    ...remoteAccessOffCopy,
+    keywords: [...keywords, addComputerCopy.title, offReason ?? ""],
+  };
+  const addForm: SettingRowSpec = { id: "add-computer", section: "computers", ...addComputerCopy, keywords };
   return [
+    ...(offReason === null ? [] : [notice]),
     {
       id: "let-computers-in",
       section: "computers",
@@ -122,6 +145,6 @@ export function computerRowSpecs(computers: ComputerView[]): SettingRowSpec[] {
       sentence: computerSentence(computer),
       keywords,
     })),
-    { id: "add-computer", section: "computers", ...addComputerCopy, keywords },
+    ...(offReason === null ? [addForm] : []),
   ];
 }

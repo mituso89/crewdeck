@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crewdeck_core::Host;
 use crewdeck_store::RequestStart;
 use crewdeck_types::{
-    AddDirection, AddProject, AppSwitch, CoreAnswer, CoreCommand, CoreReply, DeviceId,
-    NotificationProblem, ScheduleId, SetAppSwitch, SubmitText, TaskId,
+    AddDirection, AddProject, AppSwitch, CoreAnswer, CoreCommand, CoreReply, DeviceId, MoveTask,
+    NotificationProblem, OpenMovedTask, ProjectId, ScheduleId, SetAppSwitch, SubmitText, TaskId,
 };
 
 #[path = "support/core.rs"]
@@ -230,6 +230,47 @@ async fn the_let_in_switch_is_off_until_it_is_turned_on() {
     };
     assert!(settings.let_computers_in);
     crewdeck_core::require_computers_let_in(&reader).unwrap();
+    core.store.close().await;
+}
+
+#[tokio::test]
+async fn a_policy_stops_moves_and_the_let_in_switch_but_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("policy.json"),
+        r#"{ "remoteAccess": false }"#,
+    )
+    .unwrap();
+    let core = open_core(dir.path(), Arc::<CountingHost>::default());
+    let let_in = |on| {
+        CoreCommand::SetAppSwitch(SetAppSwitch {
+            switch: AppSwitch::LetComputersIn,
+            on,
+        })
+    };
+    let task_id = TaskId::new();
+    for command in [
+        CoreCommand::MovePreview { task_id },
+        CoreCommand::MoveTask(MoveTask {
+            task_id,
+            version: None,
+        }),
+        CoreCommand::MovedTasks,
+        CoreCommand::OpenMovedTask(OpenMovedTask {
+            project_id: ProjectId::new(),
+            id: task_id,
+        }),
+        let_in(true),
+    ] {
+        let kind = format!("{command:?}");
+        let message = core.answer(command).await.err().unwrap().message;
+        assert!(
+            message.starts_with("remote access is turned off on this computer by "),
+            "{kind}: {message}"
+        );
+    }
+    core.answer(let_in(false)).await.unwrap();
+    core.answer(CoreCommand::Snapshot).await.unwrap();
     core.store.close().await;
 }
 

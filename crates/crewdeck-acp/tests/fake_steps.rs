@@ -277,11 +277,11 @@ async fn model_turns_replace_the_default_turns_for_that_model() {
 }
 
 #[tokio::test]
-async fn a_pid_marker_in_the_session_id_makes_each_process_unique() {
+async fn a_unique_marker_in_the_session_id_never_repeats_when_a_pid_is_reused() {
     let mut script = base_script(&json!([
         {"response":{"stopReason":"end_turn","usage":null}}
     ]));
-    script["sessionNew"]["sessionId"] = json!("fake-{pid}");
+    script["sessionNew"]["sessionId"] = json!("fake-{unique}");
     let fixture = FakeFixture::new(&script);
     let runtime = fixture.runtime();
     let first = runtime
@@ -301,6 +301,12 @@ async fn a_pid_marker_in_the_session_id_makes_each_process_unique() {
     assert_ne!(first_id, second_id);
     assert!(first_id.starts_with("fake-"));
     assert!(second_id.starts_with("fake-"));
+    for line in fixture.log_lines() {
+        if let Some(pid) = line["pid"].as_u64() {
+            assert_ne!(first_id, format!("fake-{pid}"));
+            assert_ne!(second_id, format!("fake-{pid}"));
+        }
+    }
 }
 
 #[tokio::test]

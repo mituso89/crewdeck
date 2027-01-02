@@ -9,7 +9,7 @@ import {
   computerSentence,
   computersIntro,
   letComputersInCopy,
-  letComputersInNote,
+  letComputersInNoteFor,
   matchingNames,
   missingText,
   publicHostText,
@@ -18,6 +18,7 @@ import {
 import type { PlainCopy } from "./copies";
 import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
 import { CopiesOfThisComputer, LiveCopy, TakenOverRow } from "./SettingsCopies";
+import { RemoteAccessOff } from "./SettingsRemoteAccess";
 import { SignInsThere } from "./SettingsRunsOn";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
@@ -25,10 +26,11 @@ import type { ComputerActions, NotAdded } from "./useComputers";
 
 interface LetComputersInProps {
   view: Pick<SettingsView, "letComputersIn">;
+  offReason: string | null;
   onSwitch: (name: AppSwitch, on: boolean) => void;
 }
 
-export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
+export function LetComputersInRow({ view, offReason, onSwitch }: LetComputersInProps) {
   return (
     <SettingsRow
       title={letComputersInCopy.title}
@@ -37,31 +39,36 @@ export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
         <SwitchControl
           label={letComputersInCopy.title}
           on={view.letComputersIn}
+          disabled={offReason !== null && !view.letComputersIn}
           onChange={(on) => onSwitch("letComputersIn", on)}
         />
       }
     >
-      <div className="settings-status detail">{letComputersInNote}</div>
+      <div className="settings-status detail">{letComputersInNoteFor(view.letComputersIn, offReason)}</div>
     </SettingsRow>
   );
 }
 
-export function ComputerRow({ computer, actions }: { computer: ComputerView; actions: ComputerActions }) {
+interface ComputerRowProps {
+  computer: ComputerView;
+  offReason: string | null;
+  actions: ComputerActions;
+}
+
+export function ComputerRow({ computer, offReason, actions }: ComputerRowProps) {
   const { copy } = computer;
   return copy.kind === "takenOver" ? (
     <TakenOverRow computer={computer} copy={copy} actions={actions} />
   ) : (
-    <OtherComputerRow computer={computer} copy={copy} actions={actions} />
+    <OtherComputerRow computer={computer} copy={copy} offReason={offReason} actions={actions} />
   );
 }
 
-interface OtherComputerRowProps {
-  computer: ComputerView;
+interface OtherComputerRowProps extends ComputerRowProps {
   copy: PlainCopy;
-  actions: ComputerActions;
 }
 
-function OtherComputerRow({ computer, copy, actions }: OtherComputerRowProps) {
+function OtherComputerRow({ computer, copy, offReason, actions }: OtherComputerRowProps) {
   const [removing, setRemoving] = useState(false);
   const { busy, error, setError, run } = useBusyAction();
   const { address, connection, name } = computer;
@@ -73,7 +80,7 @@ function OtherComputerRow({ computer, copy, actions }: OtherComputerRowProps) {
   };
   return (
     <SettingsRow
-      below={!removing && <LiveCopy computer={computer} copy={copy} actions={actions} />}
+      below={!removing && <LiveCopy computer={computer} copy={copy} offReason={offReason} actions={actions} />}
       title={
         <span className="agent-heading">
           <span className="service-key-title">{name}</span>
@@ -214,15 +221,16 @@ export function ComputersSection({ actions, ...letIn }: LetComputersInProps & { 
   const { list, error } = actions;
   return (
     <>
+      {letIn.offReason !== null && <RemoteAccessOff reason={letIn.offReason} />}
       <LetComputersInRow {...letIn} />
       <CopiesOfThisComputer />
       <p className="settings-intro">{computersIntro}</p>
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No other computers added yet</div>}
       {list?.map((computer) => (
-        <ComputerRow key={computer.id} computer={computer} actions={actions} />
+        <ComputerRow key={computer.id} computer={computer} offReason={letIn.offReason} actions={actions} />
       ))}
-      <AddComputerRow actions={actions} />
+      {letIn.offReason === null && <AddComputerRow actions={actions} />}
     </>
   );
 }

@@ -29,10 +29,11 @@ import { type CopyActions, useCopies } from "./useCopies";
 interface LiveCopyProps {
   computer: ComputerView;
   copy: PlainCopy;
+  offReason: string | null;
   actions: ComputerActions;
 }
 
-export function LiveCopy({ computer, copy, actions }: LiveCopyProps) {
+export function LiveCopy({ computer, copy, offReason, actions }: LiveCopyProps) {
   const [asking, setAsking] = useState(false);
   const { busy, error, setError, run } = useBusyAction();
   const { id, name, connection } = computer;
@@ -41,7 +42,7 @@ export function LiveCopy({ computer, copy, actions }: LiveCopyProps) {
   const problem = copyProblem(copy);
   const isAway = connection.kind === "notConnected" && copy.kind === "from";
   const stillRuns = isAway && connection.problem.stillRuns;
-  const canTakeOver = isAway && !stillRuns;
+  const canTakeOver = isAway && !stillRuns && offReason === null;
   const leave = () => {
     setError(null);
     setAsking(false);
@@ -64,10 +65,11 @@ export function LiveCopy({ computer, copy, actions }: LiveCopyProps) {
         <SwitchControl
           label={`${liveCopyCopy.title}: ${name}`}
           on={copy.kind !== "off"}
+          disabled={offReason !== null && copy.kind === "off"}
           onChange={(on) => run(() => actions.setCopy(id, on), leave)}
         />
       </div>
-      {stillRuns && <div className="settings-status detail">{stillRunsText(name)}</div>}
+      {stillRuns && offReason === null && <div className="settings-status detail">{stillRunsText(name)}</div>}
       {problem && <div className="agent-warning">{problem}</div>}
       {leftOut(copy).map((text) => (
         <div key={text} className="agent-warning">

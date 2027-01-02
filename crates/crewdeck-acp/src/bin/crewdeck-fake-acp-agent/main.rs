@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crewdeck_types::AgentSessionId;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -169,12 +170,18 @@ async fn main() -> FakeResult<()> {
         .find(|pair| pair[0] == "--config")
         .map(|pair| std::fs::read_to_string(&pair[1]))
         .transpose()?;
+    let session_id = script
+        .pointer("/sessionNew/sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("fake-session")
+        .replace("{unique}", &AgentSessionId::new().to_string());
     let log = Arc::new(Mutex::new(log_file));
     append_log(
         &log,
         &json!({
             "type":"start",
             "pid":std::process::id(),
+            "sessionId":session_id,
             "argv":argv,
             "config":config,
             "env":{
@@ -201,11 +208,6 @@ async fn main() -> FakeResult<()> {
             }
         }),
     )?;
-    let session_id = script
-        .pointer("/sessionNew/sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("fake-session")
-        .replace("{pid}", &std::process::id().to_string());
     let shared = Arc::new(tokio::sync::Mutex::new(State {
         script: script.clone(),
         session_id: session_id.clone(),

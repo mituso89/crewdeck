@@ -28,7 +28,8 @@ use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
     AgentProfiles, AssistantEvent, AssistantSeat, AwakeKeeper, CONTROL_FILE, Control, Core,
     CoreParts, DOOR_PING_PATH, DOOR_REQUEST_PATH, DataDirLock, Door, Host, KEYS_IN_MEMORY_NOTICE,
-    SystemAwake, inside_wsl, remove_old_control_files, system_secret_store, watch_work,
+    RemoteAccess, SystemAwake, inside_wsl, remove_old_control_files, system_secret_store,
+    watch_work,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
 use crewdeck_types::{
@@ -579,6 +580,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
             .map(|agent| (agent, AgentProfile::for_agent(agent)))
             .collect(),
         inside_wsl,
+        remote_access: RemoteAccess::of_this_computer(inside_wsl),
         host: Arc::new(CliHost { follow }),
     }));
     let door = Door::open(Arc::clone(&core), device_id)
@@ -1027,6 +1029,10 @@ async fn answer(data_dir: &Path, card_id: &str, choice: &str) -> Result<(), Stri
     Ok(())
 }
 
+fn remote_access() -> RemoteAccess {
+    RemoteAccess::of_this_computer(inside_wsl())
+}
+
 async fn let_computers_in(data_dir: &Path, state: Option<OnOff>) -> Result<(), String> {
     let on = match state {
         Some(state) => {
@@ -1045,6 +1051,12 @@ async fn let_computers_in(data_dir: &Path, state: Option<OnOff>) -> Result<(), S
             .is_some_and(|settings| settings.let_computers_in),
     };
     if on {
+        remote_access().require().await.map_err(|error| {
+            format!(
+                "the setting is on, but other computers are not let in: {}",
+                error.message
+            )
+        })?;
         println!("other computers that can sign in here over SSH as you are let in");
     } else {
         println!("other computers are not let in");
@@ -1697,6 +1709,7 @@ async fn filter_snapshot(
 pub(crate) enum NoCore {
     NotRunning(String),
     WithoutControl(String),
+    OffByPolicy(String),
     Failed(String),
 }
 
@@ -1705,6 +1718,9 @@ async fn require_running_core(data_dir: &Path) -> Result<Control, String> {
         NoCore::NotRunning(message) | NoCore::WithoutControl(message) | NoCore::Failed(message) => {
             message
         }
+        NoCore::OffByPolicy(why) => format!(
+            "the crewdeck app that runs here takes no commands: {why}; close the app and start crewdeck-cli run"
+        ),
     })
 }
 
@@ -1750,6 +1766,9 @@ async fn read_control(data_dir: &Path) -> Result<Control, NoCore> {
             }
         }
         if Instant::now() >= deadline {
+            if let Err(error) = remote_access().require().await {
+                return Err(NoCore::OffByPolicy(error.message));
+            }
             return Err(NoCore::WithoutControl(format!(
                 "crewdeck is already running on this data folder ({}) without a CLI control server; in the desktop app, turn on Let my other computers in under Settings > Computers, or close the app and start crewdeck-cli run",
                 data_dir.display()

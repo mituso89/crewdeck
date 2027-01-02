@@ -73,11 +73,11 @@ function rowTexts(markup: string, className: string): string[] {
   return [...markup.matchAll(pattern)].map((match) => decode(match[1].replace(/<[^>]*>/g, "")));
 }
 
-function renderAll(keyState: KeyState | null): string {
+function renderAll(keyState: KeyState | null, offReason: string | null = null): string {
   return renderToStaticMarkup(
     <>
       <GeneralSection view={{ notifyCards: true, stayAwake: true, notificationProblem: "noService", insideWsl: true }} isHere={true} onSwitch={noop} />
-      <ComputersSection view={{ letComputersIn: false }} onSwitch={noop} actions={computers} />
+      <ComputersSection view={{ letComputersIn: false }} offReason={offReason} onSwitch={noop} actions={computers} />
       <ProjectsSection
         shared={{ cards: [], creating: null, removing: null, error: null, onRemove: () => {} }}
         projects={[project]}
@@ -105,10 +105,10 @@ function renderAll(keyState: KeyState | null): string {
   );
 }
 
-function specsFor(anthropicKey: KeyState | null): SettingRowSpec[] {
+function specsFor(anthropicKey: KeyState | null, offReason: string | null = null): SettingRowSpec[] {
   return [
     ...settingRowSpecs({ sharedCards: [], projects: [project], anthropicKey, statuses, checking: false, assistantAgent: "devin" }),
-    ...computerRowSpecs([]),
+    ...computerRowSpecs([], offReason),
   ];
 }
 
@@ -118,9 +118,13 @@ function matchingIds(specs: SettingRowSpec[], query: string): string[] {
 
 describe("find a setting", () => {
   it("indexes exactly the titles and sentences the rows show", () => {
-    for (const keyState of [null, "saved"] as const) {
-      const markup = renderAll(keyState);
-      const specs = specsFor(keyState);
+    for (const [keyState, offReason] of [
+      [null, null],
+      ["saved", null],
+      ["saved", "remote access is turned off on this computer"],
+    ] as const) {
+      const markup = renderAll(keyState, offReason);
+      const specs = specsFor(keyState, offReason);
       const sentences = rowTexts(markup, "settings-row-sentence");
       const titles = rowTexts(markup, "settings-row-title");
       expect(sentences.sort()).toEqual(specs.map((spec) => spec.sentence).sort());
