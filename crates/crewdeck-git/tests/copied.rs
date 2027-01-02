@@ -299,6 +299,60 @@ async fn work_on_a_branch_that_was_rewritten_on_origin_arrives_in_a_fresh_clone(
 }
 
 #[tokio::test]
+async fn a_target_branch_that_is_rewritten_or_deleted_gives_resting_work_a_new_mark() {
+    for deleted in [false, true] {
+        let both = TwoComputers::new().await;
+        let there = both.there.repo();
+        git(there, &["checkout", "-q", "-b", "dev", "origin/dev"]);
+        commit(there, "old.txt", "old\n");
+        git(there, &["push", "-q", "origin", "dev"]);
+        let task_id = TaskId::new();
+        let worktree = both.there.create_worktree(task_id, "dev").await.unwrap();
+        let head = commit(&worktree.path, "work.txt", "work\n");
+        both.there.fetch_for_copied_work().await;
+        let mark = async || {
+            let mut marks = both.there.work_marks(&BTreeMap::new()).await.unwrap();
+            marks.remove(0)
+        };
+        let copied = mark().await;
+        let bundle = both.bundle();
+        let bundled = both.there.bundle_work(task_id, None, &bundle).await;
+        assert!(matches!(bundled.unwrap(), CopiedCommits::Bundle { .. }));
+
+        let other = both.temp.path().join("seed");
+        let origin = both.temp.path().join("origin.git");
+        git(&other, &["checkout", "-q", "main"]);
+        commit(&other, "other.txt", "other\n");
+        let to = origin.to_string_lossy().into_owned();
+        git(&other, &["push", "-q", &to, "main"]);
+        both.there.fetch_for_copied_work().await;
+        assert_eq!(mark().await, copied);
+
+        if deleted {
+            git(&origin, &["update-ref", "-d", "refs/heads/dev"]);
+        } else {
+            git(&origin, &["update-ref", "refs/heads/dev", "main"]);
+        }
+        git(&origin, &["gc", "-q", "--prune=now"]);
+        both.there.fetch_for_copied_work().await;
+        let now = mark().await;
+        assert_ne!(now, copied);
+        assert!(now.names_the_same_commits(&copied.mark));
+
+        let clone = both.temp.path().join("clone");
+        let clone = clone_repository(&to, &clone).await.unwrap();
+        let fits = Git::new(clone, both.temp.path().join("clone-tasks"));
+        assert!(!fits.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+        let bundled = both.there.bundle_work(task_id, None, &bundle).await;
+        assert!(matches!(bundled.unwrap(), CopiedCommits::Bundle { .. }));
+        assert!(fits.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+
+        commit(&worktree.path, "more.txt", "more\n");
+        assert!(!mark().await.names_the_same_commits(&copied.mark));
+    }
+}
+
+#[tokio::test]
 async fn commits_that_origin_has_are_not_copied_also_when_crewdeck_never_fetched() {
     let both = TwoComputers::new().await;
     let there = both.there.repo();

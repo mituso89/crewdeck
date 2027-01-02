@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crewdeck_types::{SavedStart, TaskId};
@@ -14,11 +15,42 @@ use crate::{
 
 const COPIED_PREFIX: &str = "refs/crewdeck/copied/";
 const OWN_BRANCHES: &str = "crewdeck/";
+const PLACES_OF_A_PART: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkMark {
     pub task_id: TaskId,
     pub mark: String,
+}
+
+impl WorkMark {
+    #[must_use]
+    pub fn names_the_same_commits(&self, mark: &str) -> bool {
+        mark.get(..PLACES_OF_A_PART) == self.mark.get(..PLACES_OF_A_PART)
+    }
+}
+
+#[derive(Debug, Default)]
+struct WorkRefs {
+    names: Sha256,
+    commits: Vec<String>,
+}
+
+impl WorkRefs {
+    fn add(&mut self, name: &str, commit: &str) {
+        self.names.update(format!("{name} {commit}\n"));
+        self.commits.push(commit.to_owned());
+    }
+}
+
+fn part_of_a_mark(digest: Sha256) -> String {
+    let mut part: String = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    part.truncate(PLACES_OF_A_PART);
+    part
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +138,7 @@ impl Git {
             .lines()
             .filter_map(|line| line.split_once(' '))
             .collect();
-        let mut works: BTreeMap<TaskId, Sha256> = BTreeMap::new();
+        let mut works: BTreeMap<TaskId, WorkRefs> = BTreeMap::new();
         for &(name, commit) in &refs {
             if let Some(task_id) = task_of(name) {
                 let name = if name == branch_ref(&Self::branch_name(task_id)) {
@@ -114,10 +146,7 @@ impl Git {
                 } else {
                     name.to_owned()
                 };
-                works
-                    .entry(task_id)
-                    .or_default()
-                    .update(format!("{name} {commit}\n"));
+                works.entry(task_id).or_default().add(&name, commit);
             }
         }
         for (task_id, saved) in saved {
@@ -125,23 +154,62 @@ impl Git {
             if !works.contains_key(task_id)
                 && let Some((name, commit)) = refs.iter().find(|(name, _)| *name == kept)
             {
-                works
-                    .entry(*task_id)
-                    .or_default()
-                    .update(format!("{name} {commit}\n"));
+                works.entry(*task_id).or_default().add(name, commit);
             }
         }
-        Ok(works
-            .into_iter()
-            .map(|(task_id, work)| WorkMark {
+        let mut marks = Vec::new();
+        for (task_id, work) in works {
+            let only_here = self
+                .only_here(task_id, saved.get(&task_id), work.commits)
+                .await
+                .unwrap_or_default();
+            let only_here = Sha256::new_with_prefix(only_here);
+            marks.push(WorkMark {
                 task_id,
-                mark: work
-                    .finalize()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-            })
-            .collect())
+                mark: part_of_a_mark(work.names) + &part_of_a_mark(only_here),
+            });
+        }
+        Ok(marks)
+    }
+
+    async fn only_here(
+        &self,
+        task_id: TaskId,
+        saved: Option<&SavedStart>,
+        commits: Vec<String>,
+    ) -> Result<Vec<u8>> {
+        let base = match saved {
+            Some(saved) => Some(saved.base.clone()),
+            None => {
+                let branch = self.local_base(&Self::branch_name(task_id)).await?;
+                self.configured_base_if_present(&branch).await?
+            }
+        };
+        let mut list = argv!["rev-list", "--topo-order"];
+        list.extend(commits.into_iter().map(OsString::from));
+        list.extend(self.known_elsewhere(task_id, base.as_deref()).await?);
+        Ok(self.run(&self.repo, list).await?.stdout)
+    }
+
+    async fn known_elsewhere(&self, task_id: TaskId, base: Option<&str>) -> Result<Vec<OsString>> {
+        let origin = if self.has_fetched_heads().await? {
+            REMOTE_HEADS_PREFIX
+        } else {
+            "refs/remotes/origin/"
+        };
+        let mut known = argv![
+            "--not",
+            format!("--exclude={origin}{OWN_BRANCHES}*"),
+            format!("--glob={origin}*"),
+        ];
+        if let Some(base) = base
+            && self.origin_to_clone().await?.is_none()
+            && let Some(target) = self.target_below(task_id, base).await?
+            && let Some(start) = self.commit_of(&branch_ref(&target)).await?
+        {
+            known.push(start.into());
+        }
+        Ok(known)
     }
 
     pub async fn bundle_work(
@@ -178,22 +246,7 @@ impl Git {
                 });
             }
         };
-        let origin = if self.has_fetched_heads().await? {
-            REMOTE_HEADS_PREFIX
-        } else {
-            "refs/remotes/origin/"
-        };
-        let mut known = argv![
-            "--not",
-            format!("--exclude={origin}{OWN_BRANCHES}*"),
-            format!("--glob={origin}*"),
-        ];
-        if self.origin_to_clone().await?.is_none()
-            && let Some(target) = self.target_below(task_id, &base).await?
-            && let Some(start) = self.commit_of(&branch_ref(&target)).await?
-        {
-            known.push(start.into());
-        }
+        let known = self.known_elsewhere(task_id, Some(&base)).await?;
         let mut touched = argv![
             "log",
             "--no-show-signature",
