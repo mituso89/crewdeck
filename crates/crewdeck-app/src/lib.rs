@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
     AgentProfiles, AwakeKeeper, Computers, Core, CoreParts, DataDirLock, DoorKeeper, HookDriver,
-    Host, KEYS_IN_MEMORY_NOTICE, RemoteAccess, SecretStore, SshSetup, SystemAwake, command_error,
-    inside_wsl, read, system_secret_store, watch_work,
+    Host, KEYS_IN_MEMORY_NOTICE, RemoteAccess, SecretStore, SshSetup, SystemAwake, WorkHere,
+    command_error, inside_wsl, read, system_secret_store, watch_work,
 };
 use crewdeck_store::{Error as StoreError, Reader, Store};
 use crewdeck_types::{
@@ -568,6 +568,7 @@ fn install_ready_state(
         Err(error) => eprintln!("crewdeck: the computer cannot be kept awake: {error}"),
     }
     let handle = app.clone();
+    let mut work = core.copies.work_here();
     let (quit, quit_requested) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn(async move {
         let cards = CardWatch::start(Arc::clone(&store), notices).await;
@@ -604,13 +605,16 @@ fn install_ready_state(
             profiles.crew_runtimes(),
             keys,
             async {
-                let _ = quit_requested.await;
+                tokio::select! {
+                    _ = quit_requested => {}
+                    () = work.until_stopped() => {}
+                }
             },
         )
         .await;
         core.set_crew(seat.as_ref().and_then(AssistantSeat::crew));
         *handle.state::<SeatSlot>().0.lock().await = seat;
-        tauri::async_runtime::spawn(stop_after_take_over(handle.clone()));
+        tauri::async_runtime::spawn(stop_after_take_over(handle.clone(), work));
         follow_assistant_setting(handle, false);
     });
     app.manage(StartupTaskSlot(tokio::sync::Mutex::new(Some(
@@ -619,17 +623,9 @@ fn install_ready_state(
     Ok(())
 }
 
-async fn stop_after_take_over<R: Runtime>(app: AppHandle<R>) {
+async fn stop_after_take_over<R: Runtime>(app: AppHandle<R>, mut work: WorkHere) {
+    work.until_stopped().await;
     let core = Arc::clone(&app.state::<AppState>().core);
-    if core
-        .copies
-        .stopped()
-        .wait_for(|stopped| *stopped)
-        .await
-        .is_err()
-    {
-        return;
-    }
     let seat = app.state::<SeatSlot>().0.lock().await.take();
     core.set_crew(None);
     if let Some(seat) = seat {

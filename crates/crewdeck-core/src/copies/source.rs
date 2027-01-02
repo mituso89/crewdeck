@@ -11,8 +11,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crewdeck_git::{CopiedCommits, Git};
 use crewdeck_store::{ExitGuard, HeldCopy, Leaving, StaysHere, Store};
 use crewdeck_types::{
-    CommandError, CopiesView, CopyHolder, DeviceId, InboxRecipient, Missed, MissedKind, TakenOver,
-    TaskId,
+    CommandError, CopiesView, CopyHolder, DeviceId, InboxRecipient, Missed, MissedKind, ProjectId,
+    TakenOver, TaskId,
 };
 use tokio::sync::watch;
 
@@ -27,10 +27,13 @@ use crate::{command_error, read, worktrees_dir};
 
 const SNAPSHOT_FOLDER: &str = "copy-out";
 const COPY_WAIT: Duration = Duration::from_secs(20);
+const FETCH_EVERY: Duration = Duration::from_mins(10);
+const WORK_END_WAIT: Duration = Duration::from_secs(60);
 const REACHED_WITHIN: Duration = Duration::from_secs(60);
 const MISSED_MOST: usize = 200;
 const NAME_MAX_CHARS: usize = 60;
 const SOME_COMPUTER: &str = "another computer";
+const STILL_AT_WORK: &str = "The assistant or a crewmate there had not ended when this list was made, so look at the task folders there before you delete them";
 const NO_MARK: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug)]
@@ -68,9 +71,23 @@ pub struct CopySource {
     wanted: watch::Sender<u64>,
     kept: watch::Sender<u64>,
     something_waits: AtomicBool,
+    fetched: Mutex<HashMap<ProjectId, Instant>>,
     stopped: watch::Sender<bool>,
+    stopped_by: Mutex<Option<String>>,
     stopping: tokio::sync::Mutex<()>,
+    hearing: tokio::sync::Mutex<()>,
     opens_taken_over_work: AtomicBool,
+}
+
+#[derive(Debug)]
+pub struct WorkHere(watch::Receiver<bool>);
+
+impl WorkHere {
+    pub async fn until_stopped(&mut self) {
+        if self.0.wait_for(|stopped| *stopped).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -107,6 +124,10 @@ fn arrival_not_known(by: &str) -> CommandError {
     refused(format!(
         "{by} took over the work of {here}, so crewdeck there cannot say who has this task now. Look for the task in the work that {by} took over. If it is there, go on with it there and leave this one locked. If it is not there, keep the task where it was."
     ))
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn shown_name(name: &str) -> String {
@@ -149,8 +170,11 @@ impl CopySource {
             wanted: watch::Sender::new(0),
             kept: watch::Sender::new(0),
             something_waits: AtomicBool::new(something_waits),
+            fetched: Mutex::default(),
             stopped: watch::Sender::new(false),
+            stopped_by: Mutex::default(),
             stopping: tokio::sync::Mutex::default(),
+            hearing: tokio::sync::Mutex::default(),
             opens_taken_over_work: AtomicBool::new(false),
             store,
         });
@@ -161,8 +185,13 @@ impl CopySource {
     }
 
     #[must_use]
-    pub fn stopped(&self) -> watch::Receiver<bool> {
-        self.stopped.subscribe()
+    pub fn is_stopped(&self) -> bool {
+        *self.stopped.borrow()
+    }
+
+    #[must_use]
+    pub fn work_here(&self) -> WorkHere {
+        WorkHere(self.stopped.subscribe())
     }
 
     pub(crate) fn note_taken_over_work_opens(&self) {
@@ -174,14 +203,14 @@ impl CopySource {
     }
 
     pub(crate) fn refuse_when_stopped(&self) -> Result<(), CommandError> {
-        if !*self.stopped.borrow() {
+        if !self.is_stopped() {
             return Ok(());
         }
         Err(refused(self.why_stopped()))
     }
 
     pub(crate) fn refuse_arrival_when_stopped(&self) -> Result<(), CommandError> {
-        if !*self.stopped.borrow() {
+        if !self.is_stopped() {
             return Ok(());
         }
         Err(arrival_not_known(&self.taken_over_by()))
@@ -217,8 +246,10 @@ impl CopySource {
     }
 
     fn taken_over_by(&self) -> String {
-        self.report()
-            .map_or_else(|| SOME_COMPUTER.to_owned(), |report| report.by)
+        locked(&self.stopped_by)
+            .clone()
+            .or_else(|| self.report().map(|report| report.by))
+            .unwrap_or_else(|| SOME_COMPUTER.to_owned())
     }
 
     fn why_stopped(&self) -> String {
@@ -233,7 +264,7 @@ impl CopySource {
     }
 
     fn heard(&self) -> MutexGuard<'_, HashMap<DeviceId, Heard>> {
-        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.heard)
     }
 
     async fn holders(&self) -> Result<Vec<HeldCopy>, CommandError> {
@@ -250,7 +281,7 @@ impl CopySource {
     }
 
     async fn may_leave(&self) -> Result<(), StaysHere> {
-        if *self.stopped.borrow() {
+        if self.is_stopped() {
             return Err(StaysHere(self.why_stopped()));
         }
         let holders = self
@@ -270,7 +301,7 @@ impl CopySource {
     async fn before_leaving(&self) -> Result<(), StaysHere> {
         if let Err(stays) = self.may_leave().await {
             self.something_waits
-                .store(!*self.stopped.borrow(), Ordering::Release);
+                .store(!self.is_stopped(), Ordering::Release);
             return Err(stays);
         }
         self.wait_for_copy()
@@ -371,7 +402,7 @@ impl CopySource {
                 .hear_take_over(shown_name(&name), number, copied_at_ms, works)
                 .await;
         }
-        if *self.stopped.borrow() {
+        if self.is_stopped() {
             return Ok(CopyAnswer::Stopped {
                 there: self.report(),
             });
@@ -535,6 +566,9 @@ impl CopySource {
                 }
                 (None, Vec::new())
             });
+            if origin.is_some() && !marks.is_empty() && !work.with_commits.is_empty() {
+                self.fetch_now_and_then(project.id, git);
+            }
             let is_unread = unread.contains(&project.id);
             for task in &work.tasks {
                 let found = marks.iter().find(|found| found.task_id == task.id);
@@ -571,6 +605,19 @@ impl CopySource {
             unread,
             left_out,
         })
+    }
+
+    fn fetch_now_and_then(&self, project_id: ProjectId, git: Git) {
+        let mut fetched = locked(&self.fetched);
+        if fetched
+            .get(&project_id)
+            .is_some_and(|fetched| fetched.elapsed() < FETCH_EVERY)
+        {
+            return;
+        }
+        fetched.insert(project_id, Instant::now());
+        drop(fetched);
+        tokio::spawn(async move { git.fetch_for_copied_work().await });
     }
 
     fn git(&self, repo_path: &str) -> Git {
@@ -670,14 +717,22 @@ impl CopySource {
         copied_at_ms: Option<i64>,
         works: Vec<WorkThere>,
     ) -> Result<CopyAnswer, CommandError> {
-        let _stopping = self.stopping.lock().await;
+        let _hearing = self.hearing.lock().await;
         let own = read(&self.store, |reader| reader.take_over_number()).await?;
-        if number <= own || *self.stopped.borrow() {
-            return Ok(CopyAnswer::Stopped {
-                there: self.report(),
+        let earlier = self.report();
+        if number <= own || earlier.as_ref().is_some_and(|report| report.stopped) {
+            return Ok(CopyAnswer::Stopped { there: earlier });
+        }
+        let has_ended = self.end_work(&by).await;
+        let mut missed = self.missed(copied_at_ms, &works).await?;
+        if !has_ended {
+            missed.push(Missed {
+                at_ms: self.store.clock().now_ms(),
+                kind: MissedKind::Task,
+                task_key: None,
+                text: STILL_AT_WORK.to_owned(),
             });
         }
-        let mut missed = self.missed(copied_at_ms, &works).await?;
         let more = missed.len().saturating_sub(MISSED_MOST);
         missed.drain(..more);
         let report = TakenOver {
@@ -691,11 +746,22 @@ impl CopySource {
             more_missed: u32::try_from(more).unwrap_or(u32::MAX),
         };
         write_json(&report_file(&self.data_dir), &report).map_err(refused)?;
-        self.stopped.send_replace(true);
         self.store.writer().tell_changed();
         Ok(CopyAnswer::Stopped {
             there: Some(report),
         })
+    }
+
+    async fn end_work(&self, by: &str) -> bool {
+        {
+            let _stopping = self.stopping.lock().await;
+            *locked(&self.stopped_by) = Some(by.to_owned());
+            self.stopped.send_replace(true);
+        }
+        self.store.writer().tell_changed();
+        tokio::time::timeout(WORK_END_WAIT, self.stopped.closed())
+            .await
+            .is_ok()
     }
 
     async fn missed(
@@ -719,9 +785,9 @@ impl CopySource {
                     continue;
                 }
                 let arrived = now.is_some_and(|now| {
-                    works
-                        .iter()
-                        .any(|there| there.task_id == task.id && there.mark == now.mark)
+                    works.iter().any(|there| {
+                        there.task_id == task.id && now.names_the_same_commits(&there.mark)
+                    })
                 });
                 let seen = async {
                     let worktree = git.open_worktree(task.id).await?;
@@ -776,7 +842,8 @@ impl CopySource {
         } else {
             self.may_leave().await.err().map(|stays| stays.0)
         };
-        let earlier_work = if report.as_ref().is_some_and(|report| report.stopped) {
+        let is_stopped = self.is_stopped();
+        let earlier_work = if is_stopped {
             self.earlier_work().await?
         } else {
             None
@@ -785,7 +852,7 @@ impl CopySource {
         Ok(CopiesView {
             holders: holders
                 .into_iter()
-                .filter(|_| report.as_ref().is_none_or(|report| !report.stopped))
+                .filter(|_| !is_stopped)
                 .map(|holder| CopyHolder {
                     heard: heard.contains_key(&holder.device_id),
                     device_id: holder.device_id,

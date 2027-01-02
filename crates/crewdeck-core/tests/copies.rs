@@ -320,10 +320,15 @@ async fn a_message_written_while_git_is_asked_is_named() {
     let mut held = tokio::time::timeout(soon, git_asks).await.unwrap().unwrap();
     let message = CoreCommand::SubmitText(SubmitText {
         project_id,
-        text: WRITTEN.to_owned(),
+        text: "sent after the stop".to_owned(),
         attachments: Vec::new(),
     });
-    core.answer(message).await.unwrap();
+    let refused = core.answer(message).await.err().unwrap().message;
+    assert!(
+        refused.contains("laptop took over the work of this computer"),
+        "{refused}"
+    );
+    writer.post_user_message(project_id, WRITTEN).await.unwrap();
     std::fs::rename(&real, &config).unwrap();
     held.write_all(&std::fs::read(&config).unwrap()).unwrap();
     drop(held);
@@ -334,6 +339,71 @@ async fn a_message_written_while_git_is_asked_is_named() {
     };
     let named: Vec<_> = there.missed.iter().map(|missed| &missed.text).collect();
     assert_eq!(named, [WRITTEN]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_never_arrived_is_listed_only_after_the_work_here_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let device_id = DeviceId::new();
+    let core = open_core(dir.path(), device_id);
+    let writer = core.store.writer();
+    let project = writer.create_project("harbor", "/harbor").await.unwrap();
+    let mut works = [core.copies.work_here(), core.copies.work_here()];
+    let hear = || {
+        let copies = Arc::clone(&core.copies);
+        tokio::spawn(async move {
+            copies
+                .answer(DeviceId::new(), took_over(device_id, 1))
+                .await
+        })
+    };
+    let hearing = [hear(), hear()];
+    let soon = Duration::from_secs(10);
+    for (title, work) in ["first", "last"].into_iter().zip(&mut works) {
+        tokio::time::timeout(soon, work.until_stopped())
+            .await
+            .unwrap();
+        writer.create_task(project.id, title, "").await.unwrap();
+    }
+    assert!(core.copies.is_stopped());
+    assert_eq!(core.copies.view().await.unwrap().taken_over, None);
+    let [first, last] = works;
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(hearing.iter().all(|hearing| !hearing.is_finished()));
+    drop(last);
+
+    for hearing in hearing {
+        let heard = tokio::time::timeout(soon, hearing).await.unwrap().unwrap();
+        let Ok(CopyAnswer::Stopped { there: Some(there) }) = heard else {
+            panic!("not stopped");
+        };
+        let named: Vec<_> = there.missed.iter().map(|missed| &missed.text).collect();
+        assert_eq!(named, ["first (queued)", "last (queued)"]);
+    }
+}
+
+#[tokio::test]
+async fn work_that_does_not_end_is_named_in_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let device_id = DeviceId::new();
+    let core = open_core(dir.path(), device_id);
+    let _work = core.copies.work_here();
+    tokio::time::pause();
+    let heard = core
+        .copies
+        .answer(DeviceId::new(), took_over(device_id, 1))
+        .await;
+    let Ok(CopyAnswer::Stopped { there: Some(there) }) = heard else {
+        panic!("not stopped");
+    };
+    assert_eq!(there.missed.len(), 1);
+    assert!(
+        there.missed[0]
+            .text
+            .contains("had not ended when this list was made"),
+        "{there:?}"
+    );
 }
 
 async fn with_a_moved_task_after_the_copy(dir: &Path, laptop: DeviceId) -> (Arc<Core>, String) {
@@ -597,7 +667,7 @@ async fn a_higher_number_stops_this_computer_and_its_record_is_kept_aside() {
     assert!(core.store.before_leaving().await.is_ok());
     let old = core.copies.answer(laptop, took_over(device_id, 0)).await;
     assert!(matches!(old, Ok(CopyAnswer::Stopped { there: None })));
-    assert!(!*core.copies.stopped().borrow());
+    assert!(!core.copies.is_stopped());
 
     let heard = core.copies.answer(laptop, took_over(device_id, 1)).await;
     let Ok(CopyAnswer::Stopped { there: Some(there) }) = heard else {

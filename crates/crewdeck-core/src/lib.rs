@@ -39,7 +39,7 @@ pub use computers::{
     CliInstall, CliPackage, Computers, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer,
     LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion, NewCards, SshSetup,
 };
-pub use copies::{CopyAnswer, CopyAsk, CopySource, open_store};
+pub use copies::{CopyAnswer, CopyAsk, CopySource, WorkHere, open_store};
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
