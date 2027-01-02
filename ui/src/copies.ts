@@ -1,4 +1,4 @@
-import type { ComputerView, CopyHolder, MissedKind, TakenOver, TakenOverProject } from "@contract";
+import type { ComputerView, CopyHolder, Missed, MissedKind, TakenOver, TakenOverProject } from "@contract";
 
 import { seenText } from "./others";
 import type { RowCopy, StatusChipView } from "./settingsState";
@@ -86,7 +86,7 @@ export interface MissedLine {
   text: string;
 }
 
-export function missedLines({ missed }: TakenOver, now: number): MissedLine[] {
+export function missedLines(missed: Missed[], now: number): MissedLine[] {
   return missed.map(({ atMs, kind, taskKey, text }, index) => ({
     key: `${index}-${atMs}`,
     label: [seenText(atMs, now), taskKey ?? missedWords[kind]].join(" "),
@@ -97,6 +97,14 @@ export function missedLines({ missed }: TakenOver, now: number): MissedLine[] {
 export function missedTitle({ missed, moreMissed }: TakenOver): string {
   const count = missed.length + moreMissed;
   return count === 1 ? "1 thing never reached the copy" : `${count} things never reached the copy`;
+}
+
+export function heldTitle(held: Missed[]): string {
+  return held.length === 1 ? "1 message never arrived" : `${held.length} messages never arrived`;
+}
+
+export function heldText(address: string): string {
+  return `When this copy was made, crewdeck at ${address} still kept what is listed here for another computer. Nothing sends it now. It can have arrived after the copy, so look at that computer before you write it again.`;
 }
 
 export function holderText({ heard, copiedAtMs }: CopyHolder, now: number): string {
