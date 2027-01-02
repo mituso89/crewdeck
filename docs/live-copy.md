@@ -119,6 +119,7 @@ When another crewdeck answers at that address, for example on a new machine with
 If the old computer comes back under another address, add it there: crewdeck tells it the number first.
 
 The old crewdeck then stops its own work: its own assistant and crewmates end, and it refuses every change to that work.
+It also refuses new messages to projects on other computers.
 Nothing there is deleted:
 
 - At its next start it puts its own record aside in the folder `set-aside` of its data folder and begins with an empty crewdeck.
@@ -126,7 +127,7 @@ Nothing there is deleted:
 
 The row here then shows what never reached the copy: newer commits, edits that were not committed, cards, answers, messages and tasks.
 It also names each task whose folder could not be checked, for example in the middle of a rebase: look at that folder before you remove anything there.
-A message that [still waited there for another computer](runs-on.md#when-that-computer-is-out-of-reach) is named too: after the next start of the old computer nothing sends it any more, so write it again.
+A message that [still waited there for another computer](runs-on.md#when-that-computer-is-out-of-reach) is named too: from the moment the old computer hears of the take over, nothing sends it any more, so write it again.
 The same list is there on the old computer, in Settings > Computers or with [`crewdeck-cli copies list`](cli.md#copies).
 
 After that start you can add the old computer again as a new one.
@@ -173,6 +174,7 @@ You also need it when you switched the copy off, or removed the computer, while 
 - `crewdeck-cli run` does not go on with work that was taken over, so when it hears that its own work was taken over, the earlier work can no longer be finished in crewdeck there.
 - Delete the service keys of taken over work in its settings before you press `Remove`, because crewdeck does not delete them from the key store of this computer and no longer lists them afterwards.
   The keys of the old computer also stay in its key store after it begins empty.
+- When the old computer never comes back, a message that it still kept for another computer is not named here and nothing sends it, so write it again.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
 - Right after crewdeck stops there, its last answer can still say that it runs: `Take over` comes back by itself after about 20 seconds, or press `Check again`.

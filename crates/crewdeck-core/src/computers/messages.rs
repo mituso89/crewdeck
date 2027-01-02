@@ -9,16 +9,18 @@ use crewdeck_types::{
     CommandError, ComputerId, CoreCommand, CoreReply, DeviceId, MessageSent, NewAttachment,
     ProjectId, RequestId, SubmitText, WaitingMessage,
 };
-use tokio::sync::watch;
+use tokio::sync::{MutexGuard, watch};
 
 use super::locked;
 use super::place::{AskProblem, Place};
+use crate::copies::CopySource;
 use crate::{attachment_file, command_error, read};
 
 const TRY_AGAIN_EVERY: Duration = Duration::from_secs(60);
 
 pub(super) struct Messages {
     store: Arc<Store>,
+    copies: Arc<CopySource>,
     device_id: DeviceId,
     answer_wait: Duration,
     may_have_arrived: Mutex<HashMap<RequestId, ComputerId>>,
@@ -33,9 +35,15 @@ fn unfinished(name: &str) -> String {
 }
 
 impl Messages {
-    pub fn new(store: Arc<Store>, device_id: DeviceId, answer_wait: Duration) -> Self {
+    pub fn new(
+        store: Arc<Store>,
+        copies: Arc<CopySource>,
+        device_id: DeviceId,
+        answer_wait: Duration,
+    ) -> Self {
         Self {
             store,
+            copies,
             device_id,
             answer_wait,
             may_have_arrived: Mutex::default(),
@@ -60,6 +68,14 @@ impl Messages {
     pub fn forget(&self, computer: ComputerId) {
         locked(&self.may_have_arrived).retain(|_, sent_to| *sent_to != computer);
         self.tell();
+    }
+
+    async fn refuse_when_stopped(&self, place: &Place) -> Result<MutexGuard<'_, ()>, CommandError> {
+        let stopping = self.copies.hold_stopping().await;
+        if place.taken.is_none() {
+            self.copies.refuse_when_stopped()?;
+        }
+        Ok(stopping)
     }
 
     async fn ask(
@@ -102,11 +118,12 @@ impl Messages {
     ) -> Result<MessageSent, CommandError> {
         let id = RequestId::new();
         if self.next(place.computer.id).await?.is_some() {
-            self.keep(place.computer.id, id, message).await?;
+            self.keep(place, id, message).await?;
             return Ok(MessageSent::Waits);
         }
         let _turn = place.sending.lock().await;
         if place.is_live() && self.next(place.computer.id).await?.is_none() {
+            drop(self.refuse_when_stopped(place).await?);
             match self.ask(place, id, message.clone()).await {
                 Ok(CoreReply::Done { .. } | CoreReply::AlreadyDone { .. }) => {
                     return Ok(MessageSent::Arrived);
@@ -123,16 +140,17 @@ impl Messages {
                 }
             }
         }
-        self.keep(place.computer.id, id, message).await?;
+        self.keep(place, id, message).await?;
         Ok(MessageSent::Waits)
     }
 
     async fn keep(
         &self,
-        computer: ComputerId,
+        place: &Place,
         id: RequestId,
         message: SubmitText,
     ) -> Result<(), CommandError> {
+        let _stopping = self.refuse_when_stopped(place).await?;
         let files = message
             .attachments
             .into_iter()
@@ -141,7 +159,7 @@ impl Messages {
         let text = message.text.trim().to_owned();
         self.store
             .writer()
-            .keep_waiting_message(id, computer, message.project_id, text, files)
+            .keep_waiting_message(id, place.computer.id, message.project_id, text, files)
             .await
             .map_err(|error| command_error(&error))?;
         self.added.send_modify(|times| *times += 1);
@@ -229,6 +247,9 @@ impl Messages {
                     })
                     .collect(),
             };
+            if self.refuse_when_stopped(place).await.is_err() {
+                return Ok(());
+            }
             match self.ask(place, id, message).await {
                 Ok(CoreReply::Done { .. } | CoreReply::AlreadyDone { .. }) => {
                     self.remove(id).await?;
@@ -315,7 +336,8 @@ mod tests {
         };
         place.looked(&link, view).await;
         let device_id = DeviceId::new();
-        let messages = Messages::new(Arc::clone(&store), device_id, SHORT);
+        let copies = CopySource::start(Arc::clone(&store), dir.path(), device_id);
+        let messages = Messages::new(Arc::clone(&store), Arc::clone(&copies), device_id, SHORT);
 
         for message in ["first", "second"] {
             let sent = tokio::time::timeout(LONG, messages.send(&place, text(message)));
@@ -352,7 +374,7 @@ mod tests {
         let first = waiting[0].id.to_string();
         assert_eq!(ids.collect::<Vec<_>>(), [first.clone(), first]);
 
-        let patient = Messages::new(Arc::clone(&store), device_id, LONG * 3);
+        let patient = Messages::new(Arc::clone(&store), copies, device_id, LONG * 3);
         tokio::select! {
             _ = patient.deliver(&place) => panic!("the other side answered"),
             third = async {

@@ -123,6 +123,7 @@ impl Computers {
             saved: SavedComputers::new(Arc::clone(&store)),
             messages: Arc::new(Messages::new(
                 Arc::clone(&store),
+                Arc::clone(&core.copies),
                 core.device_id,
                 MESSAGE_ANSWER_WAIT,
             )),

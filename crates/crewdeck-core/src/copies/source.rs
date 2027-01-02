@@ -69,6 +69,7 @@ pub struct CopySource {
     kept: watch::Sender<u64>,
     something_waits: AtomicBool,
     stopped: watch::Sender<bool>,
+    stopping: tokio::sync::Mutex<()>,
     opens_taken_over_work: AtomicBool,
 }
 
@@ -142,6 +143,7 @@ impl CopySource {
             kept: watch::Sender::new(0),
             something_waits: AtomicBool::new(something_waits),
             stopped: watch::Sender::new(false),
+            stopping: tokio::sync::Mutex::default(),
             opens_taken_over_work: AtomicBool::new(false),
             store,
         });
@@ -169,6 +171,10 @@ impl CopySource {
             return Ok(());
         }
         Err(refused(self.why_stopped()))
+    }
+
+    pub(crate) async fn hold_stopping(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.stopping.lock().await
     }
 
     fn why_stopped(&self) -> String {
@@ -611,6 +617,7 @@ impl CopySource {
         copied_at_ms: Option<i64>,
         works: Vec<WorkThere>,
     ) -> Result<CopyAnswer, CommandError> {
+        let _stopping = self.stopping.lock().await;
         let own = read(&self.store, |reader| reader.take_over_number()).await?;
         if number <= own || *self.stopped.borrow() {
             return Ok(CopyAnswer::Stopped {

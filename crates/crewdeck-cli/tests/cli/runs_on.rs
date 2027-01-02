@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 
 use crewdeck_core::{
-    AgentProfiles, AllComputers, Core, CoreParts, Host, KEYS_IN_MEMORY_NOTICE, MemorySecretStore,
+    AgentProfiles, AllComputers, CopyAnswer, CopyAsk, Core, CoreParts, Host, KEYS_IN_MEMORY_NOTICE,
+    MemorySecretStore,
 };
 use crewdeck_types::{
     AddDirection, AddHook, AddProjectCheck, AddProjectOn, AddServiceKey, AnswerCard, CardId,
@@ -244,6 +245,101 @@ async fn messages_that_wait_leave_the_list_when_their_computer_is_removed() {
     assert!(told.has_changed().unwrap());
     told.borrow_and_update();
     assert!(computers.waiting_messages().await.unwrap().is_empty());
+}
+
+async fn hear_take_over(all: &AllComputers, device_id: DeviceId) -> Vec<String> {
+    let took_over = CopyAsk::TookOver {
+        of: device_id,
+        name: "laptop".to_owned(),
+        number: 1,
+        copied_at_ms: None,
+        works: Vec::new(),
+    };
+    match all.core.copies.answer(DeviceId::new(), took_over).await {
+        Ok(CopyAnswer::Stopped { there: Some(there) }) => {
+            there.missed.into_iter().map(|missed| missed.text).collect()
+        }
+        Ok(_) => panic!("not stopped"),
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_take_over_a_message_that_waits_is_named_and_not_sent() {
+    let side = FarSide::start();
+    let core = side.start_crewdeck_that_lets_computers_in();
+    let device_id = DeviceId::new();
+    let all = this_computer(&side, device_id).await;
+    let computers = &all.computers;
+    add(computers, "box").await;
+    let id = computers.list()[0].id;
+    in_reach(computers).await;
+    let project = project_on(&all, id, &side.path("harbor")).await.id;
+    drop(core);
+    out_of_reach(computers, id).await;
+    let sent = computers.send_message(message(id, project, "kept")).await;
+    assert_eq!(sent.unwrap(), MessageSent::Waits);
+
+    let missed = hear_take_over(&all, device_id).await;
+    assert_eq!(missed, ["Still waited for box: kept"]);
+
+    let _core = side.start_crewdeck_that_lets_computers_in();
+    computers.check_again(id).unwrap();
+    in_reach(computers).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(arrived(computers, id).await.is_empty());
+    let waiting = computers.waiting_messages().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    let left = computers.cancel_message(id, waiting[0].id).await.unwrap();
+    assert!(left.is_empty());
+
+    let refused = computers.send_message(message(id, project, "late")).await;
+    let refused = refused.unwrap_err().message;
+    assert!(refused.starts_with("laptop took over"), "{refused}");
+    assert!(arrived(computers, id).await.is_empty());
+    computers.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_message_around_a_take_over_is_named_or_refused() {
+    let side = FarSide::start();
+    let core = side.start_crewdeck_that_lets_computers_in();
+    let device_id = DeviceId::new();
+    let all = this_computer(&side, device_id).await;
+    let computers = &all.computers;
+    add(computers, "box").await;
+    let id = computers.list()[0].id;
+    in_reach(computers).await;
+    drop(core);
+    out_of_reach(computers, id).await;
+    let project = ProjectId::new();
+
+    let writing = async {
+        let mut kept = Vec::new();
+        for number in 0..100 {
+            let text = format!("message {number}");
+            match computers.send_message(message(id, project, &text)).await {
+                Ok(sent) => {
+                    assert_eq!(sent, MessageSent::Waits);
+                    kept.push(format!("Still waited for box: {text}"));
+                }
+                Err(_) => break,
+            }
+        }
+        kept
+    };
+    let (kept, mut missed) = tokio::join!(writing, hear_take_over(&all, device_id));
+    missed.sort_by_key(|text| text.rsplit(' ').next().unwrap().parse::<u32>().unwrap());
+    assert_eq!(missed, kept);
+
+    let refused = computers.send_message(message(id, project, "late")).await;
+    let refused = refused.unwrap_err().message;
+    assert!(refused.starts_with("laptop took over"), "{refused}");
+    assert_eq!(
+        computers.waiting_messages().await.unwrap().len(),
+        kept.len()
+    );
+    computers.stop().await;
 }
 
 fn names_in(dir: &Path) -> Vec<String> {

@@ -52,6 +52,7 @@ Press that line to see the messages.
   The messages after it still go on.
 - When you remove a computer from Settings > Computers, the messages that wait for it are deleted.
 - When you [take over the work](live-copy.md#take-over) of that computer, the messages that wait for it go to that work on this computer.
+- When another computer takes over the work of this one, the messages that still wait here are [not sent any more](live-copy.md#when-the-old-computer-comes-back).
 
 Only messages to the assistant wait.
 An answer to a card, a note to a crewmate and a change in Settings never wait: crewdeck says that the computer is out of reach, and nothing is sent.

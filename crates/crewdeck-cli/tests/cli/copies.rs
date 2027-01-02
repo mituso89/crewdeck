@@ -4,6 +4,7 @@ use std::io::{Seek, SeekFrom};
 use std::time::UNIX_EPOCH;
 
 use crewdeck_acp::{AgentProfile, Launch};
+use crewdeck_core::{CopyAnswer, CopyAsk};
 use crewdeck_git::{DiscardUncommitted, Git};
 use crewdeck_store::{LocalMergeDetails, NewMovedTask};
 use crewdeck_types::{
@@ -594,6 +595,20 @@ impl TwoComputers {
 }
 
 fn computers_with_agents(side: &FarSide) -> Computers {
+    computers_of(side, &core_with_agents(side))
+}
+
+fn computers_of(side: &FarSide, core: &Core) -> Computers {
+    let setup = SshSetup {
+        program: "ssh".into(),
+        user_config: Some(side.path("ssh/config")),
+        system_config: None,
+        folder: side.path("here/computers"),
+    };
+    Computers::new(core, setup)
+}
+
+fn core_with_agents(side: &FarSide) -> Arc<Core> {
     let here = side.path("here");
     fs::create_dir_all(&here).unwrap();
     let scripted = |name: &str, turns: &Value| {
@@ -622,13 +637,7 @@ fn computers_with_agents(side: &FarSide) -> Computers {
             .map(|agent| crewmate(AgentProfile::for_agent(agent)))
             .to_vec(),
     };
-    let setup = SshSetup {
-        program: "ssh".into(),
-        user_config: Some(side.path("ssh/config")),
-        system_config: None,
-        folder: here.join("computers"),
-    };
-    Computers::new(&side.core_here(profiles), setup)
+    side.core_here(profiles)
 }
 
 fn files_in(folder: &Path) -> Vec<PathBuf> {
@@ -948,6 +957,42 @@ async fn a_message_that_waits_for_the_old_computer_goes_once_to_the_work_taken_o
     tokio::time::timeout(WAIT, arrived).await.unwrap();
     let said = two.said().await;
     assert_eq!(said.iter().filter(|text| *text == WRITTEN).count(), 1);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_computer_still_takes_messages_for_work_that_it_took_over_itself() {
+    const WRITTEN: &str = "finish this before the next start";
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    two.here.stop().await;
+    let core = core_with_agents(&two.side);
+    two.here = computers_of(&two.side, &core);
+    two.here.start().await.unwrap();
+    one_window::seen(&two.here, |view| !view.tasks.is_empty()).await;
+
+    let took_over = CopyAsk::TookOver {
+        of: core.device_id,
+        name: "laptop".to_owned(),
+        number: 1,
+        copied_at_ms: None,
+        works: Vec::new(),
+    };
+    let heard = core.copies.answer(DeviceId::new(), took_over).await;
+    assert!(matches!(heard, Ok(CopyAnswer::Stopped { there: Some(_) })));
+    let message = SubmitText {
+        project_id: two.project().id,
+        text: WRITTEN.to_owned(),
+        attachments: Vec::new(),
+    };
+    let sent = two.here.send_message(MessageTo {
+        computer_id: two.id,
+        message,
+    });
+    assert_eq!(sent.await.unwrap(), MessageSent::Arrived);
+    assert!(two.said().await.contains(&WRITTEN.to_owned()));
     two.here.stop().await;
 }
 
