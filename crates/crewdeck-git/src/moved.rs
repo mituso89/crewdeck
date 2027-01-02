@@ -436,24 +436,19 @@ impl Git {
         head: &str,
         start: &str,
     ) -> Result<()> {
-        self.validate_base_name(base).await?;
-        if self.commit_of(&self.base_ref(base).await?).await?.is_none() {
-            return Err(Error::MovedTaskBaseMissing {
-                base: base.to_owned(),
-            });
-        }
         let holds_together = start == head || {
             let (parents, subject) = self.parents_and_subject(start).await?;
             parents == [head] && subject == SNAPSHOT_MESSAGE
         };
-        if !holds_together || !self.is_ancestor(&self.repo, fork, head).await? {
-            return Err(unreadable("its commits do not fit together"));
-        }
-        if !self.base_contains(base, fork).await? {
+        if !self.knows_commit(fork).await? {
             return Err(Error::BaseBehindMovedTask {
                 base: base.to_owned(),
             });
         }
+        if !holds_together || !self.is_ancestor(&self.repo, fork, head).await? {
+            return Err(unreadable("its commits do not fit together"));
+        }
+        self.base_fits_moved_work(base, fork).await?;
         self.keep(task_id, start).await?;
         Ok(())
     }
@@ -578,7 +573,7 @@ fn fingerprint(commit: &str) -> String {
         .collect()
 }
 
-fn not_on_origin(tip: &str) -> Vec<OsString> {
+pub(crate) fn not_on_origin(tip: &str) -> Vec<OsString> {
     argv![
         tip.to_owned(),
         "--not",

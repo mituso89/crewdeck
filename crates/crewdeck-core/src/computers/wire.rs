@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::copies::{CopyAnswer, CopyAsk};
 
-pub const LINK_VERSION: u32 = 4;
+pub const LINK_VERSION: u32 = 5;
 pub const LINK_HELLO_MAX_BYTES: usize = 64 * 1024;
 pub const LINK_REQUEST_MAX_BYTES: usize = 2 * MESSAGE_MAX_BYTES;
 pub const LINK_ANSWER_MAX_BYTES: usize = 32 * 1024 * 1024;

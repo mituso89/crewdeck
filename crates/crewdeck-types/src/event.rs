@@ -221,6 +221,8 @@ pub enum TaskEventKind {
     MovedAway {
         repo: String,
         kept_ref: String,
+        #[serde(default)]
+        computer: Option<String>,
     },
     MovedHere {
         moved: MovedHere,

@@ -2377,7 +2377,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
 .record-body.move { padding-right: 16px; }
 .move-lead { margin: 0 0 14px; color: var(--muted); }
 .move-changed { margin: 0 0 10px; color: var(--hot); }
-.move-error { color: var(--danger); overflow-wrap: anywhere; }
+.move-error { margin: 0 0 10px; color: var(--danger); overflow-wrap: anywhere; }
 .move-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2385,6 +2385,22 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+.move-choices { display: flex; flex-direction: column; gap: 8px; }
+.move-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.move-choice:hover:not(:disabled) { border-color: var(--accent); background: var(--high); }
+.move-choice:disabled { cursor: not-allowed; opacity: .6; }
+.move-choice-title { font-size: 13.5px; }
 .move-list { margin: 0; padding-left: 16px; overflow-wrap: anywhere; }
 .move-list.long { max-height: 11em; overflow-y: auto; scrollbar-width: thin; }
 .move-list.messages { white-space: pre-wrap; }

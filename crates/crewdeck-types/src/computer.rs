@@ -121,6 +121,7 @@ pub struct OtherComputer {
     pub id: ComputerId,
     pub name: String,
     pub reachable: bool,
+    pub taken_over: bool,
     pub seen_at_ms: i64,
     pub snapshot: Snapshot,
 }

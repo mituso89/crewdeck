@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ProjectId, SavedStart, Task, TaskEvent, TaskEventKind, TaskId};
+use crate::{MoveTarget, ProjectId, SavedStart, Task, TaskEvent, TaskEventKind, TaskId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -10,6 +10,8 @@ pub struct MoveStart {
     pub head: String,
     pub start: String,
     pub commit: String,
+    #[serde(default)]
+    pub to: Option<MoveTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -27,6 +29,8 @@ pub struct MovedHere {
     pub key: String,
     pub report: Option<String>,
     pub answers: Vec<MovedAnswer>,
+    #[serde(default)]
+    pub carried_as: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -54,11 +58,17 @@ pub struct FileLeftOut {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct MovePreview {
-    pub version: String,
+pub struct ThroughGithub {
     pub repo: String,
     pub visibility: RepoVisibility,
     pub reference: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MovePreview {
+    pub version: String,
+    pub github: Option<ThroughGithub>,
     pub base: String,
     pub title: String,
     pub brief: String,
@@ -187,6 +197,7 @@ mod tests {
                 head: "a".to_owned(),
                 start: "b".to_owned(),
                 commit: commit.to_owned(),
+                to: None,
             },
         }
     }
@@ -212,6 +223,7 @@ mod tests {
                 TaskEventKind::MovedAway {
                     repo: "acme/demo".to_owned(),
                     kept_ref: "refs/crewdeck/kept/x".to_owned(),
+                    computer: None,
                 },
             ]),
             None

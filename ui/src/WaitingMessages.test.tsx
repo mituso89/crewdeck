@@ -16,7 +16,7 @@ import { useWaitingMessages } from "./useWaitingMessages";
 import { WaitingMessages } from "./WaitingMessages";
 
 const snapshot = { lastSeq: 0, projects: [], tasks: [], taskKeys: [], openCards: [], activity: [], exchange: null };
-const mini: OtherComputer = { id: "mini", name: "mac-mini", reachable: false, seenAtMs: 1, snapshot };
+const mini: OtherComputer = { id: "mini", name: "mac-mini", reachable: false, takenOver: false, seenAtMs: 1, snapshot };
 const harbor = { id: "harbor", name: "harbor" } as Project;
 
 let waiting: WaitingMessage[];

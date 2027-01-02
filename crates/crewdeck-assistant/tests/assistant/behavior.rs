@@ -778,6 +778,7 @@ async fn the_assistant_cannot_settle_a_task_that_is_moving_to_another_computer()
                 head: "a".repeat(40),
                 start: "a".repeat(40),
                 commit: "b".repeat(40),
+                to: None,
             },
         )
         .await

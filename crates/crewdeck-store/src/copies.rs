@@ -46,6 +46,20 @@ pub fn schema_version_of(path: &Path) -> Result<i64> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
+pub fn record_has_moved_task(path: &Path, from: TaskId, commit: &str) -> Result<bool> {
+    let conn = open_read_only(path)?;
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM task_events
+             WHERE json_extract(body, '$.type') = 'movedHere'
+               AND json_extract(body, '$.moved.saved.fromTaskId') = ?1
+               AND json_extract(body, '$.moved.carriedAs') = ?2
+         )",
+        params![from.to_string(), commit],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn put_aside(path: &Path, aside: &Path) -> Result<()> {
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "wal_checkpoint", "truncate")?;

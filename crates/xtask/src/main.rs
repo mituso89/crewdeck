@@ -8,10 +8,11 @@ use crewdeck_types::{
     AddComputer, AddDirection, AddHook, AddProject, AddProjectCheck, AddProjectOn, AddServiceKey,
     AddedComputer, AddedHook, AgentModel, AgentModelOption, AgentSession, AgentStatusView,
     AllowAndRemember, AnswerCard, AttachmentContent, Card, CardSharing, ChangeComputer,
-    ChangedComputer, ClipboardPicture, CodeHostView, CommandError, ComputerSignIns, ComputerView,
-    Conversation, CoreReply, CoreRequest, CreateSchedule, Direction, DroppedFiles, FileDrag,
-    HookMessage, InboxMessage, KeyBinding, KeyboardView, MergeFileDiff, MergeFileRequest,
-    MergeFiles, MergeReview, MessageSent, MessageTo, MoveResult, MoveTask, MoveView, MovedTasks,
+    ChangedComputer, ClipboardPicture, CodeHostView, CommandError, ComputerMoveResult,
+    ComputerMoveView, ComputerSignIns, ComputerView, Conversation, CoreReply, CoreRequest,
+    CreateSchedule, Direction, DroppedFiles, FileDrag, HookMessage, InboxMessage, KeyBinding,
+    KeyboardView, MergeFileDiff, MergeFileRequest, MergeFiles, MergeReview, MessageSent, MessageTo,
+    MoveResult, MoveTask, MoveToComputer, MoveView, MoveWaitsForCopy, MovedTasks,
     NotificationsChanged, OpenMovedTask, OtherComputer, OtherConversation, PictureSupport, Project,
     ProjectCheck, ProjectCommand, RememberedCommand, RemoveProject, ReplaceServiceKey,
     SaveCodeHost, Schedule, ServiceKey, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
@@ -109,6 +110,10 @@ fn schema_document() -> Value {
     generator.subschema_for::<MoveResult>();
     generator.subschema_for::<MovedTasks>();
     generator.subschema_for::<OpenMovedTask>();
+    generator.subschema_for::<ComputerMoveView>();
+    generator.subschema_for::<MoveToComputer>();
+    generator.subschema_for::<ComputerMoveResult>();
+    generator.subschema_for::<MoveWaitsForCopy>();
     generator.subschema_for::<StartupView>();
     generator.subschema_for::<StoreChanged>();
     generator.subschema_for::<NotificationsChanged>();

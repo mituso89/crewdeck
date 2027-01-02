@@ -164,7 +164,7 @@ export function MovedTasks({ projects, now, load, onOpen, onLateError, onClose }
           ))}
           {found && found.tasks.length === 0 && (
             <div className="board-empty">
-              No moved tasks are waiting. On the other computer, open a task and press Move.
+              No moved tasks are waiting. On the other computer, open a task, press Move to a computer and choose Through GitHub.
             </div>
           )}
           {found && found.tasks.length > 0 && (

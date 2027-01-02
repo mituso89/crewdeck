@@ -28,7 +28,7 @@ const project: Project = {
   createdAtMs: 1,
 };
 const snapshot = { lastSeq: 0, projects: [], tasks: [], taskKeys: [], openCards: [], activity: [], exchange: null };
-const mini: OtherComputer = { id: "mini", name: "mac-mini", reachable: true, seenAtMs: 1, snapshot };
+const mini: OtherComputer = { id: "mini", name: "mac-mini", reachable: true, takenOver: false, seenAtMs: 1, snapshot };
 const dell: OtherComputer = { ...mini, id: "dell", name: "dell", reachable: false };
 
 let leaving: LeavingProject;

@@ -42,7 +42,7 @@ pub use connection::{CODE_HOST_ADDRESS_MAX_CHARS, code_host_address};
 pub use ending::{Ending, EndingKind};
 pub use error::{Error, GH_SIGN_IN_COMMAND, Result};
 pub use host::HostWords;
-pub use moving::MoveStep;
+pub use moving::{DirectLook, MoveStep};
 pub use pr::{
     CheckResult, CheckState, MergeAnswer, MergeReadiness, PullRequest, PullRequestState,
     ReviewDecision,

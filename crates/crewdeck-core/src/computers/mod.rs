@@ -3,6 +3,7 @@ mod copying;
 mod keeper;
 mod link;
 mod messages;
+mod moving;
 mod names;
 mod network;
 mod noticed;
@@ -23,8 +24,8 @@ use crewdeck_store::Store;
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, Computer, ComputerConnection, ComputerId,
     ComputerProblem, ComputerView, CoreAnswer, CoreCommand, DeviceId, MessageSent, MessageTo,
-    OtherComputer, OtherConversation, ProjectId, RequestId, UpdateComputer, UpdatedComputer,
-    WaitingMessage,
+    OtherComputer, OtherConversation, ProjectId, RequestId, TaskId, UpdateComputer,
+    UpdatedComputer, WaitingMessage,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -65,6 +66,8 @@ pub struct Computers {
     kept: Mutex<Vec<Kept>>,
     take_overs: TakeOvers,
     signals: Signals,
+    moving: tokio::sync::Mutex<()>,
+    waits_for_copy: watch::Sender<Option<TaskId>>,
 }
 
 struct Kept {
@@ -132,6 +135,8 @@ impl Computers {
             kept: Mutex::default(),
             take_overs: TakeOvers::default(),
             signals: Signals::new(),
+            moving: tokio::sync::Mutex::default(),
+            waits_for_copy: watch::Sender::new(None),
         }
     }
 

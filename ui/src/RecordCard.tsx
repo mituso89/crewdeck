@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
-import type { MovePreview, MoveView, OtherComputer, TaskRecord } from "@contract";
+import type { OtherComputer, TaskRecord } from "@contract";
 
 import { SentAttachments } from "./AttachmentViewer";
 import { eventDot, eventWords, formatAge } from "./events";
 import { InlineText } from "./InlineText";
-import { AnswerList, MovePanel } from "./MovePanel";
+import { AnswerList } from "./MovePanel";
+import { MoveTask } from "./MoveTask";
 import { ComputerTag, OutOfReach } from "./OnComputer";
 import { KeyTip } from "./Shortcuts";
 import {
@@ -47,8 +48,9 @@ interface RecordCardProps {
   linkedTask: (taskId: string) => LinkedTask;
   onOpenTask: (taskId: string) => void;
   onStartAgain: () => Promise<void>;
-  onMovePreview: () => Promise<MoveView>;
-  onMove: (version: string | null) => Promise<MovePreview | null>;
+  fullKey: string;
+  onMoved: (text: string) => void;
+  onMoveTried: () => void;
   onLateMoveResult: (text: string) => void;
 }
 
@@ -134,7 +136,7 @@ function SavedWorkRows({
         <>
           <dt>Moved away</dt>
           <dd>
-            Sent to <span className="mono">{left.repo}</span>. The work is also kept here at{" "}
+            {left.computer ? `Sent to ${left.computer}` : <>Sent to <span className="mono">{left.repo}</span></>}. The work is also kept here at{" "}
             <span className="mono">{left.keptRef}</span>.
           </dd>
         </>
@@ -465,8 +467,9 @@ export function RecordCard({
   linkedTask,
   onOpenTask,
   onStartAgain,
-  onMovePreview,
-  onMove,
+  fullKey,
+  onMoved,
+  onMoveTried,
   onLateMoveResult,
 }: RecordCardProps) {
   const [tab, setTab] = useState<RecordTab>("info");
@@ -499,10 +502,13 @@ export function RecordCard({
         <h3>{task.title}</h3>
         {computer && away && <OutOfReach computer={computer} now={now} />}
         {moving && !finished && !away ? (
-          <MovePanel
-            crewStopped={record.sessions.every((session) => session.state === "closed")}
-            load={onMovePreview}
-            onMove={onMove}
+          <MoveTask
+            record={record}
+            taskKey={fullKey}
+            computer={computer}
+            now={now}
+            onMoved={onMoved}
+            onTried={onMoveTried}
             onLateResult={onLateMoveResult}
             onCancel={() => setMoving(false)}
           />
@@ -553,7 +559,7 @@ export function RecordCard({
               <span style={{ flex: 1 }} />
               {canMove(record) && (
                 <button type="button" className="btn secondary" disabled={away} onClick={() => setMoving(true)}>
-                  Move
+                  Move to a computer
                 </button>
               )}
               {!finished && (

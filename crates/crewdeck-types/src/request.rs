@@ -3,13 +3,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AddDirection, AddHook, AddProject, AddProjectCheck, AddServiceKey, AgentKind, AllowAndRemember,
-    AnswerCard, AttachmentId, CardId, CheckId, CodeHostId, CreateSchedule, DeviceId, DirectionId,
-    HookId, MergeFileRequest, MoveTask, OpenMovedTask, PlaceProject, ProjectCommand, ProjectId,
-    RemoveProject, ReplaceServiceKey, RequestId, SaveCodeHost, ScheduleId, SecondTarget,
-    ServiceKeyId, SetAppSwitch, SetAssistantAgent, SetCheckMinutes, SetFinishMode, SetHookEnabled,
-    SetProjectAgent, SetProjectBuilderModel, SetProjectCare, SetProjectReviewerModel,
-    SetReviewerAgent, SetSchedulePaused, SetShareCards, SetTicketSettings, SetWorkerLocation,
-    ShareCard, SteerTask, SubmitText, TaskId, UpdateDirection,
+    AnswerCard, AttachmentId, CardId, CheckId, CodeHostId, CreateSchedule, DeviceId,
+    DirectMoveStep, DirectionId, HookId, MergeFileRequest, MoveTask, OpenMovedTask, PlaceProject,
+    ProjectCommand, ProjectId, RemoveProject, ReplaceServiceKey, RequestId, SaveCodeHost,
+    ScheduleId, SecondTarget, ServiceKeyId, SetAppSwitch, SetAssistantAgent, SetCheckMinutes,
+    SetFinishMode, SetHookEnabled, SetProjectAgent, SetProjectBuilderModel, SetProjectCare,
+    SetProjectReviewerModel, SetReviewerAgent, SetSchedulePaused, SetShareCards, SetTicketSettings,
+    SetWorkerLocation, ShareCard, SteerTask, SubmitText, TaskId, UpdateDirection,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -43,6 +43,7 @@ pub enum CoreCommand {
     MoveTask(MoveTask),
     MovedTasks,
     OpenMovedTask(OpenMovedTask),
+    DirectMove(DirectMoveStep),
     Schedules,
     CreateSchedule(CreateSchedule),
     SetSchedulePaused(SetSchedulePaused),
@@ -182,6 +183,10 @@ mod tests {
                 ("steerTask", json!({ "taskId": ID, "text": "use main" })),
                 ("moveTask", json!({ "taskId": ID, "version": "v1" })),
                 ("openMovedTask", json!({ "projectId": ID, "id": OTHER })),
+                (
+                    "directMove",
+                    json!({ "kind": "open", "id": OTHER, "commit": "c", "projectId": ID }),
+                ),
                 (
                     "createSchedule",
                     json!({

@@ -80,9 +80,7 @@ const record: TaskRecord = {
 
 const preview: MovePreview = {
   version: "tree-1",
-  repo: "acme/demo",
-  visibility: "public",
-  reference: "refs/crewdeck/moved/task-1",
+  github: { repo: "acme/demo", visibility: "public", reference: "refs/crewdeck/moved/task-1" },
   base: "main",
   title: "Fix sync after sleep",
   brief: "Sync must survive sleep.",
@@ -180,7 +178,7 @@ describe("moving a task away", () => {
   it("shows everything that is sent and moves only after the second press", async () => {
     const container = await renderApp();
     await openRecordOfTask(container);
-    await press(container, "Move");
+    await press(container, "Move to a computer");
 
     const text = container.querySelector(".record-body.move")?.textContent ?? "";
     for (const part of [
@@ -213,10 +211,10 @@ describe("moving a task away", () => {
   it("goes back to the record without sending", async () => {
     const container = await renderApp();
     await openRecordOfTask(container);
-    await press(container, "Move");
+    await press(container, "Move to a computer");
     await press(container, "Not now");
 
-    expect(button(container, "Move")).toBeDefined();
+    expect(button(container, "Move to a computer")).toBeDefined();
     expect(moveTask).not.toHaveBeenCalled();
   });
 
@@ -225,7 +223,7 @@ describe("moving a task away", () => {
     vi.mocked(moveTask).mockResolvedValueOnce({ kind: "changed", preview: newer });
     const container = await renderApp();
     await openRecordOfTask(container);
-    await press(container, "Move");
+    await press(container, "Move to a computer");
     await press(container, "Move to GitHub");
 
     const notice = container.querySelector('[role="alert"]')?.textContent;
@@ -253,7 +251,7 @@ describe("moving a task away", () => {
       );
       const container = await renderApp();
       await openRecordOfTask(container);
-      await press(container, "Move");
+      await press(container, "Move to a computer");
       await press(container, "Move to GitHub");
       await press(container, "Close task record");
       expect(container.querySelector(".receipt.error")).toBeNull();
@@ -276,7 +274,7 @@ describe("moving a task away", () => {
     });
     const container = await renderApp();
     await openRecordOfTask(container);
-    await press(container, "Move");
+    await press(container, "Move to a computer");
 
     const text = container.querySelector(".record-body.move")?.textContent;
     expect(text).toContain("The crewmate is stopped, and it stays stopped if you press Not now");
@@ -287,7 +285,7 @@ describe("moving a task away", () => {
     vi.mocked(moveTask).mockRejectedValue(new Error("the task changed after you looked"));
     const container = await renderApp();
     await openRecordOfTask(container);
-    await press(container, "Move");
+    await press(container, "Move to a computer");
     await press(container, "Move to GitHub");
 
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("the task changed after you looked");
@@ -304,7 +302,7 @@ describe("moving a task away", () => {
     vi.mocked(movePreview).mockResolvedValue({ kind: "sent", repo: "acme/demo" });
     const container = await renderApp();
     await openRecordOfTask(container);
-    await press(container, "Move");
+    await press(container, "Move to a computer");
     await press(container, "Finish the move");
 
     expect(moveTask).toHaveBeenCalledWith({ taskId: "task-1", version: null });
@@ -315,7 +313,7 @@ describe("moving a task away", () => {
     const container = await renderApp();
     await openRecordOfTask(container);
     expect(button(container, "Mark done")).toBeDefined();
-    expect(button(container, "Move")).toBeUndefined();
+    expect(button(container, "Move to a computer")).toBeUndefined();
   });
 
   it("tells where a moved task went", async () => {
@@ -330,7 +328,7 @@ describe("moving a task away", () => {
     await openRecordOfTask(container);
     const text = container.querySelector(".record-body")?.textContent;
     expect(text).toContain("Sent to acme/demo. The work is also kept here at refs/crewdeck/kept/task-1.");
-    expect(button(container, "Move")).toBeUndefined();
+    expect(button(container, "Move to a computer")).toBeUndefined();
   });
 });
 

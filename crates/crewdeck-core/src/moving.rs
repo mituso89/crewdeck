@@ -1,3 +1,5 @@
+mod direct;
+
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
@@ -13,15 +15,20 @@ use crewdeck_types::{
 use tokio::sync::Mutex;
 
 use crate::{command_error, read, worktrees_dir};
+use direct::Parcels;
 
-const STOPPED_AND_OPEN: &str = "Its crewmate is now stopped. Press Move to try again, or ask the assistant to go on with the task here.";
+pub(crate) use direct::{PARCEL_MAX_BYTES, PART_BYTES};
+
+const STOPPED_AND_OPEN: &str =
+    "Its crewmate is now stopped. Move the task again, or ask the assistant to go on with it here.";
 const STOPPED_AND_LOCKED: &str =
-    "Its crewmate is now stopped. Press Move again to finish the move.";
+    "Its crewmate is now stopped. Move the task again to finish the move.";
 
 #[derive(Clone)]
 pub struct TaskMover {
     store: Arc<Store>,
     forge: Forge,
+    parcels: Parcels,
     one_at_a_time: Arc<Mutex<()>>,
 }
 
@@ -31,6 +38,7 @@ impl TaskMover {
         Self {
             forge: Forge::new(Arc::clone(&store), worktrees_dir(dir)),
             store,
+            parcels: Parcels::new(dir),
             one_at_a_time: Arc::default(),
         }
     }
@@ -59,41 +67,55 @@ impl TaskMover {
         R::Session: Clone + 'static,
     {
         let task_id = input.task_id;
-        let crew = crew.ok_or_else(|| CommandError {
-            message:
-                "crewdeck is still starting its crew, so the task cannot move yet; try again in a moment"
-                    .to_owned(),
-        })?;
+        let crew = started(crew)?;
         let _moving = self.one_at_a_time.lock().await;
         let step = self
             .forge
             .lock_for_move(task_id, input.version.is_some())
             .await
             .map_err(|error| shown(&error))?;
-        if let Err(error) = self.stop_crew(&crew, task_id).await {
-            if matches!(step, MoveStep::Locked { .. }) {
-                self.forge
-                    .unlock_move(task_id, "its crewmate could not be stopped")
-                    .await
-                    .map_err(|error| shown(&error))?;
-            }
-            return Err(error);
-        }
+        self.stop_crew_of(&crew, task_id, &step).await?;
         let version = input.version.as_deref();
         match self.forge.send_move(task_id, step, version).await {
             Ok(result) => Ok(result),
-            Err(error) => {
-                let events = read(&self.store, move |reader| reader.events(task_id)).await?;
-                let advice = if unsettled_move(&events).is_some() {
-                    STOPPED_AND_LOCKED
-                } else {
-                    STOPPED_AND_OPEN
-                };
-                Err(CommandError {
-                    message: format!("{}. {advice}", shown(&error).message),
-                })
-            }
+            Err(error) => Err(self.with_advice(task_id, &error).await?),
         }
+    }
+
+    async fn with_advice(
+        &self,
+        task_id: TaskId,
+        error: &crewdeck_forge::Error,
+    ) -> Result<CommandError, CommandError> {
+        let events = read(&self.store, move |reader| reader.events(task_id)).await?;
+        let advice = if unsettled_move(&events).is_some() {
+            STOPPED_AND_LOCKED
+        } else {
+            STOPPED_AND_OPEN
+        };
+        Ok(CommandError {
+            message: format!("{}. {advice}", shown(error).message),
+        })
+    }
+
+    async fn stop_crew_of<R>(
+        &self,
+        crew: &CrewSupervisor<R>,
+        task_id: TaskId,
+        step: &MoveStep,
+    ) -> Result<(), CommandError>
+    where
+        R: AgentRuntime + 'static,
+        R::Session: Clone + 'static,
+    {
+        let stopped = self.stop_crew(crew, task_id).await;
+        if stopped.is_err() && matches!(step, MoveStep::Locked { .. }) {
+            self.forge
+                .unlock_move(task_id, "its crewmate could not be stopped")
+                .await
+                .map_err(|error| shown(&error))?;
+        }
+        stopped
     }
 
     async fn stop_crew<R>(
@@ -145,6 +167,18 @@ impl TaskMover {
             .map_err(|error| shown(&error))?;
         Ok(TaskStartedAgain { task, created })
     }
+}
+
+fn started<R>(crew: Option<CrewSupervisor<R>>) -> Result<CrewSupervisor<R>, CommandError>
+where
+    R: AgentRuntime + 'static,
+    R::Session: Clone + 'static,
+{
+    crew.ok_or_else(|| CommandError {
+        message:
+            "crewdeck is still starting its crew, so the task cannot move yet; try again in a moment"
+                .to_owned(),
+    })
 }
 
 fn shown(error: &crewdeck_forge::Error) -> CommandError {

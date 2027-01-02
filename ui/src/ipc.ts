@@ -22,6 +22,8 @@ import type {
   ChangedComputer,
   ClipboardPicture,
   CodeHostView,
+  ComputerMoveResult,
+  ComputerMoveView,
   ComputerSignIns,
   ComputerView,
   Conversation,
@@ -42,8 +44,11 @@ import type {
   MessageSent,
   MessageTo,
   MoveResult,
+  MoveRoute,
   MoveTask,
+  MoveToComputer,
   MoveView,
+  MoveWaitsForCopy,
   MovedTasks,
   NotificationsChanged,
   OpenMovedTask,
@@ -331,6 +336,22 @@ export function checkComputer(computerId: string): Promise<ComputerView[]> {
 
 export function removeComputer(computerId: string): Promise<ComputerView[]> {
   return invoke<ComputerView[]>("remove_computer", { computerId });
+}
+
+export function lookAtMove(route: MoveRoute): Promise<ComputerMoveView> {
+  return invoke<ComputerMoveView>("look_at_move", { route });
+}
+
+export function moveToComputer(input: MoveToComputer): Promise<ComputerMoveResult> {
+  return invoke<ComputerMoveResult>("move_to_computer", { input });
+}
+
+export function keepMovingTask(route: MoveRoute): Promise<void> {
+  return invoke<void>("keep_moving_task", { route });
+}
+
+export function onMoveWaitsForCopy(handler: (event: MoveWaitsForCopy) => void): Promise<() => void> {
+  return listen<MoveWaitsForCopy>("move-waits-for-copy", (event) => handler(event.payload));
 }
 
 export function setComputerCopy(computerId: string, on: boolean): Promise<ComputerView[]> {

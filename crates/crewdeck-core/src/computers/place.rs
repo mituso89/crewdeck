@@ -187,6 +187,7 @@ impl Place {
             id: self.computer.id,
             name: self.computer.name.clone(),
             reachable: shown.live.is_some(),
+            taken_over: self.taken.is_some() || self.not_opened.is_some(),
             seen_at_ms: seen.at_ms,
             snapshot: seen.view.snapshot.clone(),
         })
