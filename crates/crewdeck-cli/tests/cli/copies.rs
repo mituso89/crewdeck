@@ -21,6 +21,7 @@ use crate::support::{
 
 const SECRET: &str = "a-value-that-stays-there";
 const EDIT: &str = "an edit that was not committed";
+const MAY_MISS: &str = "The copy may miss commits of this task; look at it on the old computer before you delete anything";
 
 fn start_a_crewmate() -> Value {
     json!({
@@ -285,6 +286,15 @@ impl TwoComputers {
         }
     }
 
+    fn held_messages(&self) -> Vec<String> {
+        match self.here.list().remove(0).copy {
+            ComputerCopy::TakenOver { held_messages, .. } => {
+                held_messages.into_iter().map(|held| held.text).collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     async fn names_the_unchecked_folder(&mut self) {
         self.when_out_of_reach().await;
         self.here.take_over(self.id).await.unwrap();
@@ -302,6 +312,33 @@ impl TwoComputers {
             .any(|line| line.contains("HA-1") && line.contains(unchecked));
         assert!(named, "{listed}");
         self.here.stop().await;
+    }
+
+    async fn with_a_resting_task_that_arrived() -> Self {
+        let mut two = Self::with_a_copy().await;
+        let (store, _, task) = two.while_it_is_off().await;
+        store.close().await;
+        let worktrees = two.side.data_dir().join("worktrees");
+        let worktree = worktrees.join(task.id.to_string());
+        run_git(&worktree, &["checkout", "-q", "--", "hello.txt"]);
+        fs::remove_file(worktree.join(".env")).unwrap();
+        two.start_there_again();
+        two.start_here_again().await;
+        assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+        two.cut_the_power();
+        two.when_out_of_reach().await;
+        two
+    }
+
+    async fn named_for_the_resting_task(&mut self) -> Vec<String> {
+        self.here.take_over(self.id).await.unwrap();
+        self.start_there_again();
+        let missed = self.when_told().await.unwrap().missed;
+        missed
+            .into_iter()
+            .filter(|missed| missed.task_key.as_deref() == Some("HA-1"))
+            .map(|missed| missed.text)
+            .collect()
     }
 
     fn copy_folder(&self) -> PathBuf {
@@ -1248,6 +1285,208 @@ async fn work_that_the_old_computer_took_over_itself_is_named_on_both_computers(
         || core.stdout().contains(closed),
         "the old crewdeck to say that the earlier work cannot be finished there",
     );
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_the_old_computer_still_held_is_named_here_and_sent_nowhere() {
+    const HELD: &str = "Still waited for studio: fix ticket 4312";
+    let mut two = TwoComputers::with_a_copy().await;
+    let (store, _, task) = two.while_it_is_off().await;
+    let writer = store.writer();
+    let studio = writer.add_computer("studio".to_owned(), "studio".to_owned());
+    let studio = studio.await.unwrap().id;
+    let text = "fix ticket 4312".to_owned();
+    writer
+        .keep_waiting_message(
+            crewdeck_types::RequestId::new(),
+            studio,
+            task.project_id,
+            text.clone(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    store.close().await;
+    two.start_there_again();
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    assert_eq!(two.held_messages(), [HELD]);
+    assert!(two.here.waiting_messages().await.unwrap().is_empty());
+    assert!(!two.said().await.contains(&text));
+
+    two.here.stop().await;
+    two.start_here_again().await;
+    assert_eq!(two.held_messages(), [HELD]);
+
+    two.start_there_again();
+    let missed = two.when_told().await.unwrap().missed;
+    let named = missed.iter().filter(|missed| missed.text == HELD).count();
+    assert_eq!(named, 1, "{missed:?}");
+    assert_eq!(two.held_messages(), Vec::<String>::new());
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_arrives_whole_after_its_target_branch_was_rewritten_on_origin() {
+    let mut two = TwoComputers::with_a_copy().await;
+    let harbor = two.side.path("harbor");
+    let origin = two.side.path("origin.git");
+    let task = two.task_with_base("main");
+    let worktree = two.side.data_dir().join("worktrees").join(&task);
+    let (store, _, _) = two.while_it_is_off().await;
+    store.close().await;
+    let start = git_output(&origin, &["rev-parse", "main"]);
+    fs::write(harbor.join("old.txt"), "old\n").unwrap();
+    run_git(&harbor, &["add", "old.txt"]);
+    commit_all(&harbor, &["-m", "Old work on main"]);
+    run_git(&harbor, &["push", "-q", "origin", "main"]);
+    run_git(&worktree, &["checkout", "-q", "--", "hello.txt"]);
+    let rebase = [
+        "-c",
+        "user.name=crewdeck-test",
+        "-c",
+        "user.email=test@example.invalid",
+        "rebase",
+        "-q",
+        "main",
+    ];
+    run_git(&worktree, &rebase);
+    two.start_there_again();
+    two.start_here_again().await;
+    assert_eq!(two.what_is_left_out().await, Vec::<String>::new());
+    let bundles = |two: &TwoComputers| {
+        let files = files_in(&two.copy_folder()).into_iter();
+        let bundles = files.filter(|file| file.extension().is_some_and(|end| end == "bundle"));
+        bundles.collect::<Vec<_>>()
+    };
+    let before = bundles(&two);
+    assert_eq!(before.len(), 1);
+
+    run_git(&origin, &["update-ref", "refs/heads/main", &start]);
+    run_git(&origin, &["gc", "-q", "--prune=now"]);
+    two.cut_the_power();
+    two.start_there_again();
+    two.here.check_again(two.id).unwrap();
+    crate::support::wait_for(
+        || {
+            let now = bundles(&two);
+            now.len() == 1 && now != before
+        },
+        "the copy to follow the rewritten target branch",
+    );
+    two.when_copied().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.take_over_and_clone().await;
+    let taken = two.taken_worktrees().join(&task);
+    assert_eq!(
+        git_output(&taken, &["log", "--format=%s", "-2"]),
+        "Add hello.txt\nOld work on main"
+    );
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_whose_target_branch_was_rewritten_after_the_copy_is_named_by_the_old_computer() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    let other = two.side.path("other");
+    init_repo(&other);
+    commit_all(&other, &["--amend", "-m", "Another beginning"]);
+    let origin = two.side.path("origin.git").display().to_string();
+    let rewrite = ["push", "-q", "--force", &origin, "main", "main:dev"];
+    run_git(&other, &rewrite);
+    assert_eq!(two.named_for_the_resting_task().await, [MAY_MISS]);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_is_named_when_the_old_computer_cannot_fetch_from_origin() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    fs::rename(two.side.path("origin.git"), two.side.path("gone.git")).unwrap();
+    assert_eq!(two.named_for_the_resting_task().await, [MAY_MISS]);
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_that_arrived_is_not_named_when_its_commits_were_landed_on_origin() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    let worktrees = two.side.data_dir().join("worktrees");
+    let worktree = worktrees.join(two.task_with_base("main"));
+    let origin = two.side.path("origin.git").display().to_string();
+    run_git(&worktree, &["push", "-q", &origin, "HEAD:refs/heads/main"]);
+    assert_eq!(two.named_for_the_resting_task().await, Vec::<String>::new());
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resting_task_that_arrived_is_not_named_while_origin_is_the_same() {
+    let mut two = TwoComputers::with_a_resting_task_that_arrived().await;
+    assert_eq!(two.named_for_the_resting_task().await, Vec::<String>::new());
+    two.here.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_committed_any_more_once_the_list_of_the_old_computer_is_made() {
+    let mut two = TwoComputers::with_a_copy().await;
+    two.cut_the_power();
+    two.when_out_of_reach().await;
+    two.here.take_over(two.id).await.unwrap();
+
+    let busy = "while :; do echo more >> busy.txt; git add busy.txt; git -c user.name=crewdeck-test -c user.email=test@example.invalid commit -q -m Busy; sleep 0.05; done";
+    let crew = json!([{
+        "steps":[{"type":"run","program":"sh","args":["-c", busy]}],
+        "response":{"stopReason":"end_turn","usage":null}
+    }]);
+    let steer = json!({
+        "steps":[
+            {"type":"mcpCall","tool":"read_state","arguments":{},"saveAs":"state"},
+            {"type":"mcpCall","tool":"steer_crewmate","arguments":{
+                "taskId":"{{state.tasks.0.task.id}}","text":"go on"
+            }}
+        ],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let quiet = immediate_turn();
+    let models = ["swe-2-1-medium", "sonnet"];
+    let core = two.side.path("core");
+    let crew_script = core.join("crew-script.json");
+    write_script(&crew_script, "crew-session", &models, &crew);
+    let script = core.join("assistant-script.json");
+    let turns = json!([steer, quiet, quiet]);
+    write_script(&script, "assistant-session", &models, &turns);
+    two.side
+        .change_settings("UPDATE app_settings SET let_computers_in = 0");
+    two.start_there_again();
+    two.say_there("go on");
+
+    let harbor = two.side.path("harbor");
+    let task = two.task_with_base("main");
+    let branch = format!("refs/heads/crewdeck/work/{task}/task");
+    let commits = || -> usize {
+        let count = git_output(&harbor, &["rev-list", "--count", &branch]);
+        count.trim().parse().unwrap()
+    };
+    let before = commits();
+    crate::support::wait_for(
+        || commits() > before + 3,
+        "the crewmate there to commit again and again",
+    );
+    two.side.let_computers_in("on");
+
+    let missed = two.when_told().await.unwrap().missed;
+    let at_the_list = commits();
+    assert!(
+        missed
+            .iter()
+            .any(|missed| missed.text.starts_with("Newer commits")),
+        "{missed:?}"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(commits(), at_the_list);
     two.here.stop().await;
 }
 

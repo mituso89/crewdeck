@@ -237,7 +237,7 @@ async fn work_that_was_pushed_and_then_deleted_on_origin_is_still_in_the_copy() 
         there,
         &["push", "-q", "origin", &format!("{pushed}:{branch}")],
     );
-    both.there.fetch_for_copied_work().await;
+    both.there.fetch_for_copied_work().await.unwrap();
     let origin = both.temp.path().join("origin.git");
     git(&origin, &["update-ref", "-d", &branch]);
 
@@ -279,7 +279,7 @@ async fn work_on_a_branch_that_was_rewritten_on_origin_arrives_in_a_fresh_clone(
     let origin = both.temp.path().join("origin.git");
     git(&origin, &["update-ref", "refs/heads/dev", "main"]);
     git(&origin, &["gc", "-q", "--prune=now"]);
-    both.there.fetch_for_copied_work().await;
+    both.there.fetch_for_copied_work().await.unwrap();
     assert_eq!(git(there, &["rev-parse", "refs/remotes/origin/dev"]), old);
 
     let bundle = both.bundle();
@@ -299,6 +299,60 @@ async fn work_on_a_branch_that_was_rewritten_on_origin_arrives_in_a_fresh_clone(
 }
 
 #[tokio::test]
+async fn a_target_branch_that_is_rewritten_or_deleted_gives_resting_work_a_new_mark() {
+    for deleted in [false, true] {
+        let both = TwoComputers::new().await;
+        let there = both.there.repo();
+        git(there, &["checkout", "-q", "-b", "dev", "origin/dev"]);
+        commit(there, "old.txt", "old\n");
+        git(there, &["push", "-q", "origin", "dev"]);
+        let task_id = TaskId::new();
+        let worktree = both.there.create_worktree(task_id, "dev").await.unwrap();
+        let head = commit(&worktree.path, "work.txt", "work\n");
+        both.there.fetch_for_copied_work().await.unwrap();
+        let mark = async || {
+            let mut marks = both.there.work_marks(&BTreeMap::new()).await.unwrap();
+            marks.remove(0)
+        };
+        let copied = mark().await;
+        let bundle = both.bundle();
+        let bundled = both.there.bundle_work(task_id, None, &bundle).await;
+        assert!(matches!(bundled.unwrap(), CopiedCommits::Bundle { .. }));
+
+        let other = both.temp.path().join("seed");
+        let origin = both.temp.path().join("origin.git");
+        git(&other, &["checkout", "-q", "main"]);
+        commit(&other, "other.txt", "other\n");
+        let to = origin.to_string_lossy().into_owned();
+        git(&other, &["push", "-q", &to, "main"]);
+        both.there.fetch_for_copied_work().await.unwrap();
+        assert_eq!(mark().await, copied);
+
+        if deleted {
+            git(&origin, &["update-ref", "-d", "refs/heads/dev"]);
+        } else {
+            git(&origin, &["update-ref", "refs/heads/dev", "main"]);
+        }
+        git(&origin, &["gc", "-q", "--prune=now"]);
+        both.there.fetch_for_copied_work().await.unwrap();
+        let now = mark().await;
+        assert_ne!(now, copied);
+        assert!(now.names_the_same_commits(&copied.mark));
+
+        let clone = both.temp.path().join("clone");
+        let clone = clone_repository(&to, &clone).await.unwrap();
+        let fits = Git::new(clone, both.temp.path().join("clone-tasks"));
+        assert!(!fits.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+        let bundled = both.there.bundle_work(task_id, None, &bundle).await;
+        assert!(matches!(bundled.unwrap(), CopiedCommits::Bundle { .. }));
+        assert!(fits.copied_work_fits(&head, Some(&bundle)).await.unwrap());
+
+        commit(&worktree.path, "more.txt", "more\n");
+        assert!(!mark().await.names_the_same_commits(&copied.mark));
+    }
+}
+
+#[tokio::test]
 async fn commits_that_origin_has_are_not_copied_also_when_crewdeck_never_fetched() {
     let both = TwoComputers::new().await;
     let there = both.there.repo();
@@ -310,7 +364,7 @@ async fn commits_that_origin_has_are_not_copied_also_when_crewdeck_never_fetched
     let bundle = both.bundle();
     for has_fetched in [false, true] {
         if has_fetched {
-            both.there.fetch_for_copied_work().await;
+            both.there.fetch_for_copied_work().await.unwrap();
         }
         assert_eq!(!fetched().is_empty(), has_fetched);
         let copied = both.there.bundle_work(task_id, None, &bundle).await;
@@ -357,7 +411,7 @@ async fn work_fits_only_when_its_newest_commit_is_in_the_bundle_or_in_the_folder
         .await
         .unwrap();
     assert!(!here.copied_work_fits(&head, Some(&bundle)).await.unwrap());
-    here.fetch_for_copied_work().await;
+    here.fetch_for_copied_work().await.unwrap();
     assert!(here.copied_work_fits(&head, Some(&bundle)).await.unwrap());
     let restored = here.restore_work(task_id, "main", &head, Some(&bundle));
     restored.await.unwrap();
@@ -695,7 +749,7 @@ async fn with_a_solved_conflict(both: &TwoComputers) -> (TaskId, String, SecondF
         .bundle_work(task_id, None, &both.bundle())
         .await
         .unwrap();
-    both.here.fetch_for_copied_work().await;
+    both.here.fetch_for_copied_work().await.unwrap();
     (task_id, head, fix, solved)
 }
 
@@ -823,7 +877,7 @@ async fn a_target_branch_that_is_new_on_origin_is_made_and_an_own_one_is_never_m
 
     let missing = both.here.copied_base_fits("release/2").await;
     assert!(matches!(missing, Err(Error::BaseNotFound(_))));
-    both.here.fetch_for_copied_work().await;
+    both.here.fetch_for_copied_work().await.unwrap();
     both.here.copied_base_fits("release/2").await.unwrap();
     let restore = || {
         both.here

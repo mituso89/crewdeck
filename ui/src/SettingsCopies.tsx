@@ -1,11 +1,13 @@
 import { useState } from "react";
 
-import type { ComputerView, CopyHolder, TakenOver, TakenOverProject } from "@contract";
+import type { ComputerView, CopyHolder, Missed, TakenOver, TakenOverProject } from "@contract";
 
 import {
   copyProblem,
   copyStatus,
   forgetText,
+  heldText,
+  heldTitle,
   holdersCopy,
   holderText,
   leftOut,
@@ -163,6 +165,28 @@ function ProjectFolder({ computerId, project, actions }: ProjectFolderProps) {
   );
 }
 
+function MissedLines({ missed }: { missed: Missed[] }) {
+  return (
+    <ul>
+      {missedLines(missed, Date.now()).map(({ key, label, text }) => (
+        <li key={key}>
+          <span className="missed-label">{label}</span> {text}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function HeldMessages({ held, address }: { held: Missed[]; address: string }) {
+  return (
+    <details className="missed-list">
+      <summary>{heldTitle(held)}</summary>
+      <div className="settings-status detail">{heldText(address)}</div>
+      <MissedLines missed={held} />
+    </details>
+  );
+}
+
 export function MissedList({ report }: { report: TakenOver }) {
   if (report.missed.length === 0) {
     return (
@@ -175,13 +199,7 @@ export function MissedList({ report }: { report: TakenOver }) {
   return (
     <details className="missed-list">
       <summary>{missedTitle(report)}</summary>
-      <ul>
-        {missedLines(report, Date.now()).map(({ key, label, text }) => (
-          <li key={key}>
-            <span className="missed-label">{label}</span> {text}
-          </li>
-        ))}
-      </ul>
+      <MissedLines missed={report.missed} />
     </details>
   );
 }
@@ -246,6 +264,7 @@ export function TakenOverRow({ computer, copy, actions }: TakenOverRowProps) {
       }
     >
       {!removing && copy.there && <MissedList report={copy.there} />}
+      {!removing && copy.heldMessages.length > 0 && <HeldMessages held={copy.heldMessages} address={address} />}
     </SettingsRow>
   );
 }

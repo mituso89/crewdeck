@@ -115,7 +115,12 @@ async fn a_message_that_still_waits_for_another_computer_is_named_as_missed_what
     }
     writer.remove_waiting_message(sent).await.unwrap();
 
+    let copy = dir.path().join("copy.db");
+    store.copy_to(&copy).unwrap();
+    let held = Store::open(copy).unwrap();
+    let held = held.reader().unwrap().held_messages().unwrap();
     let missed = store.reader().unwrap().missed_since(i64::MAX).unwrap();
+    assert_eq!(held, missed);
     let named: Vec<_> = missed
         .iter()
         .map(|missed| (missed.kind, missed.text.as_str()))

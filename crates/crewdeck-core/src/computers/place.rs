@@ -155,6 +155,7 @@ impl Place {
                     not_told_because: None,
                     not_opened_because: Some(why.clone()),
                     there: None,
+                    held_messages: Vec::new(),
                 },
             ),
             (None, None) => (

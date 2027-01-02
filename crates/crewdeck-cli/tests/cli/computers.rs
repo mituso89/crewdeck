@@ -226,23 +226,23 @@ impl FarSide {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        connect
-            .stdin
-            .take()
-            .unwrap()
+        let mut input = connect.stdin.take().unwrap();
+        input
             .write_all(b"{\"id\":1,\"ask\":{\"kind\":\"changed\",\"after\":null}}\n{\"id\":2,\"ask\":{\"kind\":\"about\"}}\n")
             .unwrap();
-        let output = connect.wait_with_output().unwrap();
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
+        let answers = BufReader::new(connect.stdout.take().unwrap()).lines();
+        let reasons = answers
             .skip(1)
+            .take(2)
             .map(|line| {
-                let answer: Value = serde_json::from_str(line).unwrap();
+                let answer: Value = serde_json::from_str(&line.unwrap()).unwrap();
                 assert_eq!(answer["result"]["kind"], "refused", "{answer}");
                 answer["result"]["reason"].as_str().unwrap().to_owned()
             })
-            .collect()
+            .collect();
+        drop(input);
+        assert!(connect.wait().unwrap().success());
+        reasons
     }
 
     fn runs_a_newer_connection_version(&self) {

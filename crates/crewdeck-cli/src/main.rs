@@ -28,7 +28,7 @@ use crewdeck_acp::AgentProfile;
 use crewdeck_core::{
     AgentProfiles, AssistantEvent, AssistantSeat, AwakeKeeper, CONTROL_FILE, Control, Core,
     CoreParts, DOOR_PING_PATH, DOOR_REQUEST_PATH, DataDirLock, Door, Host, KEYS_IN_MEMORY_NOTICE,
-    RemoteAccess, SystemAwake, inside_wsl, remove_old_control_files, system_secret_store,
+    RemoteAccess, SystemAwake, WorkHere, inside_wsl, remove_old_control_files, system_secret_store,
     watch_work,
 };
 use crewdeck_store::{Reader, Store, StoredSettings};
@@ -583,6 +583,7 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         remote_access: RemoteAccess::of_this_computer(inside_wsl),
         host: Arc::new(CliHost { follow }),
     }));
+    let mut work = core.copies.work_here();
     let door = Door::open(Arc::clone(&core), device_id)
         .await
         .map_err(|error| error.to_string())?;
@@ -597,7 +598,13 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         core.profiles.assistant_runtime(agent),
         core.profiles.crew_runtimes(),
         Keys::new(service_keys),
-        async { interrupted = Some((&mut stop).await) },
+        async {
+            tokio::select! {
+                biased;
+                stopped = &mut stop => interrupted = Some(stopped),
+                () = work.until_stopped() => {}
+            }
+        },
     )
     .await;
     let (quit, quit_requested) = watch::channel(false);
@@ -607,9 +614,17 @@ async fn run_core(data_dir: &Path, project: Option<PathBuf>) -> Result<(), Strin
         follower = Some(tokio::spawn(follow_assistant_setting(
             seat,
             Arc::clone(&core),
+            work,
             assistant_changed,
             quit_requested,
         )));
+    } else {
+        drop(work);
+        if interrupted.is_none() {
+            print_taken_over(&core).await;
+        }
+    }
+    if interrupted.is_none() {
         print_line!(
             "crewdeck core running with data folder {}; press Ctrl-C to stop",
             data_dir.display()
@@ -745,19 +760,19 @@ async fn print_taken_over(core: &Core) {
 async fn follow_assistant_setting(
     mut seat: AssistantSeat,
     core: Arc<Core>,
+    mut work: WorkHere,
     mut changed: mpsc::UnboundedReceiver<bool>,
     mut quit: watch::Receiver<bool>,
 ) {
     let mut printer = seat
         .subscribe()
         .map(|events| tokio::spawn(print_events(events)));
-    let mut stopped = core.copies.stopped();
     loop {
         core.set_crew(seat.crew());
         let asked = tokio::select! {
             biased;
             _ = quit.wait_for(|quit| *quit) => break,
-            _ = stopped.wait_for(|stopped| *stopped) => None,
+            () = work.until_stopped() => None,
             Some(retry_if_down) = changed.recv() => Some(retry_if_down),
         };
         let Some(mut retry_if_down) = asked else {

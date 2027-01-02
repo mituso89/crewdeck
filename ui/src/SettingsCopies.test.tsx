@@ -61,7 +61,7 @@ let container: HTMLElement;
 let root: Root;
 
 function takenOver(change: Partial<Extract<ComputerCopy, { kind: "takenOver" }>> = {}): ComputerCopy {
-  return { kind: "takenOver", copiedAtMs: at("14:05"), projects: [project], working: false, told: false, there: null, ...change };
+  return { kind: "takenOver", copiedAtMs: at("14:05"), projects: [project], working: false, told: false, there: null, heldMessages: [], ...change };
 }
 
 function backend(command: string) {
@@ -229,6 +229,24 @@ describe("work that was taken over", () => {
     expect(text()).toContain("1 thing never reached the copy");
     expect(text()).toContain("14:07 HA-3 Newer commits in Add a flag");
     expect(button("Choose the folder of harbor")).toBeUndefined();
+  });
+
+  it("names the messages that the old computer still held until it was heard", async () => {
+    const held = { atMs: at("14:01"), kind: "message" as const, taskKey: null, text: "Still waited for studio: fix ticket 4312" };
+    await render(takenOver({ heldMessages: [held] }));
+    expect(text()).toContain("1 message never arrived");
+    expect(text()).toContain("14:01 Message Still waited for studio: fix ticket 4312");
+    expect(text()).toContain("Nothing sends it now.");
+    await click("Remove mac-mini");
+    expect(text()).not.toContain("never arrived");
+    await click("Keep");
+    await act(async () => root.render(null));
+    await render(takenOver({ heldMessages: [held, { ...held, text: "Still waited for studio: log.txt" }] }));
+    expect(text()).toContain("2 messages never arrived");
+    await act(async () => root.render(null));
+    await render(takenOver({ told: true, there: report }));
+    expect(text()).not.toContain("never arrived");
+    expect(text()).toContain("1 thing never reached the copy");
   });
 
   it("says why the old computer could not be told until it was told", async () => {
