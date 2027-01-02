@@ -8,8 +8,8 @@ use crewdeck_hooks::HookDriver;
 use crewdeck_inbox::TimerDriver;
 use crewdeck_store::{SCHEMA_VERSION, Store, UnfinishedWork, schema_version_of};
 use crewdeck_types::{
-    AgentKind, CommandError, ComputerCopy, DeviceId, InboxRecipient, Keys, NotificationProblem,
-    ProjectId, TakenOverProject,
+    AgentKind, CommandError, ComputerCopy, DeviceId, InboxRecipient, Keys, Missed,
+    NotificationProblem, ProjectId, TakenOverProject,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -147,6 +147,7 @@ pub(crate) struct Taken {
     pub closing: watch::Sender<bool>,
     folder: TakenFolder,
     list: CopyList,
+    held_messages: Vec<Missed>,
     copied_at_ms: Option<i64>,
     told: Mutex<Told>,
     not_told_because: Mutex<Option<String>>,
@@ -171,9 +172,11 @@ impl Taken {
         let told = folder.told().ok_or_else(missing)?;
         let store = Store::open(folder.copy().database(&list.copy))
             .map_err(|error| command_error(&error))?;
+        let store = Arc::new(store);
+        let held_messages = read(&store, |reader| reader.held_messages()).await?;
         let (ask_to_follow, follow) = mpsc::unbounded_channel();
         let core = Core::new(CoreParts {
-            store: Arc::new(store),
+            store,
             data_dir: folder.path().to_path_buf(),
             device_id: parts.device_id,
             check_root: parts.check_root,
@@ -190,6 +193,7 @@ impl Taken {
             closing: watch::Sender::new(false),
             folder,
             list,
+            held_messages,
             copied_at_ms,
             told: Mutex::new(told),
             not_told_because: Mutex::default(),
@@ -216,6 +220,11 @@ impl Taken {
                 .filter(|_| !told.done),
             not_opened_because: None,
             there: told.there.clone(),
+            held_messages: if told.there.is_none() {
+                self.held_messages.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 

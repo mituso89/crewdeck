@@ -80,6 +80,7 @@ pub enum ComputerCopy {
         not_told_because: Option<String>,
         not_opened_because: Option<String>,
         there: Option<TakenOver>,
+        held_messages: Vec<Missed>,
     },
 }
 
