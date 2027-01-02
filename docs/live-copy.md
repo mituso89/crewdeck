@@ -45,6 +45,7 @@ Turning it off, or removing the computer, deletes the copy here.
   Until it ends, the copy holds the task branch as it was before the rebase.
 - Your repositories.
   Only the commits of a task that origin did not have at the last fetch are copied, or all commits since its target branch when the project has no origin.
+  While a copy is kept, crewdeck there fetches from origin about every ten minutes for each project with unfinished tasks that have commits, and it copies a task again when a target branch was rewritten or deleted on origin.
   Commits that are on origin only in a branch of crewdeck itself are copied too, because such a branch can be deleted there.
   For a task that starts from another unfinished task, these include the commits of that other task.
   A merge on a local branch that you never pushed is not in the copy.
@@ -79,6 +80,10 @@ The old crewmates do not come along, because their sessions live on the old comp
 The assistant is told so, and starts new ones on the commits that are here.
 
 Messages that still [wait for that computer](runs-on.md#when-that-computer-is-out-of-reach) go to the work that you took over, in the order you wrote them.
+
+Messages that the old computer itself still kept for another computer are not sent by anyone.
+The row names them under `never arrived`, as they were in the copy, until the old computer was told and its own list takes their place.
+Such a message can have arrived after the copy was made, so look at the other computer before you write it again.
 
 Sign in to the agents and add the keys on this computer that the work needs; see [Signing in the assistant's agent](guide.md#signing-in-the-assistants-agent) and [Service keys](guide.md#service-keys).
 
@@ -119,7 +124,9 @@ Until that worked, the row says why the last try failed.
 When another crewdeck answers at that address, for example on a new machine with the same name, the old one still counts as not told.
 If the old computer comes back under another address, add it there: crewdeck tells it the number first.
 
-The old crewdeck then stops its own work: its own assistant and crewmates end, and it refuses every change to that work.
+The old crewdeck then stops its own work: it refuses every change to that work, and its own assistant and crewmates end.
+Only after they have ended does it look at what never reached the copy.
+When they do not end within a minute, it makes the list anyway and says so there.
 It also refuses new messages to projects on other computers.
 Nothing there is deleted:
 
@@ -177,8 +184,6 @@ You also need it when you switched the copy off, or removed the computer, while 
 - `crewdeck-cli run` does not go on with work that was taken over, so when it hears that its own work was taken over, the earlier work can no longer be finished in crewdeck there.
 - Delete the service keys of taken over work in its settings before you press `Remove`, because crewdeck does not delete them from the key store of this computer and no longer lists them afterwards.
   The keys of the old computer also stay in its key store after it begins empty.
-- When the old computer never comes back, a message that it still kept for another computer is not named here and nothing sends it, so write it again.
-- What a crewmate or the assistant still does on the old computer in the moment when it hears of the take over can be missing from the list, also when the list is empty, so look at the task folders there before you delete them.
 - When crewdeck is closed during `Clone into...`, or the clone takes longer than 30 minutes, a half clone can stay in the chosen place, in a folder with the name of the repository: delete only that folder before you press `Clone into...` again.
 - You cannot take over a computer that is connected.
 - A `crewdeck-cli` with another connection version can also answer when crewdeck itself does not run there, and then there is no `Take over`: update the older side, or switch that computer off, before the take over.
@@ -189,8 +194,8 @@ You also need it when you switched the copy off, or removed the computer, while 
 - When a task gets another target branch before its first commit, the copy can still name the old one, so check the target branch of such a task after a take over.
 - A task that is based on another task that is already finished cannot be brought back when the branch of that other task is gone: create a new task with the same brief from the main branch and cancel the old one.
 - After a take over, when a second target was already merged and crewdeck refuses to push a later fix for it because the branch `crewdeck/second/<task-id>` has commits that it did not push, check that nobody else pushed there, then delete that branch on origin and try again.
-- When a target branch is rewritten or deleted on origin after the commits of a task were copied, the copy of that task can miss commits until the task gets a new commit.
-- When a task starts from commits with a file such as `.env` that were not on origin when crewdeck last fetched, its commits are not in the copy until it gets a new commit after the next fetch, and the row names the task.
+- When a target branch is rewritten or deleted on origin and that computer breaks before it has fetched from origin again, the copy of a task can miss the commits that were only on that branch.
+- When a task starts from commits with a file such as `.env` that were not on origin when crewdeck last fetched, its commits are not in the copy until the next fetch finds them on origin, and the row names the task.
 - When taken over work cannot be opened, for example because the disk is full, its row stays until a start of crewdeck can open it, and its files are in the folder `taken-over` of the data folder.
 - While taken over work cannot be opened, the old computer does not hear of the take over, so do not add that computer again before a start has opened the work.
 - A taken over crewdeck does not keep this computer awake.
