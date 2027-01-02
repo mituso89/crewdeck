@@ -6,7 +6,7 @@ use crate::task_branch::branch_ref;
 use crate::{Error, Git, REMOTE_HEADS_PREFIX, Result, stdout_line};
 
 const SHARED_PREFIX: &str = "crewdeck/second/";
-const PREPARED_PREFIX: &str = "refs/crewdeck/second/";
+pub(crate) const PREPARED_PREFIX: &str = "refs/crewdeck/second/";
 const SOLVED_NAME: &str = "second-";
 const NOTHING_DELIVERED: &str = "new";
 const DELIVER_AGAIN: &str = "again-";
@@ -569,7 +569,7 @@ fn sent_ref(task_id: TaskId, commit: &str) -> String {
     format!("{PREPARED_PREFIX}{task_id}/sent/{commit}")
 }
 
-fn solved_folder(task_id: TaskId) -> String {
+pub(crate) fn solved_folder(task_id: TaskId) -> String {
     let own_branch = Git::local_branch_name(task_id);
     let folder = own_branch
         .rsplit_once('/')

@@ -89,7 +89,7 @@ async fn when(computers: &Computers, what: impl Fn(&OtherComputer) -> bool) -> O
     tokio::time::timeout(WAIT, found).await.unwrap()
 }
 
-async fn seen(computers: &Computers, what: impl Fn(&Snapshot) -> bool) -> OtherComputer {
+pub(super) async fn seen(computers: &Computers, what: impl Fn(&Snapshot) -> bool) -> OtherComputer {
     when(computers, |other| other.reachable && what(&other.snapshot)).await
 }
 

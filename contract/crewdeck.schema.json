@@ -949,6 +949,150 @@
         }
       ]
     },
+    "ComputerCopy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "off"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notYet"
+            },
+            "problem": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inSync"
+            },
+            "copiedAtMs": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "leftOut": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "copiedAtMs",
+            "leftOut"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "from"
+            },
+            "copiedAtMs": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "problem": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "leftOut": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "copiedAtMs",
+            "leftOut"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "takenOver"
+            },
+            "copiedAtMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "projects": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TakenOverProject"
+              }
+            },
+            "working": {
+              "type": "boolean"
+            },
+            "told": {
+              "type": "boolean"
+            },
+            "notToldBecause": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "notOpenedBecause": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "there": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakenOver"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "projects",
+            "working",
+            "told"
+          ]
+        }
+      ]
+    },
     "ComputerId": {
       "type": "string",
       "format": "uuid"
@@ -977,11 +1121,15 @@
         },
         "versionsDiffer": {
           "type": "boolean"
+        },
+        "stillRuns": {
+          "type": "boolean"
         }
       },
       "required": [
         "message",
-        "versionsDiffer"
+        "versionsDiffer",
+        "stillRuns"
       ]
     },
     "ComputerSignIns": {
@@ -1035,13 +1183,17 @@
         },
         "connection": {
           "$ref": "#/$defs/ComputerConnection"
+        },
+        "copy": {
+          "$ref": "#/$defs/ComputerCopy"
         }
       },
       "required": [
         "id",
         "name",
         "address",
-        "connection"
+        "connection",
+        "copy"
       ]
     },
     "Conversation": {
@@ -1126,6 +1278,68 @@
         "organization",
         "azureProject",
         "sendComments"
+      ]
+    },
+    "CopiesView": {
+      "type": "object",
+      "properties": {
+        "holders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CopyHolder"
+          }
+        },
+        "nothingLeaves": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "takenOver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TakenOver"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "earlierWork": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "holders"
+      ]
+    },
+    "CopyHolder": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "$ref": "#/$defs/DeviceId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "copiedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "heard": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deviceId",
+        "name",
+        "heard"
       ]
     },
     "CoreAnswer": {
@@ -1674,6 +1888,22 @@
               "items": {
                 "$ref": "#/$defs/ServiceKey"
               }
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copies"
+            },
+            "value": {
+              "$ref": "#/$defs/CopiesView"
             }
           },
           "required": [
@@ -2907,6 +3137,54 @@
           "required": [
             "kind",
             "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copies"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "forgetCopy"
+            },
+            "input": {
+              "type": "object",
+              "properties": {
+                "deviceId": {
+                  "$ref": "#/$defs/DeviceId"
+                }
+              },
+              "required": [
+                "deviceId"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "input"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "closeTakenOver"
+            }
+          },
+          "required": [
+            "kind"
           ]
         }
       ]
@@ -4316,6 +4594,41 @@
       "required": [
         "computerId",
         "message"
+      ]
+    },
+    "Missed": {
+      "type": "object",
+      "properties": {
+        "atMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "kind": {
+          "$ref": "#/$defs/MissedKind"
+        },
+        "taskKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "atMs",
+        "kind",
+        "text"
+      ]
+    },
+    "MissedKind": {
+      "type": "string",
+      "enum": [
+        "commits",
+        "card",
+        "message",
+        "task"
       ]
     },
     "MovePreview": {
@@ -6129,6 +6442,107 @@
       "required": [
         "projectId",
         "text"
+      ]
+    },
+    "TakenOver": {
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "by": {
+          "type": "string"
+        },
+        "heardAtMs": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "copiedAtMs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "stopped": {
+          "type": "boolean"
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "missed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Missed"
+          }
+        },
+        "moreMissed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "number",
+        "by",
+        "heardAtMs",
+        "stopped",
+        "missed",
+        "moreMissed"
+      ]
+    },
+    "TakenOverProject": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "wasAt": {
+          "type": "string"
+        },
+        "origin": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openTasks": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tried": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "wasAt",
+        "openTasks",
+        "problems"
       ]
     },
     "Task": {

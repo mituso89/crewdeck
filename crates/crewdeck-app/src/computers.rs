@@ -1,8 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crewdeck_types::{
     AddComputer, AddedComputer, CommandError, ComputerId, ComputerView, CoreAnswer, CoreCommand,
-    OtherComputer, OtherConversation, UpdateComputer, UpdatedComputer,
+    OtherComputer, OtherConversation, ProjectId, UpdateComputer, UpdatedComputer,
 };
 use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
@@ -61,6 +62,50 @@ pub async fn request_on_computer(
     command: CoreCommand,
 ) -> Result<CoreAnswer, CommandError> {
     state.computers.request(computer_id, command).await
+}
+
+#[tauri::command(rename = "set_computer_copy")]
+pub(crate) async fn set_computer_copy_command(
+    state: tauri::State<'_, AppState>,
+    computer_id: ComputerId,
+    on: bool,
+) -> Result<Vec<ComputerView>, CommandError> {
+    state.computers.set_copy(computer_id, on).await
+}
+
+#[tauri::command(rename = "take_over_computer")]
+pub(crate) async fn take_over_computer_command(
+    state: tauri::State<'_, AppState>,
+    computer_id: ComputerId,
+) -> Result<Vec<ComputerView>, CommandError> {
+    state.computers.take_over(computer_id).await
+}
+
+#[tauri::command(rename = "set_taken_over_folder")]
+pub(crate) async fn set_taken_over_folder_command(
+    state: tauri::State<'_, AppState>,
+    computer_id: ComputerId,
+    project_id: ProjectId,
+    folder: PathBuf,
+    leave_out: bool,
+) -> Result<Vec<ComputerView>, CommandError> {
+    state
+        .computers
+        .set_project_folder(computer_id, project_id, &folder, leave_out)
+        .await
+}
+
+#[tauri::command(rename = "clone_taken_over_project")]
+pub(crate) async fn clone_taken_over_project_command(
+    state: tauri::State<'_, AppState>,
+    computer_id: ComputerId,
+    project_id: ProjectId,
+    into: PathBuf,
+) -> Result<Vec<ComputerView>, CommandError> {
+    state
+        .computers
+        .clone_project(computer_id, project_id, &into)
+        .await
 }
 
 pub(crate) async fn forward_changes(

@@ -468,6 +468,7 @@ It lets anyone who can sign in to this computer over SSH as you use this crewdec
 
 A project can run on one of them.
 [The computer a project runs on](runs-on.md) explains how to add a project there, what happens to messages while that computer is out of reach, how to change the computer of a project, and how to sign in there.
+[Live copy and take over](live-copy.md) explains how this computer keeps a copy of another one and goes on with its work when that one breaks.
 
 ## Required checks
 
@@ -1574,6 +1575,7 @@ Some projects use a Git filter other than Git LFS, for example to clean notebook
 Once a task has its folder, crewdeck does not run such a filter for it, because a task can change what the filter does.
 
 If at least one file of the task uses such a filter, crewdeck refuses to settle, land, discard, move or start the task again, and to take over its cloud work.
+After a [take over](live-copy.md#when-commits-do-not-fit), it does not bring the commits of such a task into the folder you choose.
 It also does not push such a task or open a pull request for it, and does not offer `Merge` if the pull request is already open.
 Landing is also refused while the branch you land into still has such a file.
 crewdeck says "this project uses a Git filter crewdeck will not run; finish this task by hand" and changes nothing.
@@ -1846,6 +1848,8 @@ If a local builder cannot be resumed, crewdeck starts a replacement only when it
 Otherwise the builder is marked stopped with the reason, and the assistant is told.
 If a cloud builder cannot be loaded again, crewdeck never starts a replacement by itself; see [Devin cloud workers](#devin-cloud-workers).
 
+When another computer keeps a live copy of this one, pushes, pull request merges, writes to Azure DevOps tickets, hooks and cloud builders wait after each start until crewdeck has heard from that computer; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
+
 Review crewmates are never resumed.
 An interrupted review is marked stopped, and a fresh review is needed.
 A review counts only when the reviewer reported its verdict, so a review that a quit cuts off before that does not count.
@@ -1901,7 +1905,7 @@ A second `crewdeck-cli run` exits with an already-running error.
 - `crewdeck-cli` cannot replace the value of a service key; delete the key and add it again.
 - Standing directions are guidance: a crewmate can miss one, and none can grant a permission, merge work, or skip a review.
 - The assistant can keep a standing direction but cannot edit or delete one; use Settings > Directions.
-- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so does [showing them in one window](one-window.md#limits).
+- Connecting to [your other computers](computers.md) has its own list of [limits](computers.md#limits), and so do [showing them in one window](one-window.md#limits) and [keeping a live copy](live-copy.md#limits).
 - Projects that [run on another computer](runs-on.md) have their own list of [limits](runs-on.md#limits).
 - Schedules run only while the crewdeck app or the headless CLI is running.
 - A schedule cannot be edited: delete it and create a new one.

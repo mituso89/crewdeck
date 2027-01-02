@@ -3,6 +3,7 @@ mod awake;
 mod checks;
 mod code_hosts;
 mod computers;
+mod copies;
 mod device;
 mod door;
 mod hooks;
@@ -37,6 +38,7 @@ pub use computers::{
     CliInstall, CliPackage, Computers, LINK_ANSWER_MAX_BYTES, LINK_REQUEST_MAX_BYTES, LinkAnswer,
     LinkAsk, LinkHello, LinkRefusal, LinkRequest, LinkResult, LinkVersion, NewCards, SshSetup,
 };
+pub use copies::{CopyAnswer, CopyAsk, CopySource, open_store};
 use crewdeck_acp::{
     AcpRuntime, AgentProfile, AgentRuntime, DevinAuthStatus, DroppedAgents, Launch,
     devin_auth_status, resolve_launch,
@@ -596,6 +598,7 @@ where
             worktrees_dir: worktrees_dir(dir),
             state_dir: dir.join("crew-state"),
             data_dir: dir.to_path_buf(),
+            taken_over_in: copies::TakenFolder::main_data_dir(dir),
         },
     );
     *running = Some((crew.clone(), Arc::clone(&mcp)));

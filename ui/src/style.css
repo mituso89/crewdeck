@@ -1665,6 +1665,56 @@ button:focus-visible, input:focus-visible, summary:focus-visible {
   border: 1px solid var(--line);
   border-radius: 7px;
 }
+.live-copy {
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.live-copy-line,
+.live-copy-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.live-copy-line .settings-switch { margin-left: 16px; }
+.live-copy-main {
+  flex: 1;
+  min-width: 0;
+}
+.live-copy-main .settings-status { overflow-wrap: anywhere; }
+.live-copy-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.live-copy-status {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.live-copy-status.inSync { color: var(--accent); }
+.live-copy-status.from { color: var(--hot); }
+.live-copy .btn { flex: none; }
+.live-copy-buttons { margin-top: 10px; }
+.live-copy .agent-warning + .btn { margin-top: 8px; }
+.missed-list {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+.missed-list summary { cursor: pointer; }
+.missed-list ul {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow: auto;
+  color: var(--muted);
+}
+.missed-list li { overflow-wrap: anywhere; }
+.missed-label { color: var(--text); }
 .computer-agents {
   margin-top: 4px;
   color: var(--muted);

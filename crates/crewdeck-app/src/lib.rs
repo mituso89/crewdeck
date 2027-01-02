@@ -173,7 +173,8 @@ impl AppState {
             update,
         };
         let core = Core::new(CoreParts {
-            store: Arc::new(Store::open(path)?),
+            store: Arc::new(crewdeck_core::open_store(path)?),
+            device_id,
             data_dir: path
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
@@ -188,9 +189,8 @@ impl AppState {
         });
         Ok(Self {
             computers: Arc::new(Computers::new(
-                Arc::clone(&core.store),
+                &core,
                 SshSetup::of_this_computer(&core.data_dir),
-                device_id,
             )),
             core: Arc::new(core),
             notices,
@@ -595,12 +595,31 @@ fn install_ready_state(
         .await;
         core.set_crew(seat.as_ref().and_then(AssistantSeat::crew));
         *handle.state::<SeatSlot>().0.lock().await = seat;
+        tauri::async_runtime::spawn(stop_after_take_over(handle.clone()));
         follow_assistant_setting(handle, false);
     });
     app.manage(StartupTaskSlot(tokio::sync::Mutex::new(Some(
         StartupTask { quit, task },
     ))));
     Ok(())
+}
+
+async fn stop_after_take_over<R: Runtime>(app: AppHandle<R>) {
+    let core = Arc::clone(&app.state::<AppState>().core);
+    if core
+        .copies
+        .stopped()
+        .wait_for(|stopped| *stopped)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let seat = app.state::<SeatSlot>().0.lock().await.take();
+    core.set_crew(None);
+    if let Some(seat) = seat {
+        seat.shutdown().await;
+    }
 }
 
 fn current_startup_view(app: &AppHandle) -> StartupView {
@@ -849,6 +868,10 @@ pub fn run() -> Result<(), StartupError> {
             computers::other_computers_command,
             computers::other_conversations_command,
             computers::request_on_computer_command,
+            computers::set_computer_copy_command,
+            computers::take_over_computer_command,
+            computers::set_taken_over_folder_command,
+            computers::clone_taken_over_project_command,
             runs_on::send_to_computer_command,
             runs_on::waiting_messages_command,
             runs_on::cancel_message_command,

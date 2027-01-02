@@ -167,10 +167,27 @@ impl Fixture {
             Arc::clone(&self.store),
             Arc::clone(&self.mcp),
             runtimes,
+            self.config(worktrees_dir),
+        )
+    }
+
+    fn config(&self, worktrees_dir: PathBuf) -> CrewConfig {
+        CrewConfig {
+            worktrees_dir,
+            state_dir: self.dir.path().join("agent-state"),
+            data_dir: self.dir.path().to_path_buf(),
+            taken_over_in: None,
+        }
+    }
+
+    pub fn supervisor_after_take_over(&self) -> CrewSupervisor<AcpRuntime> {
+        CrewSupervisor::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.mcp),
+            self.crew_runtimes(),
             CrewConfig {
-                worktrees_dir,
-                state_dir: self.dir.path().join("agent-state"),
-                data_dir: self.dir.path().to_path_buf(),
+                taken_over_in: Some(self.dir.path().to_path_buf()),
+                ..self.config(self.dir.path().join("worktrees"))
             },
         )
     }

@@ -25,9 +25,10 @@ interface RowProps {
   children?: ReactNode;
   error?: string | null;
   monoSentence?: boolean;
+  below?: ReactNode;
 }
 
-export function SettingsRow({ title, sentence, control, children, error, monoSentence }: RowProps) {
+export function SettingsRow({ title, sentence, control, children, below, error, monoSentence }: RowProps) {
   return (
     <section className="settings-row">
       <div className="settings-row-line">
@@ -39,6 +40,7 @@ export function SettingsRow({ title, sentence, control, children, error, monoSen
         </div>
         {control && <div className="settings-control">{control}</div>}
       </div>
+      {below}
     </section>
   );
 }

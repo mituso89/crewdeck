@@ -31,7 +31,7 @@ Each project chooses the agent for its builder crewmates; see [`crew-agent`](#cr
 Review crewmates use the project's pinned or automatic reviewer model; see [`reviewer-model`](#reviewer-model-modelauto).
 The global flags may be placed before or after the subcommand.
 
-The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, `tickets show`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
+The assistant and crewmates are only allowed to use the reading commands: `tasks`, `task`, `cards`, `schedule list`, `check list`, `second-target show`, `tickets show`, `copies list`, and `builder-model`, `crew-agent`, `assistant-agent`, `reviewer-agent`, and `let-computers-in` without a value.
 Every other command acts as the user, so it exits with status 1 and changes nothing when an agent session of crewdeck starts it.
 This is a rule of the CLI, not a wall: a command that you allowed or remembered, and that also removes crewdeck's marker for crewmates, is not refused; see [Permission cards](guide.md#permission-cards).
 
@@ -55,6 +55,8 @@ Before the ready line it prints one line for each builder crewmate recovery outc
 It also prints `assistant resumed its session` or `assistant started a fresh session` for the assistant itself.
 It then prints one line for each assistant session open, turn start, turn end, turn failure, restart, or stop.
 Ctrl-C also works before the ready line: `run` gives up the sign-in check or the assistant start, ends the agent processes it had started, and stops without printing the ready line.
+When [another computer took over](live-copy.md#when-the-old-computer-comes-back) the work of this one, `run` prints one line, stops the assistant and the crewmates, and keeps running until you stop it.
+When this computer had taken over work itself, a second line says that this work can no longer be finished in crewdeck there, and that its files stay in the folder `taken-over` of the data folder.
 On Ctrl-C it removes the control file, stops the control server, which gives a request that is still running up to five seconds, shuts down the assistant and crew, closes the store, prints `crewdeck core stopped`, and exits with status 0.
 On Linux and macOS, closing the terminal and the signal `SIGTERM` do the same as Ctrl-C, before and after the ready line.
 To keep the core running after the terminal is closed, and to start it after a restart, use [`service`](#service).
@@ -544,6 +546,20 @@ crewdeck-cli --data-dir ./data let-computers-in on
 The desktop app has the same setting in Settings > Computers.
 Without a value it prints `other computers that can sign in here over SSH as you are let in` or `other computers are not let in`.
 
+### `copies`
+
+```sh
+crewdeck-cli --data-dir ./data copies list
+crewdeck-cli --data-dir ./data copies list --json
+crewdeck-cli --data-dir ./data copies forget <COPY_ID>
+```
+
+`copies list` shows which of your other computers keep a [live copy](live-copy.md) of this crewdeck, and whether crewdeck has heard from each one since it started.
+It also says why nothing leaves this computer, and what never reached the computer that took over.
+When this computer had taken over work itself, it says what happens to that work: with the desktop app, finish it before crewdeck is started again; with `run`, it can no longer be finished in crewdeck there.
+`copies forget` forgets a computer that is gone for good, so that work can leave this one again; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
+Both require a running [core](#process-model).
+
 ### `service-key`
 
 ```sh
@@ -628,7 +644,7 @@ The control file is written atomically and is private to the user on Unix.
 `run` removes the control file on every exit path it controls, including startup errors after the file is written.
 The token is never printed in command output or errors.
 
-`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `second-target set` and `remove`, `tickets set` and `remove`, `check add`, `time`, `delete`, and `clean`, setting `let-computers-in`, and `schedule create`, `pause`, `resume`, and `delete` require a running core and call its control API.
+`say`, `answer`, `care`, `worker-location`, `finish-mode`, `reviewer-model`, setting `builder-model`, `crew-agent`, `assistant-agent`, or `reviewer-agent`, `move`, `moved`, `open-moved`, `code-host`, `service-key`, `hook`, `copies`, `second-target set` and `remove`, `tickets set` and `remove`, `check add`, `time`, `delete`, and `clean`, setting `let-computers-in`, and `schedule create`, `pause`, `resume`, and `delete` require a running core and call its control API.
 Each of them sends typed requests with their own numbers to the core, the same requests that the desktop app's window makes, and the core carries out each number once.
 Those control commands never write to the database themselves; some read it, for example to find the project of a folder.
 They trust the control file only after the control API answers an authorized check on it, so a control file left by a killed core is never used.

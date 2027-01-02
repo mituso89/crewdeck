@@ -65,12 +65,15 @@ pub(super) async fn version_problem(link: &Link, outdated: &Outdated<'_>) -> Lin
             ..problem
         },
         Ok((app, cli)) => by_command(problem, app.as_ref(), cli),
-        Err(no_answer) => LinkProblem {
-            kind: ProblemKind::Refused,
-            ..match no_answer.refusal {
-                None | Some(LinkRefusal::Failed) => problem.and(START_AGAIN),
-                Some(_) => problem.and(&no_answer.problem.message),
-            }
+        Err(no_answer) => match no_answer.refusal {
+            None | Some(LinkRefusal::Failed) => LinkProblem {
+                kind: ProblemKind::Refused,
+                ..problem.and(START_AGAIN)
+            },
+            Some(_) => LinkProblem {
+                kind: no_answer.problem.kind,
+                ..problem.and(&no_answer.problem.message)
+            },
         },
     }
 }

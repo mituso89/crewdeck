@@ -15,7 +15,9 @@ import {
   publicHostText,
   removeComputerText,
 } from "./computers";
+import type { PlainCopy } from "./copies";
 import { CommandToRun, SettingsRow, SwitchControl } from "./SettingsControls";
+import { CopiesOfThisComputer, LiveCopy, TakenOverRow } from "./SettingsCopies";
 import { SignInsThere } from "./SettingsRunsOn";
 import { UpdateThere } from "./SettingsUpdateThere";
 import { useBusyAction } from "./useBusyAction";
@@ -45,6 +47,21 @@ export function LetComputersInRow({ view, onSwitch }: LetComputersInProps) {
 }
 
 export function ComputerRow({ computer, actions }: { computer: ComputerView; actions: ComputerActions }) {
+  const { copy } = computer;
+  return copy.kind === "takenOver" ? (
+    <TakenOverRow computer={computer} copy={copy} actions={actions} />
+  ) : (
+    <OtherComputerRow computer={computer} copy={copy} actions={actions} />
+  );
+}
+
+interface OtherComputerRowProps {
+  computer: ComputerView;
+  copy: PlainCopy;
+  actions: ComputerActions;
+}
+
+function OtherComputerRow({ computer, copy, actions }: OtherComputerRowProps) {
   const [removing, setRemoving] = useState(false);
   const { busy, error, setError, run } = useBusyAction();
   const { address, connection, name } = computer;
@@ -56,6 +73,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
   };
   return (
     <SettingsRow
+      below={!removing && <LiveCopy computer={computer} copy={copy} actions={actions} />}
       title={
         <span className="agent-heading">
           <span className="service-key-title">{name}</span>
@@ -67,7 +85,7 @@ export function ComputerRow({ computer, actions }: { computer: ComputerView; act
       }
       sentence={
         removing
-          ? removeComputerText
+          ? removeComputerText(computer)
           : computerSentence(computer)
       }
       error={error}
@@ -197,6 +215,7 @@ export function ComputersSection({ actions, ...letIn }: LetComputersInProps & { 
   return (
     <>
       <LetComputersInRow {...letIn} />
+      <CopiesOfThisComputer />
       <p className="settings-intro">{computersIntro}</p>
       {error && <div className="settings-error">{error}</div>}
       {list?.length === 0 && <div className="settings-row quiet-row">No other computers added yet</div>}

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crewdeck_core::{CONTROL_FILE, DoorKeeper, Host, LinkAsk, LinkRefusal, LinkResult};
+use crewdeck_core::{CONTROL_FILE, CopyAsk, DoorKeeper, Host, LinkAsk, LinkRefusal, LinkResult};
 use crewdeck_types::{
     AddDirection, CommandError, CoreAnswer, CoreCommand, CoreReply, DeviceId, NotificationProblem,
     UpdateStep, UpdateView,
@@ -16,9 +16,12 @@ use reqwest::{Response, StatusCode};
 mod core;
 #[path = "support/door.rs"]
 mod door;
+#[path = "support/requests.rs"]
+mod numbered_requests;
 
-use core::{numbered, open_core};
+use core::open_core;
 use door::{QuietHost, control, open_door, post, send};
+use numbered_requests::numbered;
 
 struct HostWithUpdater(AtomicBool);
 
@@ -145,6 +148,10 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
             LinkAsk::Changed { after: None },
             LinkAsk::Request { request: snapshot },
             LinkAsk::Update { start: false },
+            LinkAsk::Copy {
+                from: DeviceId::new(),
+                ask: Box::new(CopyAsk::NoCopy),
+            },
         ] {
             let answer: LinkResult = post(&control, "/link", &control.token, &ask)
                 .await
@@ -170,6 +177,9 @@ async fn a_connected_computer_gets_answers_only_while_the_switch_is_on() {
                 LinkResult::Update { app, .. } => {
                     assert!(let_in && matches!(ask, LinkAsk::Update { .. }));
                     assert_eq!(app, None);
+                }
+                LinkResult::Copy { .. } => {
+                    assert!(let_in && matches!(ask, LinkAsk::Copy { .. }));
                 }
                 LinkResult::NotDone { error } => panic!("{error:?}"),
             }

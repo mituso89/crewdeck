@@ -5,8 +5,8 @@ use crewdeck_types::{TaskId, crash_point};
 use crate::process::argv;
 use crate::{Error, Git, Result, ensure_worktree_path_is_not_symlink, stdout_line};
 
-const SHARED_PREFIX: &str = "crewdeck/task/";
-const LOCAL_PREFIX: &str = "crewdeck/work/";
+pub(crate) const SHARED_PREFIX: &str = "crewdeck/task/";
+pub(crate) const LOCAL_PREFIX: &str = "crewdeck/work/";
 const LOCAL_NAME: &str = "/task";
 const CARRY_MESSAGE: &str = "crewdeck: the task branch moved to its own folder";
 pub const HELD_REF_FOLDER: &str = "keep";
@@ -60,6 +60,11 @@ impl Git {
             || self.branch_exists(&Self::branch_name(task_id)).await?)
     }
 
+    pub async fn has_recorded_base(&self, task_id: TaskId) -> Result<bool> {
+        let branch = Self::local_branch_name(task_id);
+        Ok(self.configured_base_if_present(&branch).await?.is_some())
+    }
+
     pub async fn local_base(&self, base: &str) -> Result<String> {
         let Some(task_id) = task_of(base) else {
             return Ok(base.to_owned());
@@ -69,6 +74,23 @@ impl Git {
             == Some(branch_ref(&local))
             || !self.ref_exists(&branch_ref(base)).await?;
         Ok(if is_carried { local } else { base.to_owned() })
+    }
+
+    pub(crate) async fn target_below(&self, task_id: TaskId, base: &str) -> Result<Option<String>> {
+        let mut passed = vec![task_id];
+        let mut target = base.to_owned();
+        while let Some(lower) = task_of(&target) {
+            if passed.contains(&lower) {
+                return Ok(None);
+            }
+            passed.push(lower);
+            let branch = self.local_base(&target).await?;
+            let Some(next) = self.configured_base_if_present(&branch).await? else {
+                return Ok(None);
+            };
+            target = next;
+        }
+        Ok(Some(target))
     }
 
     pub(crate) async fn base_ref(&self, base: &str) -> Result<String> {

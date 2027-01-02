@@ -1,12 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crewdeck_crew::{CloudReloadAnswer, CrewEvent, CrewSupervisor};
 use crewdeck_git::{DiscardUncommitted, Git};
-use crewdeck_store::LocalMergeCardDetails;
+use crewdeck_store::{ExitGuard, Leaving, LocalMergeCardDetails, StaysHere};
 use crewdeck_types::{
     AgentSession, Card, CardShape, DecisionOption, InboxMessageBody, SavedStart, SessionState,
-    WorkerLocation,
+    TaskEventKind, TaskState, WorkerLocation,
 };
 use serde_json::{Value, json};
 
@@ -849,9 +851,8 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
     });
     let repo = PathBuf::from(repo);
     let dir = tempfile::tempdir().expect("tempdir");
-    let store = std::sync::Arc::new(
-        crewdeck_store::Store::open(dir.path().join("crewdeck.db")).expect("store"),
-    );
+    let store =
+        Arc::new(crewdeck_store::Store::open(dir.path().join("crewdeck.db")).expect("store"));
     let project = store
         .writer()
         .create_project("cloud-live", repo.to_string_lossy().into_owned())
@@ -867,14 +868,14 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
         .create_task(project.id, "cloud probe", "brief")
         .await
         .expect("task");
-    let mcp = std::sync::Arc::new(
-        crewdeck_mcp::McpServer::start(std::sync::Arc::clone(&store))
+    let mcp = Arc::new(
+        crewdeck_mcp::McpServer::start(Arc::clone(&store))
             .await
             .expect("mcp"),
     );
     let supervisor = CrewSupervisor::new(
-        std::sync::Arc::clone(&store),
-        std::sync::Arc::clone(&mcp),
+        Arc::clone(&store),
+        Arc::clone(&mcp),
         crewdeck_crew::CrewRuntimes::new([crewdeck_crew::CrewRuntime {
             runtime: crewdeck_acp::AcpRuntime::new(crewdeck_acp::AgentProfile::devin()),
             builder_model: Some("ignored-for-cloud".to_owned()),
@@ -883,6 +884,7 @@ async fn live_cloud_worker_pushes_and_crewdeck_fetches() {
             worktrees_dir: dir.path().join("worktrees"),
             state_dir: dir.path().join("agent-state"),
             data_dir: dir.path().to_path_buf(),
+            taken_over_in: None,
         },
     );
     let mut events = supervisor.subscribe();
@@ -962,5 +964,181 @@ async fn a_task_from_saved_work_runs_on_this_computer_even_in_a_cloud_project() 
         "unfinished\n"
     );
     assert_eq!(run_git(&repo, &["rev-parse", "main"]), main);
+    fixture.stop(supervisor).await;
+}
+
+#[derive(Debug, Default)]
+struct Laptop {
+    is_heard: AtomicBool,
+}
+
+impl Laptop {
+    fn unheard(fixture: &Fixture) -> Arc<Self> {
+        let laptop = Arc::new(Self::default());
+        let guard = Arc::clone(&laptop);
+        fixture.store.guard_exit(guard);
+        laptop
+    }
+
+    async fn is_heard_now(&self, fixture: &Fixture) {
+        self.is_heard.store(true, Ordering::Release);
+        let writer = fixture.store.writer();
+        writer.let_tasks_go_on().await.expect("let tasks go on");
+    }
+}
+
+impl ExitGuard for Laptop {
+    fn may_leave(&self) -> Leaving<'_> {
+        Box::pin(async {
+            if self.is_heard.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(StaysHere("the laptop was not heard".to_owned()))
+            }
+        })
+    }
+
+    fn before_leaving(&self) -> Leaving<'_> {
+        self.may_leave()
+    }
+}
+
+fn task_state(fixture: &Fixture) -> TaskState {
+    let reader = fixture.store.reader().expect("reader");
+    let task = reader.task(fixture.task.id).expect("task");
+    task.expect("the task").state
+}
+
+fn assert_waits_for_the_laptop(fixture: &Fixture) {
+    assert_eq!(task_state(fixture), TaskState::Waiting);
+    let reader = fixture.store.reader().expect("reader");
+    let reason = reader
+        .events(fixture.task.id)
+        .expect("events")
+        .into_iter()
+        .rev()
+        .find_map(|event| match event.kind {
+            TaskEventKind::StateChanged { reason, .. } => reason,
+            _ => None,
+        });
+    let reason = reason.expect("a reason");
+    assert!(reason.contains("the laptop was not heard"), "{reason}");
+    let shown_by_the_ui = reason.starts_with("its crewmate works in the cloud");
+    assert!(shown_by_the_ui, "{reason}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloud_crewmate_starts_only_after_the_laptop_was_heard() {
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    fixture.rewrite_script(&cloud_script(&json!([immediate_turn()]), &cloud.repo_id));
+    let laptop = Laptop::unheard(&fixture);
+    let supervisor = fixture.supervisor();
+    for _ in 0..2 {
+        let refused = supervisor.spawn(fixture.spawn_request("open")).await;
+        let refused = refused.expect_err("held back").to_string();
+        assert!(refused.contains("the laptop was not heard"), "{refused}");
+        assert_waits_for_the_laptop(&fixture);
+    }
+    assert_eq!(new_sessions(&fixture), 0);
+
+    laptop.is_heard_now(&fixture).await;
+    assert_eq!(task_state(&fixture), TaskState::Queued);
+    let mut events = supervisor.subscribe();
+    spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    assert_eq!(task_state(&fixture), TaskState::Running);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloud_crewmate_is_resumed_and_steered_only_after_the_laptop_was_heard() {
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    let script = cloud_script(&json!([immediate_turn()]), &cloud.repo_id);
+    fixture.rewrite_script(&script);
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    fixture.rewrite_script(&script);
+    let laptop = Laptop::unheard(&fixture);
+    supervisor
+        .recover_after_restart()
+        .await
+        .expect("recovery pass");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Dead);
+    assert_waits_for_the_laptop(&fixture);
+    assert!(supervisor.recover(session.id).await.is_err());
+    assert!(supervisor.steer(session.id, "push it").await.is_err());
+    assert!(reload_cards(&fixture).is_empty());
+    let loads = || {
+        let sent = methods(&fixture.log_lines());
+        sent.iter()
+            .filter(|method| *method == "session/load")
+            .count()
+    };
+    assert_eq!(loads(), 0);
+    assert_eq!(received_prompts(&fixture.log_lines()).len(), 1);
+
+    laptop.is_heard_now(&fixture).await;
+    assert_eq!(task_state(&fixture), TaskState::Running);
+    supervisor.recover(session.id).await.expect("recovered");
+    assert_eq!(loads(), 1);
+    supervisor
+        .steer(session.id, "push it")
+        .await
+        .expect("steered");
+    fixture
+        .wait_for_log(|lines| received_prompts(lines).len() == 2)
+        .await;
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cloud_crewmate_can_be_interrupted_and_closed_before_the_laptop_was_heard() {
+    let turn = json!({
+        "steps":[{"type":"sleepMs","ms":60_000}],
+        "response":{"stopReason":"end_turn","usage":null}
+    });
+    let fixture = Fixture::new(&json!([])).await;
+    let cloud = make_cloud_project(&fixture).await;
+    fixture.rewrite_script(&cloud_script(&json!([turn]), &cloud.repo_id));
+    let supervisor = fixture.supervisor();
+    let request = fixture.spawn_request("open");
+    let session = supervisor.spawn(request).await.expect("spawn");
+    fixture
+        .wait_for_log(|lines| !received_prompts(lines).is_empty())
+        .await;
+    Laptop::unheard(&fixture);
+    supervisor.interrupt(session.id).await.expect("interrupted");
+    supervisor.close(session.id).await.expect("closed");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Closed);
+    fixture.stop(supervisor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_crewmate_works_before_the_laptop_was_heard() {
+    let fixture = Fixture::new(&json!([immediate_turn(), immediate_turn()])).await;
+    Laptop::unheard(&fixture);
+    let supervisor = fixture.supervisor();
+    let mut events = supervisor.subscribe();
+    let session = spawn_and_wait(&fixture, &supervisor, &mut events, "open").await;
+    supervisor
+        .steer(session.id, "go on")
+        .await
+        .expect("steered");
+    fixture
+        .wait_for_log(|lines| received_prompts(lines).len() == 2)
+        .await;
+    assert_eq!(task_state(&fixture), TaskState::Running);
+
+    let (fixture, supervisor) = fixture.restart(supervisor).await;
+    Laptop::unheard(&fixture);
+    supervisor
+        .recover_after_restart()
+        .await
+        .expect("recovery pass");
+    assert_eq!(fixture.session_row(session.id).state, SessionState::Active);
     fixture.stop(supervisor).await;
 }

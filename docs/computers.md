@@ -5,6 +5,7 @@ Each computer keeps its own crewdeck, with its own assistant, projects, sign-ins
 
 A connected computer shows whether it can be reached, its crewdeck version, its agents, its free disk space and what is missing there.
 Its tasks and cards appear in this window too; see [One window for all your computers](one-window.md).
+This computer can also keep a copy of its crewdeck, and go on with its work when it breaks; see [Live copy and take over](live-copy.md).
 
 ## What you need
 
@@ -56,8 +57,9 @@ crewdeck connects, asks the other crewdeck about itself, and then keeps the comp
 If something is wrong, it says what, and nothing is kept.
 
 `Check again` asks once more right away.
-`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer) and the messages that still wait for it.
-Nothing changes on that computer.
+`Remove` closes the connection, takes the computer out of the list and deletes [what it last showed here](one-window.md#what-is-kept-on-this-computer), the messages that still wait for it and its [live copy](live-copy.md).
+The tasks, projects and settings on that computer stay as they are.
+When this computer kept a live copy of it and cannot reach it at that moment, crewdeck there does not hear that the copy is gone; see [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer).
 
 ## How crewdeck connects
 
@@ -154,6 +156,7 @@ Protect that SSH sign-in as you protect the computer.
 - crewdeck never accepts an unknown or changed host key, also when your SSH settings say `StrictHostKeyChecking no` or `accept-new`, `VerifyHostKeyDNS yes` or `NoHostAuthenticationForLocalhost yes`, and also for a `ProxyJump` computer on the way.
   A `ProxyCommand` of your own that starts another `ssh` follows your own settings.
 - SSH agent forwarding, X11 forwarding and port forwarding stay off for this connection, also when your SSH settings turn them on.
+- A computer that connects can ask for a [copy](live-copy.md) of the whole database, and can say that it took over the work, which stops crewdeck there.
 - The computer that connects only sends its own questions and requests and reads the answers.
   It never carries out a request from the other side, and it closes the connection when the other side sends something it did not ask for.
 - crewmates and the assistant are not allowed to run `crewdeck-cli connect`.

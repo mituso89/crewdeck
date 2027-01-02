@@ -19,8 +19,11 @@ use crewdeck_types::{
 mod core;
 #[path = "requests/legacy_key.rs"]
 mod legacy_key;
+#[path = "support/requests.rs"]
+mod numbered_requests;
 
-use core::{numbered, open_core};
+use core::open_core;
+use numbered_requests::numbered;
 
 #[derive(Default)]
 struct CountingHost(AtomicUsize);

@@ -3,6 +3,7 @@ mod change;
 mod check_folder;
 mod checked;
 mod clone;
+mod copied;
 mod error;
 mod fetches;
 mod file_diff;
@@ -34,6 +35,7 @@ pub use change::{ChangedFile, FileVersion, LineCounts};
 pub use check_folder::CheckFolder;
 pub use checked::{end_checked_calls, remove_unused_settings};
 pub use clone::CloneAddress;
+pub use copied::{CopiedCommits, RestoredWork, WorkMark, clone_repository};
 pub use crewdeck_types::{ENV_TEMPLATE_NAMES, is_env_file_name, is_package_credential_file_name};
 pub use error::{Error, Result};
 use fetches::RunningFetch;
@@ -528,6 +530,11 @@ impl Git {
         if !path.is_dir() {
             return Err(Error::NotFound(task_id));
         }
+        self.carry_if_needed(task_id).await?;
+        self.open_carried(task_id, path).await
+    }
+
+    async fn carry_if_needed(&self, task_id: TaskId) -> Result<()> {
         let local_branch = Self::local_branch_name(task_id);
         if self
             .configured_base_if_present(&local_branch)
@@ -537,7 +544,7 @@ impl Git {
             let _writing = self.lock_writes().await?;
             Box::pin(self.carry_over(task_id)).await?;
         }
-        self.open_carried(task_id, path).await
+        Ok(())
     }
 
     async fn open_locked(&self, task_id: TaskId) -> Result<TaskWorktree> {

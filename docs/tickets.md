@@ -48,6 +48,9 @@ The history of the task shows its own ticket.
 | Change the state of a ticket | After your yes on a card |
 | Create a new ticket | After your yes on a card |
 
+When another computer keeps a [live copy](live-copy.md) of this one, crewdeck brings that copy up to date before it sends anything to a ticket.
+After a start, nothing is sent until crewdeck has heard from that computer once; [Before it has heard from this computer](live-copy.md#before-it-has-heard-from-this-computer) says what happens to a write in that time and afterwards.
+
 A card shows the exact text that is sent.
 crewdeck checks the own ticket and the switch when the comment is saved, and once more right before it is sent.
 

@@ -133,6 +133,11 @@ fn checked_value(value: &SecretText) -> Result<SecretText, ServiceKeyError> {
 
 impl ServiceKeys {
     #[must_use]
+    pub(crate) fn secrets(&self) -> Arc<dyn SecretStore> {
+        Arc::clone(&self.secrets)
+    }
+
+    #[must_use]
     pub fn new(store: Arc<Store>, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
             store,

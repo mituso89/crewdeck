@@ -119,6 +119,7 @@ impl Forge {
         if !confirmed {
             return Err(Error::MoveChanged);
         }
+        self.store.before_leaving().await?;
         let built = self.build_move(&state, &git, repo).await?;
         self.store.writer().start_move(task_id, built.start).await?;
         crash_point("forge.move.after-lock");
@@ -255,6 +256,7 @@ impl Forge {
         let state = self.state(task_id).await?;
         let git = self.git(&state.project);
         let start = unsettled_move(&state.events).ok_or(Error::MoveChanged)?;
+        self.store.before_leaving().await?;
         let Err(error) = git.push_move(task_id, &start.commit).await else {
             return Ok(());
         };
@@ -567,6 +569,7 @@ impl Forge {
             details,
             ..
         } = arrived;
+        self.store.before_leaving().await?;
         git.keep_arrived(id, &details.base, &details.fork, &details.head, &start)
             .await?;
         if git

@@ -73,6 +73,9 @@ const answerKinds: Record<CommandKind, CoreAnswer["kind"]> = {
   addServiceKey: "serviceKeys",
   replaceServiceKey: "serviceKeys",
   deleteServiceKey: "serviceKeys",
+  copies: "copies",
+  forgetCopy: "copies",
+  closeTakenOver: "copies",
 };
 
 interface SentRequest {

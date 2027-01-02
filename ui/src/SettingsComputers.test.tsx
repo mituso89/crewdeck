@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AddedComputer, ComputerConnection, ComputerView } from "@contract";
+import type { AddedComputer, ComputerConnection, ComputerCopy, ComputerView } from "@contract";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({ invokeMock: vi.fn(), listenMock: vi.fn() }));
 
@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { diskText, matchingNames } from "./computers";
 import { ComputersSection } from "./SettingsComputers";
+import { answering } from "./testCore";
 import { useComputers } from "./useComputers";
 
 const connected: ComputerConnection = {
@@ -34,6 +35,7 @@ const refused = {
   command: "ssh mac-mini",
   update: null,
   versionsDiffer: false,
+  stillRuns: false,
 };
 
 let list: ComputerView[];
@@ -42,7 +44,7 @@ let container: HTMLElement;
 let root: Root;
 
 function computer(id: string, address: string, connection: ComputerConnection): ComputerView {
-  return { id, name: address, address, connection };
+  return { id, name: address, address, connection, copy: { kind: "off" } };
 }
 
 async function backend(command: string, args: { input: { address: string }; computerId: string }) {
@@ -61,6 +63,8 @@ async function backend(command: string, args: { input: { address: string }; comp
     case "remove_computer":
       list = list.filter(({ id }) => id !== args.computerId);
       return list;
+    case "copies":
+      return { holders: [] };
     default:
       return list;
   }
@@ -103,7 +107,7 @@ async function render(computers: ComputerView[]) {
 
 beforeEach(() => {
   added = null;
-  invokeMock.mockImplementation(backend);
+  invokeMock.mockImplementation(answering(backend));
   listenMock.mockResolvedValue(() => undefined);
   container = document.createElement("div");
   document.body.append(container);
@@ -183,7 +187,7 @@ describe("Settings > Computers", () => {
     await render([
       computer("c1", "build", {
         kind: "notConnected",
-        problem: { message: "The connection to build was lost.", command: null, update: null, versionsDiffer: false },
+        problem: { message: "The connection to build was lost.", command: null, update: null, versionsDiffer: false, stillRuns: false },
         tryingAgain: true,
       }),
       computer("c2", "mac-mini", { kind: "notConnected", problem: refused, tryingAgain: false }),
@@ -209,13 +213,34 @@ describe("Settings > Computers", () => {
   it("removes a computer only after a second press", async () => {
     await render([computer("c1", "build", connected)]);
     await click("Remove build");
-    expect(container.textContent).toContain("Nothing changes on that computer");
+    expect(container.textContent).toContain("The tasks, projects and settings there stay as they are.");
     await click("Keep");
     expect(list).toHaveLength(1);
     await click("Remove build");
     await click("Remove");
     expect(invokeMock).toHaveBeenCalledWith("remove_computer", { computerId: "c1" });
     expect(container.textContent).toContain("No other computers added yet");
+  });
+});
+
+describe("the text before a computer is removed", () => {
+  const away: ComputerConnection = { kind: "notConnected", problem: refused, tryingAgain: true };
+  const off: ComputerCopy = { kind: "off" };
+  const from: ComputerCopy = { kind: "from", copiedAtMs: 0, problem: null, leftOut: [] };
+
+  it.each<[string, ComputerConnection, ComputerCopy, boolean]>([
+    ["a copy and not connected", away, from, true],
+    ["a copy and still connecting", { kind: "connecting" }, from, true],
+    ["a first copy on its way and not connected", away, { kind: "notYet", problem: null }, true],
+    ["a copy and connected", connected, { kind: "inSync", copiedAtMs: 0, leftOut: [] }, false],
+    ["no copy and not connected", away, off, false],
+    ["no copy and connected", connected, off, false],
+  ])("says what to do there only when it cannot be told: %s", async (_case, connection, copy, isShown) => {
+    await render([{ ...computer("c1", "build", connection), copy }]);
+    await click("Remove build");
+    const text = container.textContent ?? "";
+    expect(text).toContain("The tasks, projects and settings there stay as they are.");
+    expect(text.includes("nothing leaves it until you press Forget this copy there")).toBe(isShown);
   });
 });
 
