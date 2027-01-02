@@ -83,6 +83,7 @@ A crewdeck that stopped because its work was taken over sends and opens no task 
 After its next start it looks in the records that it [set aside](live-copy.md#when-the-old-computer-comes-back).
 When the task is in one of them, or when one of them cannot be read, it still does not say who has the task now.
 When the task is in none of them, it never arrived, and it opens again where it was.
+So keep the folder `set-aside` while a move to that computer is not finished: without its records, crewdeck cannot see that a task had arrived.
 
 While crewdeck does not say it, the task stays locked where it was, and crewdeck names the computer that took over if it still knows it.
 Look for the task in the work that was taken over:
