@@ -657,3 +657,22 @@ describe("settings of another computer", () => {
     expect(sentHere).not.toContain("removeTicketSettings");
   });
 });
+
+describe("a window that closes right after an answer", () => {
+  const oneFrameMs = 20;
+
+  it("leaves no timer behind that changes it later", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => button("Red")!.click());
+      expect(sentThere("answerCard")).toHaveLength(1);
+      vi.advanceTimersByTime(oneFrameMs);
+      expect(vi.getTimerCount()).toBe(1);
+      act(() => root.unmount());
+      vi.advanceTimersByTime(oneFrameMs);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

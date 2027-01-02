@@ -354,7 +354,6 @@ async fn a_file_swapped_for_a_pipe_never_hangs_the_read() {
             }
         }
     });
-    let mut read = 0;
     let mut hung = false;
     for _ in 0..2_000 {
         let reading = tokio::spawn(read_dropped(vec![path.clone()]));
@@ -363,7 +362,7 @@ async fn a_file_swapped_for_a_pipe_never_hangs_the_read() {
             hung = true;
             break;
         };
-        read += dropped.unwrap().files.len();
+        dropped.unwrap();
     }
     stop.store(true, Ordering::Relaxed);
     swapping.join().unwrap();
@@ -373,5 +372,5 @@ async fn a_file_swapped_for_a_pipe_never_hangs_the_read() {
         }
     }
     assert!(!hung, "a read hung on the pipe");
-    assert!(read > 0);
+    assert_eq!(read_dropped(vec![path]).await.files.len(), 1);
 }
